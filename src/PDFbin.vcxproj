@@ -182,6 +182,7 @@
     <ClCompile Include="shell_views.cpp" />
     <ClCompile Include="shell_cmds.cpp" />
     <ClCompile Include="shell_select.cpp" />
+    <ClCompile Include="webview2.cpp" />
     <ClCompile Include="page_cache.cpp" />
     <ClCompile Include="engine\document.cpp" />
     <ClCompile Include="engine\save.cpp" />
