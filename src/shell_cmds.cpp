@@ -343,8 +343,6 @@ void Shell::drawPreferencesDialog()
         m_settings.scrollSpeed = prefSegmented(ui, m_theme, "pref-speed", bx, y, bw, L"Scroll speed (mouse wheel and arrow keys)",
                                                L"Slow scrolls half as far, Fast twice as far.", speeds, 3, m_settings.scrollSpeed);
         y += rowStep;
-        y             L"Slow scrolls half as far, Fast twice as far.", speeds, 3, m_settings.scrollSpeed);
-        y += rowStep;
         y = prefHeading(ui, m_theme, bx, y, bw, L"ZOOM");
         const PrefOption zooms[] = { { L"Fit width", nullptr }, { L"Fit page", nullptr }, { L"100 %", nullptr } };
         m_settings.defaultZoom = prefSegmented(ui, m_theme, "pref-zoom", bx, y, bw, L"Default zoom",
@@ -2061,10 +2059,6 @@ void Shell::printDocument()
     if (printed > 0)
         toast(util::format(L"Sent %d page%s to %s.", printed, printed == 1 ? L"" : L"s",
                            printerName.empty() ? L"the printer" : printerName.c_str()));
-}
-
-} // namespace pdfbin
-)));
 }
 
 } // namespace pdfbin
