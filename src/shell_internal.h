@@ -5,7 +5,7 @@
 namespace pdfbin {
 
 // The tool palette in pdfcraft's All tools mode (state.rs QuickTool, canvas/bars.rs).
-extern const QuickToolDef kQuickTools[6];
+extern const QuickToolDef kQuickTools[9];
 
 // Metrics shared by the shell's drawing files (docs/UI_SPEC.md §7).
 inline constexpr float kIconBar = 18.0f;      // bars, rail
