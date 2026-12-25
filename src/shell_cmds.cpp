@@ -14,6 +14,7 @@
 #include <cmath>
 #include <cstring>
 #include <functional>
+#include <fstream>
 
 namespace pdfbin {
 
@@ -65,6 +66,9 @@ void Shell::openDialog(DialogKind kind)
     case DialogKind::Watermark:      m_dialog.rect = Ui::rect((m_width - 440) * 0.5f, (m_height - 300) * 0.5f, 440, 300); break;
     case DialogKind::Background:     m_dialog.rect = Ui::rect((m_width - 420) * 0.5f, (m_height - 240) * 0.5f, 420, 240); break;
     case DialogKind::Bates:          m_dialog.rect = Ui::rect((m_width - 460) * 0.5f, (m_height - 330) * 0.5f, 460, 330); break;
+    case DialogKind::WordCount:      m_dialog.rect = Ui::rect((m_width - 380) * 0.5f, (m_height - 260) * 0.5f, 380, 260); break;
+    case DialogKind::PageNumber:     m_dialog.rect = Ui::rect((m_width - 460) * 0.5f, (m_height - 300) * 0.5f, 460, 300); break;
+    case DialogKind::BookmarkTitle:  m_dialog.rect = Ui::rect((m_width - 420) * 0.5f, (m_height - 190) * 0.5f, 420, 190); break;
     case DialogKind::None:        break;
     }
     m_ui->blur();
@@ -107,6 +111,9 @@ void Shell::drawDialogs()
     case DialogKind::Watermark:      drawWatermarkDialog(); break;
     case DialogKind::Background:     drawBackgroundDialog(); break;
     case DialogKind::Bates:          drawBatesDialog(); break;
+    case DialogKind::WordCount:      drawWordCountDialog(); break;
+    case DialogKind::PageNumber:     drawPageNumberDialog(); break;
+    case DialogKind::BookmarkTitle:  drawBookmarkTitleDialog(); break;
     case DialogKind::None:         break;
     }
     if (m_input.escape) {
@@ -916,6 +923,210 @@ void Shell::drawBatesDialog()
     }
 }
 
+// Word count (File > Word count; engine Document::wordCount).
+void Shell::drawWordCountDialog()
+{
+    Ui& ui = *m_ui;
+    const D2D_RECT_F& r = m_dialog.rect;
+    bool closed = false;
+    const float y0 = dialogHeader(ui, m_theme, r, L"Word count", closed);
+    if (closed) { closeDialog(); return; }
+    const DocumentTab* tab = activeTab();
+    const Document::WordCount wc = tab && tab->document ? tab->document->wordCount() : Document::WordCount{};
+    const std::pair<const wchar_t*, long long> rows[] = {
+        { L"Pages", wc.pages }, { L"Words", wc.words }, { L"Characters", wc.characters }, { L"Lines", wc.lines },
+    };
+    float y = y0 + 6.0f;
+    for (const auto& [label, value] : rows) {
+        ui.text(label, Ui::rect(r.left + 24, y, Ui::width(r) - 120, 24), 12.5f, m_theme.text);
+        ui.text(std::to_wstring(value).c_str(), Ui::rect(r.right - 24 - 80, y, 80, 24), 12.5f, m_theme.text, true,
+                DWRITE_TEXT_ALIGNMENT_TRAILING);
+        y += 26.0f;
+    }
+    if (dialogButtons(ui, m_theme, r, L"OK", nullptr) == 1)
+        closeDialog();
+}
+
+// Page numbering (Pages > Number; engine Document::numberPages): style, prefix, first number,
+// over a page range (1-based fields, default = all pages).
+void Shell::drawPageNumberDialog()
+{
+    Ui& ui = *m_ui;
+    const D2D_RECT_F& r = m_dialog.rect;
+    bool closed = false;
+    const float y0 = dialogHeader(ui, m_theme, r, L"Number pages", closed);
+    if (closed) { closeDialog(); return; }
+    static const wchar_t* kStyles[] = { L"1, 2, 3", L"I, II, III", L"i, ii, iii", L"A, B, C", L"a, b, c", L"none" };
+    if (m_pnFrom.empty()) {
+        m_pnFrom = L"1";
+        m_pnTo = std::to_wstring(pageCount());
+    }
+    ui.text(L"Pages:", Ui::rect(r.left + 24, y0, 60, 22), 12.5f, m_theme.text);
+    bool enter = ui.textField("pnfrom", Ui::rect(r.left + 84, y0 - 4, 70, 32), m_pnFrom, L"1");
+    ui.text(L"to", Ui::rect(r.left + 162, y0, 24, 22), 12.5f, m_theme.textSecondary, false, DWRITE_TEXT_ALIGNMENT_CENTER);
+    enter = ui.textField("pnto", Ui::rect(r.left + 186, y0 - 4, 70, 32), m_pnTo, L"all") || enter;
+    ui.text(L"Style:", Ui::rect(r.left + 268, y0, 50, 22), 12.5f, m_theme.text);
+    float sx = r.left + 24;
+    const float sy = y0 + 30;
+    for (int i = 0; i < 6; ++i) {
+        const float bw = (Ui::width(r) - 48 - 5 * 6) / 6.0f;
+        const D2D_RECT_F b = Ui::rect(sx, sy, bw, 28);
+        if (m_pnStyle == i)
+            ui.fill(b, m_theme.selectedBg, 6.0f);
+        ui.text(kStyles[i], b, 10.5f, m_pnStyle == i ? m_theme.text : m_theme.textSecondary, false, DWRITE_TEXT_ALIGNMENT_CENTER);
+        if (ui.clicked((std::string("pnst") + std::to_string(i)).c_str(), b))
+            m_pnStyle = i;
+        sx += bw + 6;
+    }
+    const float ny = sy + 40;
+    ui.text(L"Prefix:", Ui::rect(r.left + 24, ny, 60, 22), 12.5f, m_theme.text);
+    enter = ui.textField("pnpre", Ui::rect(r.left + 84, ny - 4, 120, 32), m_pnPrefix, L"") || enter;
+    ui.text(L"First number:", Ui::rect(r.left + 216, ny, 90, 22), 12.5f, m_theme.text);
+    enter = ui.textField("pnfirst", Ui::rect(r.left + 306, ny - 4, 70, 32), m_pnFirst, L"1") || enter;
+    const int button = dialogButtons(ui, m_theme, r, L"Apply", L"Cancel");
+    if (button == 2) { closeDialog(); return; }
+    if (enter || button == 1) {
+        DocumentTab* tab = activeTab();
+        if (tab && tab->document) {
+            const int count = tab->document->pageCount();
+            int from = static_cast<int>(parseNum(m_pnFrom, 1.0, 1.0, 1e9)) - 1;
+            int to = static_cast<int>(parseNum(m_pnTo, count, 1.0, 1e9)) - 1;
+            from = std::clamp(from, 0, count - 1);
+            to = std::clamp(to, from, count - 1);
+            const std::string prefix = util::wideToUtf8(m_pnPrefix);
+            const uint32_t first = static_cast<uint32_t>(parseNum(m_pnFirst, 1.0, 0.0, 4e9));
+            const auto style = static_cast<Document::LabelStyle>(m_pnStyle);
+            applyPageEdit(*tab, "Number pages", Document::Right::Assemble,
+                          [from, to, style, prefix, first](Document& doc) { doc.numberPages(from, to, style, prefix, first); });
+            rebuildTabModel(*tab);
+        }
+        closeDialog();
+    }
+}
+
+// Add / rename a bookmark (engine addBookmark / renameBookmark). Add mode (m_bmPath empty) adds
+// at the top level, going to the current page; rename mode retitles the bookmark at m_bmPath.
+void Shell::drawBookmarkTitleDialog()
+{
+    Ui& ui = *m_ui;
+    const D2D_RECT_F& r = m_dialog.rect;
+    bool closed = false;
+    const bool rename = !m_bmPath.empty();
+    const float y0 = dialogHeader(ui, m_theme, r, rename ? L"Rename bookmark" : L"Add bookmark", closed);
+    if (closed) { closeDialog(); return; }
+    if (!rename)
+        ui.text(util::format(L"New top-level bookmark, going to page %d:", activeTab() ? activeTab()->page + 1 : 1).c_str(),
+                Ui::rect(r.left + 24, y0, Ui::width(r) - 48, 22), 12.5f, m_theme.textSecondary);
+    const D2D_RECT_F field = Ui::rect(r.left + 24, y0 + (rename ? 4 : 28), Ui::width(r) - 48, 32);
+    if (!m_ui->isFocused("prompt"))
+        m_ui->focus("prompt");
+    const bool enter = ui.textField("prompt", field, m_dialog.field1, L"Bookmark title");
+    const int button = dialogButtons(ui, m_theme, r, rename ? L"Rename" : L"Add", L"Cancel");
+    if (button == 2) { closeDialog(); return; }
+    if (enter || button == 1) {
+        DocumentTab* tab = activeTab();
+        const std::string title = util::wideToUtf8(m_dialog.field1);
+        if (tab && tab->document && !title.empty()) {
+            if (rename) {
+                const std::vector<int> path = m_bmPath;
+                applyPageEdit(*tab, "Rename bookmark", Document::Right::Assemble,
+                              [path, title](Document& doc) { doc.renameBookmark(path, title); });
+            } else {
+                const int page = tab->page;
+                const int count = static_cast<int>(tab->document->bookmarks().size());
+                applyPageEdit(*tab, "Add bookmark", Document::Right::Assemble,
+                              [page, count, title](Document& doc) { doc.addBookmark({}, count, title, page); });
+            }
+            rebuildTabModel(*tab);
+        }
+        closeDialog();
+    }
+}
+
+// ---- file pickers (attachments) ------------------------------------------------------------------
+
+bool Shell::pickFileAny(std::wstring& out, const wchar_t* title)
+{
+    IFileOpenDialog* dialog = nullptr;
+    if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dialog))))
+        return false;
+    DWORD flags = 0;
+    dialog->GetOptions(&flags);
+    dialog->SetOptions(flags | FOS_FILEMUSTEXIST | FOS_PATHMUSTEXIST);
+    COMDLG_FILTERSPEC spec[] = { { L"All files", L"*.*" } };
+    dialog->SetFileTypes(1, spec);
+    dialog->SetTitle(title);
+    bool ok = false;
+    if (SUCCEEDED(dialog->Show(m_hwnd))) {
+        IShellItem* item = nullptr;
+        if (SUCCEEDED(dialog->GetResult(&item)) && item) {
+            PWSTR name = nullptr;
+            if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &name)) && name) {
+                out = name;
+                ok = true;
+                CoTaskMemFree(name);
+            }
+            item->Release();
+        }
+    }
+    dialog->Release();
+    return ok;
+}
+
+bool Shell::pickSavePath(std::wstring& out, const wchar_t* title, const wchar_t* filter, const wchar_t* defExt)
+{
+    IFileSaveDialog* dialog = nullptr;
+    if (FAILED(CoCreateInstance(CLSID_FileSaveDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dialog))))
+        return false;
+    DWORD flags = 0;
+    dialog->GetOptions(&flags);
+    dialog->SetOptions(flags | FOS_OVERWRITEPROMPT);
+    COMDLG_FILTERSPEC spec[] = { { title, filter } };
+    dialog->SetFileTypes(1, spec);
+    dialog->SetTitle(title);
+    if (defExt)
+        dialog->SetDefaultExtension(defExt);
+    bool ok = false;
+    if (SUCCEEDED(dialog->Show(m_hwnd))) {
+        IShellItem* item = nullptr;
+        if (SUCCEEDED(dialog->GetResult(&item)) && item) {
+            PWSTR name = nullptr;
+            if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &name)) && name) {
+                out = name;
+                ok = true;
+                CoTaskMemFree(name);
+            }
+            item->Release();
+        }
+    }
+    dialog->Release();
+    return ok;
+}
+
+// Edit > Attach file (engine Document::addAttachment): pick any file, read it, attach under its name.
+bool Shell::attachFileFromDisk()
+{
+    DocumentTab* tab = activeTab();
+    if (!tab || !tab->document)
+        return false;
+    std::wstring path;
+    if (!pickFileAny(path, L"Attach file"))
+        return false;
+    std::ifstream f(path, std::ios::binary);
+    if (!f) {
+        toast(L"Could not read that file.");
+        return false;
+    }
+    const std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    const std::string name = util::wideToUtf8(util::fileNamePart(path));
+    const std::string mime = Document::mimeTypeForName(name);
+    const bool ok = applyPageEdit(*tab, "Attach file", Document::Right::Assemble,
+                                  [&](Document& doc) { doc.addAttachment(name, bytes, {}, mime); });
+    if (ok)
+        toast(util::format(L"Attached %s", util::fromUtf8(name).c_str()));
+    return ok;
+}
+
 // ---- commands ------------------------------------------------------------------------------------
 
 std::vector<std::wstring> Shell::pageLabels() const
@@ -1442,6 +1653,8 @@ bool Shell::commandNeedsDocument(CommandId id) const noexcept
     case CommandId::ToolSelect: case CommandId::ToolHand: case CommandId::ToolEditText:
     case CommandId::EditHeaderFooter: case CommandId::EditWatermark:
     case CommandId::EditBackground: case CommandId::EditBates:
+    case CommandId::ViewAttachments: case CommandId::ViewLayers: case CommandId::ViewSignatures:
+    case CommandId::EditCreateLinks: case CommandId::EditRemoveLinks:
         return true;
     default:
         return false;
@@ -1874,8 +2087,70 @@ void Shell::runCommand(CommandId command)
         }
         break;
     case CommandId::PagesBookmarkAdd:
+        m_bmPath.clear();                       // add mode: new top-level bookmark at the current page
+        m_dialog.field1.clear();
+        openDialog(DialogKind::BookmarkTitle);
+        break;
+    case CommandId::PagesBookmarkFromStructure:
+        if (DocumentTab* tab = activeTab(); tab && tab->document)
+            if (applyPageEdit(*tab, "Bookmarks from structure", Document::Right::Assemble,
+                              [](Document& doc) { doc.bookmarksFromStructure(); }))
+                rebuildTabModel(*tab);
+        break;
+    case CommandId::PagesBookmarkFromTextStyles:
+        if (DocumentTab* tab = activeTab(); tab && tab->document) {
+            // The three largest text styles as heading levels (pdfcraft text_style_bookmarks).
+            std::vector<Document::TextStyle> levels;
+            for (const Document::TextStyleUse& u : tab->document->textStyles()) {
+                levels.push_back(u.style);
+                if (levels.size() == 3)
+                    break;
+            }
+            if (levels.empty()) {
+                toast(L"This document has no text to make bookmarks from.");
+            } else {
+                applyPageEdit(*tab, "Bookmarks from text styles", Document::Right::Assemble,
+                              [levels](Document& doc) { doc.bookmarksFromTextStyles(levels); });
+                rebuildTabModel(*tab);
+            }
+        }
+        break;
     case CommandId::CommentsToggle:
         showPanel(RightPanelKind::Bookmarks);
+        break;
+    case CommandId::ViewAttachments:
+        showPanel(RightPanelKind::Attachments);
+        break;
+    case CommandId::ViewLayers:
+        showPanel(RightPanelKind::Layers);
+        break;
+    case CommandId::ViewSignatures:
+        showPanel(RightPanelKind::Signatures);
+        break;
+    case CommandId::EditAttach:
+        attachFileFromDisk();
+        break;
+    case CommandId::EditClearForm:
+        if (DocumentTab* tab = activeTab(); tab && tab->document)
+            if (applyPageEdit(*tab, "Clear form", Document::Right::Modify, [](Document& doc) { doc.clearForm(); }))
+                rebuildTabModel(*tab);
+        break;
+    case CommandId::EditCreateLinks:
+        if (DocumentTab* tab = activeTab(); tab && tab->document)
+            if (applyPageEdit(*tab, "Create links from URLs", Document::Right::Modify, [](Document& doc) { doc.createLinksFromUrls(); }))
+                toast(L"Links created for the URLs found in the text.");
+        break;
+    case CommandId::EditRemoveLinks:
+        if (DocumentTab* tab = activeTab(); tab && tab->document)
+            if (applyPageEdit(*tab, "Remove links", Document::Right::Modify, [](Document& doc) { doc.removeLinks(); }))
+                toast(L"All links removed.");
+        break;
+    case CommandId::FileWordCount:
+        openDialog(DialogKind::WordCount);
+        break;
+    case CommandId::PagesNumber:
+        m_pnFrom.clear(); m_pnTo.clear(); m_pnPrefix.clear(); m_pnFirst = L"1"; m_pnStyle = 0;
+        openDialog(DialogKind::PageNumber);
         break;
     // pdfcraft `organize` over the current page (the engine write half is in, build 25).
     case CommandId::PagesRotate:
