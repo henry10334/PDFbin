@@ -13,7 +13,9 @@
 *.gcno
 *.gcov
 
-/zconf.h
+# zconf.h is generated from zconf.h.in by ./configure, but the Windows build
+# (platform/win32/*.vcxproj) needs it present, so PDFbin commits it and does NOT
+# ignore it here.
 /Makefile
 /example
 /example64
