@@ -69,6 +69,7 @@ void Shell::openDialog(DialogKind kind)
     case DialogKind::WordCount:      m_dialog.rect = Ui::rect((m_width - 380) * 0.5f, (m_height - 260) * 0.5f, 380, 260); break;
     case DialogKind::PageNumber:     m_dialog.rect = Ui::rect((m_width - 460) * 0.5f, (m_height - 300) * 0.5f, 460, 300); break;
     case DialogKind::BookmarkTitle:  m_dialog.rect = Ui::rect((m_width - 420) * 0.5f, (m_height - 190) * 0.5f, 420, 190); break;
+    case DialogKind::AnnotNote:      m_dialog.rect = Ui::rect((m_width - 440) * 0.5f, (m_height - 240) * 0.5f, 440, 240); break;
     case DialogKind::None:        break;
     }
     m_ui->blur();
@@ -114,6 +115,7 @@ void Shell::drawDialogs()
     case DialogKind::WordCount:      drawWordCountDialog(); break;
     case DialogKind::PageNumber:     drawPageNumberDialog(); break;
     case DialogKind::BookmarkTitle:  drawBookmarkTitleDialog(); break;
+    case DialogKind::AnnotNote:      drawAnnotNoteDialog(); break;
     case DialogKind::None:         break;
     }
     if (m_input.escape) {
@@ -1043,6 +1045,79 @@ void Shell::drawBookmarkTitleDialog()
     }
 }
 
+// Comment note dialog: add a sticky note at a point, edit an existing comment's text, or reply
+// (engine addAnnotation / setAnnotationContents / addAnnotationReply).
+void Shell::openAnnotNoteDialog(int page, float vx, float vy)
+{
+    m_annotRef = Document::AnnotRef{};
+    m_annotReply = false;
+    m_annotPage = page;
+    m_annotX = vx;
+    m_annotY = vy;
+    m_dialog.field1.clear();
+    openDialog(DialogKind::AnnotNote);
+}
+
+void Shell::openAnnotNoteDialog(Document::AnnotRef ref, bool reply)
+{
+    m_annotRef = ref;
+    m_annotReply = reply;
+    m_dialog.field1.clear();
+    if (!reply && ref.page >= 0) {
+        if (DocumentTab* tab = activeTab(); tab && tab->document) {
+            const auto ds = tab->document->annotationDetails();
+            for (const auto& d : ds)
+                if (d.ref.page == ref.page && d.ref.index == ref.index)
+                    m_dialog.field1 = util::fromUtf8(d.contents);
+        }
+    }
+    openDialog(DialogKind::AnnotNote);
+}
+
+void Shell::drawAnnotNoteDialog()
+{
+    Ui& ui = *m_ui;
+    const D2D_RECT_F& r = m_dialog.rect;
+    bool closed = false;
+    const wchar_t* title = m_annotReply ? L"Reply to comment" : (m_annotRef.page >= 0 ? L"Edit comment" : L"Add comment");
+    const float y0 = dialogHeader(ui, m_theme, r, title, closed);
+    if (closed) { closeDialog(); return; }
+    const D2D_RECT_F field = Ui::rect(r.left + 24, y0 + 4, Ui::width(r) - 48, 60);
+    if (!m_ui->isFocused("prompt"))
+        m_ui->focus("prompt");
+    const bool enter = ui.textField("prompt", field, m_dialog.field1, L"Comment text");
+    const int button = dialogButtons(ui, m_theme, r, m_annotReply ? L"Reply" : (m_annotRef.page >= 0 ? L"Save" : L"Add"), L"Cancel");
+    if (button == 2) { closeDialog(); return; }
+    if (enter || button == 1) {
+        DocumentTab* tab = activeTab();
+        const std::string text = util::wideToUtf8(m_dialog.field1);
+        if (tab && tab->document) {
+            if (m_annotReply && m_annotRef.page >= 0) {
+                const Document::AnnotRef parent = m_annotRef;
+                applyPageEdit(*tab, "Reply to comment", Document::Right::Annotate,
+                              [parent, text](Document& doc) { doc.addAnnotationReply(parent, text, {}); });
+            } else if (m_annotRef.page >= 0) {
+                const Document::AnnotRef ref = m_annotRef;
+                applyPageEdit(*tab, "Edit comment", Document::Right::Annotate,
+                              [ref, text](Document& doc) { doc.setAnnotationContents(ref, text); });
+            } else if (m_annotPage >= 0) {
+                const int page = m_annotPage;
+                const float x = m_annotX, y = m_annotY;
+                applyPageEdit(*tab, "Add comment", Document::Right::Annotate, [page, x, y, text](Document& doc) {
+                    Document::AnnotSpec spec;
+                    spec.kind = Document::AnnotKind::Text;
+                    spec.x0 = x; spec.y0 = y; spec.x1 = x + 24.0f; spec.y1 = y + 24.0f;
+                    spec.contents = text;
+                    spec.name = "Comment";
+                    doc.addAnnotation(page, spec);
+                });
+            }
+            rebuildTabModel(*tab);
+        }
+        closeDialog();
+    }
+}
+
 // ---- file pickers (attachments) ------------------------------------------------------------------
 
 bool Shell::pickFileAny(std::wstring& out, const wchar_t* title)
@@ -1655,6 +1730,13 @@ bool Shell::commandNeedsDocument(CommandId id) const noexcept
     case CommandId::EditBackground: case CommandId::EditBates:
     case CommandId::ViewAttachments: case CommandId::ViewLayers: case CommandId::ViewSignatures:
     case CommandId::EditCreateLinks: case CommandId::EditRemoveLinks:
+    case CommandId::ToolComment: case CommandId::ToolHighlightMark: case CommandId::ToolDrawRect:
+    case CommandId::ToolDrawOval: case CommandId::ToolDrawLine: case CommandId::ToolDrawArrow:
+    case CommandId::ToolDrawInk: case CommandId::ToolFreeText:
+    case CommandId::AnnotFlatten: case CommandId::AnnotExportXfdf: case CommandId::AnnotImportXfdf:
+    case CommandId::AnnotSummary: case CommandId::RedactMarkText: case CommandId::RedactApply:
+    case CommandId::RedactClear: case CommandId::RedactSanitize: case CommandId::RedactRemoveHidden:
+    case CommandId::RedactAudit:
         return true;
     default:
         return false;
@@ -1993,6 +2075,108 @@ void Shell::runCommand(CommandId command)
         break;
     case CommandId::ToolEditText:
         m_tool = Tool::EditText;   // pdfcraft's Edit-text mode: click places text, images select/move/delete
+        break;
+    case CommandId::ToolComment:        m_tool = Tool::Comment; break;       // sticky note at a click
+    case CommandId::ToolHighlightMark:  m_tool = Tool::Highlight; break;     // drag over text highlights it
+    case CommandId::ToolDrawRect:       m_tool = Tool::DrawRect; break;
+    case CommandId::ToolDrawOval:       m_tool = Tool::DrawOval; break;
+    case CommandId::ToolDrawLine:       m_tool = Tool::DrawLine; break;
+    case CommandId::ToolDrawArrow:      m_tool = Tool::DrawArrow; break;
+    case CommandId::ToolDrawInk:        m_tool = Tool::DrawInk; break;       // freehand
+    case CommandId::ToolFreeText:       m_tool = Tool::FreeText; break;      // text box at a click
+    case CommandId::RedactMarkText:
+        // Mark every occurrence of the find-bar text as a redaction (pdfcraft redact find).
+        if (DocumentTab* tab = activeTab(); tab && tab->document && !m_findText.empty()) {
+            const std::string needle = util::wideToUtf8(m_findText);
+            const bool cs = m_findCaseSensitive;
+            int n = 0;
+            applyPageEdit(*tab, "Mark for redaction", Document::Right::Annotate,
+                          [&](Document& doc) { n = doc.markRedactionsForText(needle, cs); });
+            toast(util::format(L"Marked %d match%s for redaction.", n, n == 1 ? L"" : L"es"));
+            rebuildTabModel(*tab);
+        }
+        break;
+    case CommandId::RedactApply:
+        if (DocumentTab* tab = activeTab(); tab && tab->document) {
+            int marks = 0;
+            applyPageEdit(*tab, "Apply redactions", Document::Right::Modify,
+                          [&](Document& doc) { marks = doc.applyRedactions(); });
+            if (marks >= 0)
+                toast(util::format(L"Applied %d redaction%s.", marks, marks == 1 ? L"" : L"s"));
+            rebuildTabModel(*tab);
+        }
+        break;
+    case CommandId::RedactClear:
+        if (DocumentTab* tab = activeTab(); tab && tab->document)
+            if (applyPageEdit(*tab, "Clear redaction marks", Document::Right::Annotate,
+                              [](Document& doc) { doc.clearRedactionMarks(); }))
+                rebuildTabModel(*tab);
+        break;
+    case CommandId::RedactSanitize:
+        if (DocumentTab* tab = activeTab(); tab && tab->document)
+            if (applyPageEdit(*tab, "Sanitize document", Document::Right::Modify,
+                              [](Document& doc) { doc.sanitizeDocument(); }))
+                toast(L"JavaScript, actions and embedded files removed.");
+        break;
+    case CommandId::RedactRemoveHidden:
+        if (DocumentTab* tab = activeTab(); tab && tab->document)
+            if (applyPageEdit(*tab, "Remove hidden information", Document::Right::Modify,
+                              [](Document& doc) { doc.removeHiddenInformation(); }))
+                toast(L"Metadata, thumbnails and hidden annotations removed.");
+        break;
+    case CommandId::RedactAudit:
+        if (DocumentTab* tab = activeTab(); tab && tab->document) {
+            const auto faux = tab->document->auditFauxRedactions();
+            toast(faux.empty() ? L"No black boxes over text found."
+                              : util::format(L"%d black box%s over text (not real redactions).", static_cast<int>(faux.size()),
+                                             faux.size() == 1 ? L"" : L"es"));
+        }
+        break;
+    case CommandId::AnnotFlatten:
+        if (DocumentTab* tab = activeTab(); tab && tab->document)
+            if (applyPageEdit(*tab, "Flatten annotations", Document::Right::Modify,
+                              [](Document& doc) { doc.flattenAnnotations(); }))
+                rebuildTabModel(*tab);
+        break;
+    case CommandId::AnnotExportXfdf: {
+        DocumentTab* tab = activeTab();
+        if (tab && tab->document) {
+            std::wstring dest;
+            if (pickSavePath(dest, L"Export annotations", L"*.xfdf", L"xfdf")) {
+                const std::string xfdf = tab->document->exportAnnotationsXfdf();
+                std::ofstream f(dest, std::ios::binary);
+                if (f) {
+                    f.write(xfdf.data(), static_cast<std::streamsize>(xfdf.size()));
+                    toast(util::format(L"Exported annotations to %s", util::fileNamePart(dest).c_str()));
+                } else
+                    toast(L"Could not write that file.");
+            }
+        }
+        break;
+    }
+    case CommandId::AnnotImportXfdf: {
+        DocumentTab* tab = activeTab();
+        if (tab && tab->document) {
+            std::wstring path;
+            if (pickFileAny(path, L"Import annotations (XFDF)")) {
+                std::ifstream f(path, std::ios::binary);
+                if (!f) {
+                    toast(L"Could not read that file.");
+                    break;
+                }
+                const std::string xfdf((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+                int added = 0;
+                applyPageEdit(*tab, "Import annotations", Document::Right::Annotate,
+                              [&](Document& doc) { added = doc.importAnnotationsXfdf(xfdf); });
+                toast(util::format(L"Imported %d annotation%s.", added, added == 1 ? L"" : L"s"));
+                rebuildTabModel(*tab);
+            }
+        }
+        break;
+    }
+    case CommandId::AnnotSummary:
+        if (DocumentTab* tab = activeTab(); tab && tab->document)
+            toast(util::fromUtf8(tab->document->annotationsSummaryText()));
         break;
     case CommandId::EditHeaderFooter:
         if (m_hf[0].empty() && m_hf[1].empty() && m_hf[2].empty() && m_hf[3].empty() && m_hf[4].empty() && m_hf[5].empty())

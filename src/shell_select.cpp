@@ -561,7 +561,7 @@ void Shell::drawSelectionMenu()
     // Seven 30 pt buttons in a rounded bar, clamped into the page area, above the selection
     // (below it when there is no room above).
     const float bw = 30.0f, pad = 4.0f, h = 38.0f;
-    const float w = pad * 2 + bw * 7.0f;
+    const float w = pad * 2 + bw * 9.0f;
     float x = std::clamp(sr.left + Ui::width(sr) * 0.5f - w * 0.5f, m_pageArea.left + 4.0f, m_pageArea.right - w - 4.0f);
     float y = sr.top - h - 6.0f;
     if (y < m_pageArea.top + 4.0f)
@@ -576,9 +576,11 @@ void Shell::drawSelectionMenu()
         { "selmenu:highlight", "highlighter",       0xE6A700 },
         { "selmenu:underline", "text-underline",    0x2563EB },
         { "selmenu:strike",    "text-strikethrough",0xC42B1C },
+        { "selmenu:squiggly",  "spline",             0x0D9488 },
+        { "selmenu:redact",    "eraser",            0xC42B1C },
         { "selmenu:copy",      "copy",              0x6B7280 },
         { "selmenu:webai",     "sparkles",          0x7C3AED },
-        { "selmenu:dict",      "book-open",         0x0D9488 },
+        { "selmenu:dict",      "book-open",         0x16A34A },
         { "selmenu:edit",      "pencil",            0xDB2777 },
     };
     for (size_t i = 0; i < std::size(btns); ++i) {
@@ -591,6 +593,10 @@ void Shell::drawSelectionMenu()
                 markupSelection(Document::AnnotKind::Underline);
             else if (id == "selmenu:strike")
                 markupSelection(Document::AnnotKind::StrikeOut);
+            else if (id == "selmenu:squiggly")
+                markupSelection(Document::AnnotKind::Squiggly);
+            else if (id == "selmenu:redact")
+                markupSelection(Document::AnnotKind::RedactMark);
             else if (id == "selmenu:copy")
                 copySelection();
             else if (id == "selmenu:webai")
@@ -612,7 +618,9 @@ void Shell::markupSelection(Document::AnnotKind kind)
         return;
     const TextSelection& s = *tab->selection;
     const char* label = kind == Document::AnnotKind::Highlight ? "Highlight"
-                        : kind == Document::AnnotKind::Underline ? "Underline" : "Strikethrough";
+                        : kind == Document::AnnotKind::Underline ? "Underline"
+                        : kind == Document::AnnotKind::Squiggly ? "Squiggly"
+                        : kind == Document::AnnotKind::RedactMark ? "Mark for redaction" : "Strikethrough";
     struct PageQuads { int page; std::vector<std::array<float, 4>> rects; };
     std::vector<PageQuads> perPage;
     const auto [first, last] = readingOrder(s);

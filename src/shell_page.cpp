@@ -13,6 +13,13 @@ using namespace ui;
 namespace {
 
 constexpr float kPaletteButton = 40.0f;
+
+// The drag-to-draw annotation tools (engine Document::addAnnotation).
+inline bool isDrawTool(Tool t) noexcept
+{
+    return t == Tool::DrawRect || t == Tool::DrawOval || t == Tool::DrawLine ||
+           t == Tool::DrawArrow || t == Tool::DrawInk || t == Tool::FreeText;
+}
 // The find searches this many pages a frame (the search goes on over the frames, as pdfcraft's
 // does as pages' text arrives), and takes at most this many matches off a page.
 constexpr int kFindPagesPerFrame = 8;
@@ -651,10 +658,26 @@ void Shell::drawPageArea()
             selectRelease(*tab);                   // a drag that ends over a floating card still settles
     } else if (onLink && ui.pressedOn("pagelink", m_pageArea)) {
         openLink(tab->links[static_cast<size_t>(m_overLinkIndex)]);
-    } else if (!panTool && m_tool == Tool::Select && ui.pressedOn("pagesel", m_pageArea)) {
+    } else if (!panTool && (m_tool == Tool::Select || m_tool == Tool::Highlight || m_tool == Tool::RedactMark)
+               && ui.pressedOn("pagesel", m_pageArea)) {
         noteClick();
         selectPress(*tab, pointerPage, pointerPage >= 0 ? pageMapFor(*tab, pointerPage, pointerRect) : PageMap{},
                     (GetKeyState(VK_MENU) & 0x8000) != 0, (GetKeyState(VK_SHIFT) & 0x8000) != 0, m_clickCount);
+    } else if (!panTool && m_tool == Tool::Comment && ui.pressedOn("pagecomment", m_pageArea)) {
+        // Sticky note: click places a comment (the dialog takes its text).
+        if (pointerPage >= 0) {
+            const PageMap map = pageMapFor(*tab, pointerPage, pointerRect);
+            float vx = 0, vy = 0;
+            screenToView(map, m_input.x, m_input.y, vx, vy);
+            openAnnotNoteDialog(pointerPage, vx, vy);
+        }
+    } else if (!panTool && isDrawTool(m_tool) && ui.pressedOn("pagedraw", m_pageArea)) {
+        if (pointerPage >= 0) {
+            const PageMap map = pageMapFor(*tab, pointerPage, pointerRect);
+            float vx = 0, vy = 0;
+            screenToView(map, m_input.x, m_input.y, vx, vy);
+            drawToolPress(*tab, pointerPage, vx, vy);
+        }
     } else if (!panTool && m_tool == Tool::EditText && ui.pressedOn("pageedit", m_pageArea)) {
         // Edit-text mode (pdfcraft `edit`): a click on an image picks it for move/delete;
         // a click on empty page opens the Add-text dialog at the point.
@@ -682,6 +705,23 @@ void Shell::drawPageArea()
             m_imgDragging = false;
             commitImageMove(*tab);                     // dropped: move the image, one undo step
         }
+    } else if (m_drawing) {
+        D2D_RECT_F overRect{};
+        const int over = pageUnder(*tab, m_input.x, m_input.y, overRect);
+        if (m_input.down) {
+            if (over >= 0) {
+                const PageMap map = pageMapFor(*tab, over, overRect);
+                float vx = 0, vy = 0;
+                screenToView(map, m_input.x, m_input.y, vx, vy);
+                drawToolDrag(*tab, over, vx, vy);
+            }
+        } else if (over >= 0) {
+            const PageMap map = pageMapFor(*tab, over, overRect);
+            float vx = 0, vy = 0;
+            screenToView(map, m_input.x, m_input.y, vx, vy);
+            drawToolRelease(*tab, over, vx, vy);
+        } else
+            m_drawing = false;
     } else if (tab->gesture.active) {
         if (m_input.down) {
             if (tab->selection && tab->selection->column)
@@ -694,6 +734,11 @@ void Shell::drawPageArea()
             }
         } else {
             selectRelease(*tab);                   // released: settle the selection
+            // The Highlight / Redact tools turn the settled drag into a markup annotation.
+            if (m_tool == Tool::Highlight)
+                markupSelection(Document::AnnotKind::Highlight);
+            else if (m_tool == Tool::RedactMark)
+                markupSelection(Document::AnnotKind::RedactMark);
         }
     } else if (panTool) {
         if (ui.held("pagepan", m_pageArea)) {
@@ -1069,6 +1114,72 @@ void Shell::drawToolPalette()
     }
 }
 
+// ---- drawing tools (pdfcraft annot create.rs; engine addAnnotation) ----------------------------
+
+void Shell::drawToolPress(DocumentTab& tab, int page, float vx, float vy)
+{
+    m_drawing = true;
+    m_drawPage = page;
+    m_drawSX = m_drawCX = vx;
+    m_drawSY = m_drawCY = vy;
+    m_inkPts.clear();
+    if (m_tool == Tool::DrawInk)
+        m_inkPts.push_back({ vx, vy });
+    (void)tab;
+}
+
+void Shell::drawToolDrag(DocumentTab& tab, int page, float vx, float vy)
+{
+    (void)tab;
+    if (page != m_drawPage) {                    // dragged onto another page: restart there
+        m_drawPage = page;
+        m_drawSX = m_drawCX = vx;
+        m_drawSY = m_drawCY = vy;
+        m_inkPts.clear();
+    }
+    m_drawCX = vx;
+    m_drawCY = vy;
+    if (m_tool == Tool::DrawInk)
+        m_inkPts.push_back({ vx, vy });
+}
+
+void Shell::drawToolRelease(DocumentTab& tab, int page, float vx, float vy)
+{
+    m_drawing = false;
+    if (!tab.document || page < 0)
+        return;
+    const float x0 = std::min(m_drawSX, vx), y0 = std::min(m_drawSY, vy);
+    const float x1 = std::max(m_drawSX, vx), y1 = std::max(m_drawSY, vy);
+    const Tool tool = m_tool;
+    const int from = m_drawPage;
+    const std::vector<std::array<float, 2>> ink = m_inkPts;
+    m_inkPts.clear();
+    if (tool == Tool::FreeText && x1 - x0 < 8.0f && y1 - y0 < 8.0f)
+        return;                                  // a click, not a box: nothing to place
+    applyPageEdit(tab, "Draw annotation", Document::Right::Annotate, [tool, from, x0, y0, x1, y1, ink](Document& doc) {
+        Document::AnnotSpec spec;
+        switch (tool) {
+        case Tool::DrawRect:  spec.kind = Document::AnnotKind::Square; break;
+        case Tool::DrawOval:  spec.kind = Document::AnnotKind::Circle; break;
+        case Tool::DrawLine:  spec.kind = Document::AnnotKind::Line; break;
+        case Tool::DrawArrow: spec.kind = Document::AnnotKind::Arrow; break;
+        case Tool::DrawInk:   spec.kind = Document::AnnotKind::Ink; break;
+        case Tool::FreeText:  spec.kind = Document::AnnotKind::FreeText; spec.fontSize = 12.0; break;
+        default: return;
+        }
+        spec.x0 = x0; spec.y0 = y0; spec.x1 = x1; spec.y1 = y1;
+        if (tool == Tool::DrawLine || tool == Tool::DrawArrow)
+            spec.points = { { x0, y0 }, { x1, y1 } };
+        else if (tool == Tool::DrawInk) {
+            spec.points = ink;
+            if (spec.points.size() < 2)
+                spec.points = { { x0, y0 }, { x1, y1 } };
+        }
+        doc.addAnnotation(from, spec);
+    });
+    rebuildTabModel(tab);
+}
+
 // ---- right panel --------------------------------------------------------------------------
 
 void Shell::drawRightPanel()
@@ -1109,12 +1220,71 @@ void Shell::drawRightPanel()
     const D2D_RECT_F close = Ui::rect(m_rightPanelRect.right - 36, m_rightPanelRect.top + 10, 26, 26);
     if (ui.iconButton("panelx", "x", close, m_theme.textSecondary, false, 16.0f, 4.0f))
         m_rightPanelOpen = false;
+    // Annotation actions (pdfcraft annot): add a note on the current page, flatten, XFDF
+    // export/import, the comment summary.
+    if (m_rightPanel == RightPanelKind::Comments) {
+        const float bw2 = 26.0f;
+        float bx = m_rightPanelRect.right - 36 - 8 - bw2 * 5;
+        const std::pair<const char*, const char*> acts[] = {
+            { "annadd", "plus" }, { "annsummary", "list" }, { "annexport", "file-down" },
+            { "annimport", "file-input" }, { "annflatten", "layers" },
+        };
+        for (const auto& [id, icon] : acts) {
+            const D2D_RECT_F b = Ui::rect(bx, m_rightPanelRect.top + 10, bw2, bw2);
+            if (ui.iconButton(id, icon, b, m_theme.textSecondary, false, 14.0f, 4.0f)) {
+                DocumentTab* t2 = activeTab();
+                if (t2 && t2->document) {
+                    const std::string sid = id;
+                    if (sid == "annadd") {
+                        if (t2->page >= 0) {
+                            const auto bnds = t2->document->pageBounds(t2->page);
+                            openAnnotNoteDialog(t2->page, bnds.x0 + bnds.width() * 0.5f, bnds.y0 + bnds.height() * 0.5f);
+                        }
+                    } else if (sid == "annflatten") {
+                        if (applyPageEdit(*t2, "Flatten annotations", Document::Right::Modify,
+                                          [](Document& doc) { doc.flattenAnnotations(); }))
+                            rebuildTabModel(*t2);
+                    } else if (sid == "annsummary") {
+                        toast(util::fromUtf8(t2->document->annotationsSummaryText()));
+                    } else if (sid == "annexport") {
+                        std::wstring dest;
+                        if (pickSavePath(dest, L"Export annotations", L"*.xfdf", L"xfdf")) {
+                            const std::string xfdf = t2->document->exportAnnotationsXfdf();
+                            std::ofstream f(dest, std::ios::binary);
+                            if (f) {
+                                f.write(xfdf.data(), static_cast<std::streamsize>(xfdf.size()));
+                                toast(util::format(L"Exported annotations to %s", util::fileNamePart(dest).c_str()));
+                            } else
+                                toast(L"Could not write that file.");
+                        }
+                    } else if (sid == "annimport") {
+                        std::wstring path;
+                        if (pickFileAny(path, L"Import annotations (XFDF)")) {
+                            std::ifstream f(path, std::ios::binary);
+                            if (f) {
+                                const std::string xfdf((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+                                int added = 0;
+                                applyPageEdit(*t2, "Import annotations", Document::Right::Annotate,
+                                              [&](Document& doc) { added = doc.importAnnotationsXfdf(xfdf); });
+                                toast(util::format(L"Imported %d annotation%s.", added, added == 1 ? L"" : L"s"));
+                                rebuildTabModel(*t2);
+                            } else
+                                toast(L"Could not read that file.");
+                        }
+                    }
+                }
+            }
+            bx += bw2 + 4;
+        }
+    }
 
     const float bodyTop = title.bottom + 10.0f;
     const D2D_RECT_F body = Ui::rect(m_rightPanelRect.left, bodyTop, w, m_rightPanelRect.bottom - bodyTop);
     switch (m_rightPanel) {
     case RightPanelKind::Comments: {
         // Grouped by page: "Page 1" header with the page label at the right.
+        // Refs for the per-row actions come from annotationDetails(), same document order.
+        const std::vector<Document::AnnotDetail> details = tab->document->annotationDetails();
         float contentH = 0.0f;
         int lastPage = -1;
         std::vector<float> rowHeights;
@@ -1170,8 +1340,23 @@ void Shell::drawRightPanel()
             }
             ui.text(meta.c_str(), Ui::rect(nameRect.left, row.top + 19, Ui::width(nameRect), 16), 10.5f, m_theme.textSecondary);
             if (!a.contents.empty())
-                ui.text(util::fromUtf8(a.contents).c_str(), Ui::rect(nameRect.left, row.top + 36, Ui::width(nameRect), h - 36), 12.0f, m_theme.text,
+                ui.text(util::fromUtf8(a.contents).c_str(), Ui::rect(nameRect.left, row.top + 36, Ui::width(nameRect) - 78, h - 36), 12.0f, m_theme.text,
                         false, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, true);
+            if (r - 1 < static_cast<int>(details.size())) {
+                const Document::AnnotRef ref = details[r - 1].ref;
+                const D2D_RECT_F rep = Ui::rect(row.right - 76, row.top + 3, 24, 24);
+                if (ui.iconButton(("annrep" + std::to_string(r)).c_str(), "message-circle-reply", rep, m_theme.textSecondary, false, 13.0f, 3.0f))
+                    openAnnotNoteDialog(ref, true);
+                const D2D_RECT_F edt = Ui::rect(row.right - 50, row.top + 3, 24, 24);
+                if (ui.iconButton(("annedit" + std::to_string(r)).c_str(), "pencil", edt, m_theme.textSecondary, false, 13.0f, 3.0f))
+                    openAnnotNoteDialog(ref, false);
+                const D2D_RECT_F del = Ui::rect(row.right - 24, row.top + 3, 24, 24);
+                if (ui.iconButton(("anndel" + std::to_string(r)).c_str(), "trash-2", del, m_theme.textSecondary, false, 13.0f, 3.0f)) {
+                    applyPageEdit(*tab, "Delete comment", Document::Right::Annotate,
+                                  [ref](Document& doc) { doc.deleteAnnotation(ref); });
+                    rebuildTabModel(*tab);
+                }
+            }
             y += h;
         }
         ui.popClip();
@@ -1302,7 +1487,7 @@ void Shell::drawRightPanel()
                 meta = (meta.empty() ? L"" : meta + L" · ") + util::fromUtf8(a.mimeType);
             ui.text(meta.c_str(), Ui::rect(row.left + 34, row.top + 19, Ui::width(row) - 100, 16), 10.5f, m_theme.textSecondary);
             const D2D_RECT_F save = Ui::rect(row.right - 58, row.top + 7, 24, 26);
-            if (ui.iconButton(("attsave" + std::to_string(index)).c_str(), "download", save, m_theme.textSecondary, false, 13.0f, 3.0f)) {
+            if (ui.iconButton(("attsave" + std::to_string(index)).c_str(), "file-down", save, m_theme.textSecondary, false, 13.0f, 3.0f)) {
                 const std::string key = a.key;
                 std::wstring dest;
                 if (pickSavePath(dest, L"Save attachment", L"*.*", nullptr)) {

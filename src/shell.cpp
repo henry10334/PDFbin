@@ -27,11 +27,14 @@ constexpr wchar_t kAppName[] = L"PDFbin";
 } // namespace
 
 // The tool palette in pdfcraft's All tools mode (state.rs QuickTool, canvas/bars.rs).
-const QuickToolDef kQuickTools[6] = {
+const QuickToolDef kQuickTools[9] = {
     { Tool::Select,    "square-dashed-mouse-pointer", L"Select",     "V" },
     { Tool::Hand,      "hand",                        L"Hand",       "H" },
-    { Tool::Comment,   "message-square-text",         L"Comments",   nullptr },
-    { Tool::Draw,      "pen-line",                    L"Draw",       nullptr },
+    { Tool::Comment,   "message-square-text",         L"Comment",    nullptr },
+    { Tool::DrawInk,   "pen-line",                    L"Freehand",   nullptr },
+    { Tool::DrawRect,  "square",                      L"Rectangle",  nullptr },
+    { Tool::DrawOval,  "circle",                      L"Oval",       nullptr },
+    { Tool::DrawLine,  "minus",                       L"Line",       nullptr },
     { Tool::Highlight, "highlighter",                 L"Highlight",  nullptr },
     { Tool::EditText,  "pencil",                      L"Edit text",  nullptr },
 };
