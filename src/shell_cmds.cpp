@@ -1160,6 +1160,32 @@ void Shell::decorateMenuItem(ui::MenuItem& it)
         decorateMenuItem(child);
 }
 
+// Runs one pdfcraft `organize` page edit (rotate / delete / duplicate / insert blank / reverse)
+// as a single undo step, then refreshes every cached view of the document the way Undo / Redo
+// does. Returns false when the engine refused (the error is toasted).
+bool Shell::applyPageEdit(DocumentTab& tab, const char* label, const std::function<void(Document&)>& fn)
+{
+    if (!tab.document)
+        return false;
+    try {
+        tab.document->runEdit(label, Document::Right::Assemble, [&] { fn(*tab.document); });
+    } catch (const std::exception& e) {
+        toast(util::fromUtf8(e.what()));
+        return false;
+    }
+    m_pages.clear(); m_thumbs.clear();   // the pages changed
+    rebuildTabModel(tab);                // annotations, bookmarks, labels, fields, layers
+    tab.linksPage = -1;
+    tab.links.clear();
+    clearSelection(tab);
+    findReset();
+    if (tab.document->pageCount() > 0 && tab.page >= tab.document->pageCount())
+        tab.page = tab.document->pageCount() - 1;
+    syncModified(tab);
+    updateTitle();
+    return true;
+}
+
 void Shell::runCommand(CommandId command)
 {
     switch (command) {
@@ -1496,6 +1522,47 @@ void Shell::runCommand(CommandId command)
     case CommandId::PagesBookmarkAdd:
     case CommandId::CommentsToggle:
         showPanel(RightPanelKind::Bookmarks);
+        break;
+    // pdfcraft `organize` over the current page (the engine write half is in, build 25).
+    case CommandId::PagesRotate:
+    case CommandId::PagesRotateBack:
+        if (DocumentTab* tab = activeTab(); tab && tab->document) {
+            const int page = tab->page;
+            const bool cw = command == CommandId::PagesRotate;
+            applyPageEdit(*tab, cw ? "Rotate page" : "Rotate page back",
+                          [page, cw](Document& doc) { doc.rotatePages({ page }, cw ? 90 : 270); });
+        }
+        break;
+    case CommandId::PagesDelete:
+        if (DocumentTab* tab = activeTab(); tab && tab->document) {
+            const int page = tab->page;
+            applyPageEdit(*tab, "Delete page", [page](Document& doc) { doc.deletePages({ page }); });
+        }
+        break;
+    case CommandId::PagesDuplicate:
+        if (DocumentTab* tab = activeTab(); tab && tab->document) {
+            const int page = tab->page;
+            // at = -1: right after the last of the duplicated pages.
+            applyPageEdit(*tab, "Duplicate page", [page](Document& doc) { doc.duplicatePages({ page }, -1); });
+        }
+        break;
+    case CommandId::PagesInsertBlank:
+        if (DocumentTab* tab = activeTab(); tab && tab->document) {
+            const int at = tab->page + 1;
+            const auto b = tab->document->pageBounds(tab->page);
+            const double w = b.width(), h = b.height();   // same size as the current page
+            if (applyPageEdit(*tab, "Insert blank page", [at, w, h](Document& doc) { doc.insertBlankPage(at, w, h); }))
+                tab->goTo = at;                          // show the new page from its top
+        }
+        break;
+    case CommandId::PagesReverse:
+        if (DocumentTab* tab = activeTab(); tab && tab->document) {
+            const int n = tab->document->pageCount();
+            std::vector<int> all(static_cast<size_t>(n));
+            for (int i = 0; i < n; ++i)
+                all[static_cast<size_t>(i)] = i;
+            applyPageEdit(*tab, "Reverse pages", [all = std::move(all)](Document& doc) { doc.reversePages(all); });
+        }
         break;
     default:
         // The command exists in pdfcraft's menus; its tool arrives in a later milestone.

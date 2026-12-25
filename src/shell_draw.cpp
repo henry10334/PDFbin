@@ -518,6 +518,26 @@ void Shell::drawToolsPaneList()
     ui.endScroll(listRect, contentH, m_toolsScroll);
 }
 
+// The menu command a tool-pane item runs, for the tools whose engine half is already in
+// (pdfcraft `organize`: rotate / delete / duplicate / insert blank / reverse). None = the
+// item still toasts "not available in this build yet".
+static CommandId commandForToolItem(const char* groupId, const char* label)
+{
+    const std::string l = label ? label : "";
+    if (l == "Rotate")
+        return CommandId::PagesRotate;
+    if (l == "Delete")
+        return CommandId::PagesDelete;
+    if (l == "Insert")
+        return CommandId::PagesInsertBlank;
+    if (l == "Duplicate")
+        return CommandId::PagesDuplicate;
+    if (l == "Reverse")
+        return CommandId::PagesReverse;
+    (void)groupId;
+    return CommandId::None;
+}
+
 void Shell::drawToolOptions()
 {
     Ui& ui = *m_ui;
@@ -558,8 +578,12 @@ void Shell::drawToolOptions()
             const CatalogItem& it = sec.items[k];
             const D2D_RECT_F row = Ui::rect(m_toolsPane.left + pad - 6, ry, Ui::width(m_toolsPane) - (pad - 6) * 2, 32);
             const std::string id = std::string("item:") + g->id + ":" + it.label;
-            if (ui.listRow(id.c_str(), row, false) && !it.planned)
-                toast(util::format(L"%s is not available in this build yet.", util::fromUtf8(it.label).c_str()));
+            if (ui.listRow(id.c_str(), row, false) && !it.planned) {
+                if (const CommandId cmd = commandForToolItem(g->id, it.label); cmd != CommandId::None)
+                    runCommand(cmd);   // implemented organize tool: run it on the current page
+                else
+                    toast(util::format(L"%s is not available in this build yet.", util::fromUtf8(it.label).c_str()));
+            }
             ui.text(util::fromUtf8(it.label).c_str(), Ui::rect(row.left + 12, row.top, Ui::width(row) - 24, 32), 13.0f,
                     it.planned ? m_theme.textTertiary : m_theme.text);
             ry += 32.0f;
