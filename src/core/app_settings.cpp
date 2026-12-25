@@ -19,6 +19,7 @@ void AppSettings::load(const Settings& store)
 
     openInNewTab = store.flag("General", "OpenInNewTab", d.openInNewTab);
     rememberWindow = store.flag("General", "RememberWindow", d.rememberWindow);
+    defaultPdfHandler = store.flag("General", "DefaultPdfHandler", d.defaultPdfHandler);
 
     defaultZoom = clampInt(store.integer("Documents", "DefaultZoom", d.defaultZoom), 0, 2, d.defaultZoom);
     // Builds before 20 stored one value for display and scrolling together (2 / 3 = continuous):
@@ -58,6 +59,7 @@ void AppSettings::save(Settings& store) const
 
     store.setFlag("General", "OpenInNewTab", openInNewTab);
     store.setFlag("General", "RememberWindow", rememberWindow);
+    store.setFlag("General", "DefaultPdfHandler", defaultPdfHandler);
 
     store.setInteger("Documents", "DefaultZoom", defaultZoom);
     store.setInteger("Documents", "DefaultDisplay", defaultDisplay);
