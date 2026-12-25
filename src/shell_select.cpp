@@ -347,6 +347,11 @@ void Shell::selectRelease(DocumentTab& tab)
             }
         }
     }
+    // A plain single click (no drag, no Shift, not a column) selects nothing: only a
+    // double-click's word, a Shift-click or a drag keeps a selection and raises the mini-menu.
+    if (!g.dragged && g.clicks == 1 && tab.selection && !tab.selection->column &&
+        (GetKeyState(VK_SHIFT) & 0x8000) == 0)
+        tab.selection.reset();
     tab.gesture = TextSelectGesture{};
 }
 
@@ -537,14 +542,20 @@ void Shell::drawSelectionMenu()
     Ui& ui = *m_ui;
     m_selMenuVisible = false;
     DocumentTab* tab = activeTab();
-    if (!tab || !tab->document || !tab->selection || tab->gesture.active)
+    if (!tab || !tab->document || !tab->selection || tab->gesture.active) {
+        m_colorPalette = false;
         return;
+    }
     const TextSelection& s = *tab->selection;
-    if (selectionText(*tab, s).empty())
+    if (selectionText(*tab, s).empty()) {
+        m_colorPalette = false;
         return;
+    }
     const std::shared_ptr<const text::PageText> layer = tab->document->textLayer(s.page);
-    if (!layer || layer->empty())
+    if (!layer || layer->empty()) {
+        m_colorPalette = false;
         return;
+    }
     geom::PageRect vr;
     if (s.column) {
         vr = geom::PageRect::make(std::min(s.fromX, s.toX), std::min(s.fromY, s.toY),
@@ -558,10 +569,10 @@ void Shell::drawSelectionMenu()
     }
     const PageMap map = pageMapFor(*tab, s.page, pageRectOf(*tab, s.page));
     const D2D_RECT_F sr = viewRectToScreen(map, vr.x0, vr.y0, vr.x1, vr.y1);
-    // Seven 30 pt buttons in a rounded bar, clamped into the page area, above the selection
+    // 30 pt buttons in a rounded bar, clamped into the page area, above the selection
     // (below it when there is no room above).
     const float bw = 30.0f, pad = 4.0f, h = 38.0f;
-    const float w = pad * 2 + bw * 9.0f;
+    const float w = pad * 2 + bw * 10.0f;
     float x = std::clamp(sr.left + Ui::width(sr) * 0.5f - w * 0.5f, m_pageArea.left + 4.0f, m_pageArea.right - w - 4.0f);
     float y = sr.top - h - 6.0f;
     if (y < m_pageArea.top + 4.0f)
@@ -582,6 +593,7 @@ void Shell::drawSelectionMenu()
         { "selmenu:webai",     "sparkles",          0x7C3AED },
         { "selmenu:dict",      "book-open",         0x16A34A },
         { "selmenu:edit",      "pencil",            0xDB2777 },
+        { "selmenu:color",     "palette",           0x8B5CF6 },
     };
     for (size_t i = 0; i < std::size(btns); ++i) {
         const D2D_RECT_F r = Ui::rect(m_selMenu.left + pad + static_cast<float>(i) * bw, m_selMenu.top + (h - bw) * 0.5f, bw, bw);
@@ -605,6 +617,36 @@ void Shell::drawSelectionMenu()
                 toast(L"Dictionary lookup will be connected once the dictionary database is provided.");
             else if (id == "selmenu:edit")
                 openEditTextLineDialog();
+            else if (id == "selmenu:color")
+                m_colorPalette = !m_colorPalette;
+        }
+    }
+    // The colour palette: a row of swatches above the bar; picking one recolours the current
+    // selection with the last markup kind (highlight by default).
+    if (m_colorPalette) {
+        const uint32_t cols[] = { 0xFFD700, 0xF23325, 0x33BF66, 0x4073F5, 0xA659D9, 0xFF8C1A, 0x0DB3A6, 0x1A1A1A };
+        const float sw = 26.0f, gap = 6.0f;
+        const float pw = pad * 2 + sw * 8.0f + gap * 7.0f;
+        float px = std::clamp(m_selMenu.left + Ui::width(m_selMenu) * 0.5f - pw * 0.5f,
+                              m_pageArea.left + 4.0f, m_pageArea.right - pw - 4.0f);
+        float py = m_selMenu.top - 40.0f;
+        if (py < m_pageArea.top + 4.0f)
+            py = m_selMenu.bottom + 6.0f;
+        const D2D_RECT_F pr = Ui::rect(px, py, pw, 34.0f);
+        ui.shadow(pr, 8.0f);
+        ui.fill(pr, m_theme.panelBg, 8.0f);
+        ui.stroke(pr, m_theme.border, 1.0f, 8.0f);
+        for (size_t i = 0; i < std::size(cols); ++i) {
+            const D2D_RECT_F swr = Ui::rect(px + pad + static_cast<float>(i) * (sw + gap), py + 4.0f, sw, 26.0f);
+            ui.fill(swr, ui::rgb(cols[i]), 4.0f);
+            const std::string cid = "selcolor:" + std::to_string(i);
+            if (ui.clicked(cid.c_str(), swr)) {
+                m_markupColor[0] = ((cols[i] >> 16) & 0xFF) / 255.0f;
+                m_markupColor[1] = ((cols[i] >> 8) & 0xFF) / 255.0f;
+                m_markupColor[2] = (cols[i] & 0xFF) / 255.0f;
+                m_colorPalette = false;
+                markupSelection(m_lastMarkupKind);
+            }
         }
     }
 }
@@ -652,11 +694,15 @@ void Shell::markupSelection(Document::AnnotKind kind)
     }
     if (perPage.empty())
         return;
-    applyPageEdit(*tab, label, Document::Right::Annotate, [&perPage, kind](Document& doc) {
+    m_lastMarkupKind = kind;
+    const std::array<float, 3> col{ m_markupColor[0], m_markupColor[1], m_markupColor[2] };
+    applyPageEdit(*tab, label, Document::Right::Annotate, [&perPage, kind, col](Document& doc) {
         for (const PageQuads& pq : perPage) {
             Document::AnnotSpec spec;
             spec.kind = kind;
             spec.rects = pq.rects;
+            spec.color[0] = col[0]; spec.color[1] = col[1]; spec.color[2] = col[2];
+            spec.hasColor = true;
             doc.addAnnotation(pq.page, spec);
         }
     });
@@ -688,16 +734,19 @@ void Shell::webSearchSelection()
             enc += kHex[c & 0xF];
         }
     }
-    m_aiUrl = L"https://www.google.com/ai?q=" + util::fromUtf8(enc);
-    // Prefer the answer inside PDFbin: an embedded Chromium (WebView2) window over the page area.
+    m_aiUrl = L"https://www.google.com/search?udm=50&q=" + util::fromUtf8(enc);   // AI Mode
+    // Prefer the answer inside PDFbin: an embedded Chromium (WebView2) as a small window docked
+    // at the right edge of the page area, so the rest of the view stays visible and usable.
     // Without a WebView2 runtime, fall back to the query popup that opens the external browser.
     if (wv::available()) {
-        const int w = static_cast<int>(std::min(920.0f, m_width - 60.0f));
-        const int h = static_cast<int>(std::min(660.0f, m_height - 100.0f));
-        POINT c{ static_cast<LONG>(m_pageArea.left + Ui::width(m_pageArea) * 0.5f),
-                  static_cast<LONG>(m_pageArea.top + Ui::height(m_pageArea) * 0.5f) };
+        const int w = static_cast<int>(std::min(560.0f, m_width - 80.0f));
+        const int h = static_cast<int>(std::min(680.0f, m_height - 120.0f));
+        LONG px = static_cast<LONG>(m_pageArea.right - w - 24.0f);
+        if (px < m_pageArea.left + 8.0f)
+            px = static_cast<LONG>(m_pageArea.left + (Ui::width(m_pageArea) - w) * 0.5f);
+        POINT c{ px, static_cast<LONG>(m_pageArea.top + 32.0f) };
         ClientToScreen(m_hwnd, &c);
-        if (HWND popup = wv::showPopup(m_instance, m_hwnd, c.x - w / 2, c.y - h / 2, w, h, m_aiUrl)) {
+        if (HWND popup = wv::showPopup(m_instance, m_hwnd, c.x, c.y, w, h, m_aiUrl)) {
             m_webViewPopup = popup;
             invalidate();
             return;
@@ -715,7 +764,7 @@ void Shell::drawAiPopup()
     const float w = std::min(440.0f, m_width - 40.0f), h = 150.0f;
     m_aiPopupRect = Ui::rect((m_width - w) * 0.5f, (m_height - h) * 0.5f, w, h);
     const D2D_RECT_F& r = m_aiPopupRect;
-    ui.fill(Ui::rect(0, 0, m_width, m_height), ui::rgb(0x000000, m_theme.dark ? 0.55f : 0.35f));
+    // No full-screen dim: the rest of the view stays visible and usable while the popup is up.
     ui.shadow(r, 12.0f);
     ui.fill(r, m_theme.panelBg, 12.0f);
     ui.stroke(r, m_theme.border, 1.0f, 12.0f);

@@ -313,6 +313,12 @@ void Shell::drawPreferencesDialog()
         m_settings.restoreSession = prefSwitch(ui, m_theme, "pref-session", bx, y, bw, L"Reopen documents from the last session",
                                                L"Files that were open when PDFbin closed open again.", m_settings.restoreSession);
         y += rowStep;
+        m_settings.defaultPdfHandler = prefSwitch(ui, m_theme, "pref-defaultpdf", bx, y, bw, L"Open PDF files with PDFbin by default",
+                                                   L"Registers PDFbin for .pdf files for this user only. Off removes that registration.",
+                                                   m_settings.defaultPdfHandler);
+        y += rowStep;
+        if (m_settings.defaultPdfHandler != before.defaultPdfHandler)
+            setDefaultPdfHandler(m_settings.defaultPdfHandler);
         break;
     }
     case 1: {   // Appearance
@@ -1623,6 +1629,45 @@ void Shell::openPath(const std::wstring& path)
     if (!m_tabs.empty() && !activeTab()->annotations.empty())
         showPanel(RightPanelKind::Comments);
     invalidate();
+}
+
+// Register (or remove) PDFbin as this user's handler for .pdf files (per-user registry keys;
+// Windows 10/11 then offers PDFbin in "Open with" and honours the .pdf association).
+void Shell::setDefaultPdfHandler(bool on)
+{
+    wchar_t exe[MAX_PATH] = {};
+    GetModuleFileNameW(nullptr, exe, MAX_PATH);
+    const std::wstring cmd = L"\"" + std::wstring(exe) + L"\" \"%1\"";
+    const HKEY hkcu = HKEY_CURRENT_USER;
+    auto setStr = [&](const wchar_t* sub, const wchar_t* value, const std::wstring& data) {
+        HKEY k = nullptr;
+        if (RegCreateKeyExW(hkcu, sub, 0, nullptr, 0, KEY_SET_VALUE, nullptr, &k, nullptr) == ERROR_SUCCESS) {
+            RegSetValueExW(k, value, 0, REG_SZ, reinterpret_cast<const BYTE*>(data.c_str()),
+                           static_cast<DWORD>((data.size() + 1) * sizeof(wchar_t)));
+            RegCloseKey(k);
+        }
+    };
+    if (on) {
+        setStr(L"Software\\Classes\\.pdf", nullptr, L"PDFbin");
+        setStr(L"Software\\Classes\\PDFbin\\shell\\open\\command", nullptr, cmd);
+        setStr(L"Software\\Classes\\PDFbin\\DefaultIcon", nullptr, std::wstring(exe) + L",0");
+        setStr(L"Software\\Classes\\Applications\\PDFbin.exe\\shell\\open\\command", nullptr, cmd);
+        setStr(L"Software\\PDFbin\\Capabilities\\FileAssociations", L".pdf", L"PDFbin");
+        setStr(L"Software\\RegisteredApplications", L"PDFbin", L"Software\\PDFbin\\Capabilities");
+    } else {
+        RegDeleteTreeW(hkcu, L"Software\\Classes\\PDFbin");
+        RegDeleteTreeW(hkcu, L"Software\\Classes\\Applications\\PDFbin.exe");
+        RegDeleteTreeW(hkcu, L"Software\\PDFbin");
+        RegDeleteValueW(hkcu, L"Software\\RegisteredApplications", L"PDFbin");
+        HKEY k = nullptr;
+        if (RegOpenKeyExW(hkcu, L"Software\\Classes\\.pdf", 0, KEY_SET_VALUE, &k) == ERROR_SUCCESS) {
+            RegDeleteValueW(k, nullptr);   // drop our "PDFbin" default; Windows falls back to its own
+            RegCloseKey(k);
+        }
+    }
+    SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, nullptr, nullptr);
+    toast(on ? L"PDFbin is registered as a PDF handler for this user."
+             : L"PDFbin's PDF handler registration was removed.");
 }
 
 void Shell::openFile()

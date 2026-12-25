@@ -13,6 +13,7 @@ struct AppSettings {
     // General
     bool openInNewTab = true;     // File > Open adds a tab; off: the file replaces the current tab
     bool rememberWindow = true;   // restore size, position and maximised state at start-up
+    bool defaultPdfHandler = false;  // register PDFbin as this user's .pdf handler (registry)
 
     // Documents
     int defaultZoom = 0;          // 0 = fit width (scrolling), 1 = fit one page, 2 = 100 %

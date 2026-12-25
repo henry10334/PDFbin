@@ -221,6 +221,10 @@ private:
     // The floating mini-menu over a text selection (highlight / underline / strikethrough /
     // copy / web+AI search / dictionary / edit text) and its actions.
     void drawSelectionMenu();                          // called at the end of drawPageArea
+    void drawTextBoxEditor();                          // the inline add-text box, while typing
+    void beginTextBox(int page, float vx, float vy);   // start an inline text box at a view point
+    void commitTextBox();                              // draw the box's text into the page content
+    void setDefaultPdfHandler(bool on);                // register/unregister PDFbin for .pdf (per user)
     void drawAiPopup();                                // the "search the web / AI" popup
     void markupSelection(Document::AnnotKind kind);    // highlight / underline / strikethrough
     void webSearchSelection();                         // sets m_aiPopup + m_aiQuery + m_aiUrl
@@ -278,6 +282,21 @@ private:
     int m_drawPage = -1;
     float m_drawSX = 0, m_drawSY = 0, m_drawCX = 0, m_drawCY = 0;
     std::vector<std::array<float, 2>> m_inkPts;            // freehand stroke points (view)
+    // Colour for markup annotations and drawn shapes (AnnotSpec.color), chosen in the
+    // selection mini-menu's palette.
+    float m_markupColor[3] = { 1.0f, 0.84f, 0.0f };
+    bool m_colorPalette = false;                          // the mini-menu's palette row is open
+    Document::AnnotKind m_lastMarkupKind = Document::AnnotKind::Highlight;
+    // Inline add-text box (EditText tool on empty page): a thin-bordered box on the page while
+    // typing; committed into the page content (Document::addTextBox) on Enter / click-away.
+    bool m_tbActive = false;
+    int m_tbPage = -1;
+    float m_tbAX = 0, m_tbAY = 0;                         // box anchor in view points
+    float m_tbW = 160.0f, m_tbH = 24.0f;                   // box size in view points
+    std::wstring m_tbText;
+    D2D_RECT_F m_tbRect{};                                // last drawn screen rect (hit-testing / moving)
+    bool m_tbMoving = false;
+    float m_tbSX = 0, m_tbSY = 0, m_tbStartVX = 0, m_tbStartVY = 0;
     int m_selImagePage = -1, m_selImageIndex = -1;     // the selected image (Edit text tool), -1 = none
     bool m_imgDragging = false;
     float m_imgDragX = 0, m_imgDragY = 0;              // view point where the image drag started

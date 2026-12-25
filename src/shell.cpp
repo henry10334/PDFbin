@@ -323,6 +323,8 @@ void Shell::loadSettings()
     m_themeChoice = static_cast<ThemeChoice>(m_settings.theme);
     m_railOnRight = m_settings.railOnRight;
     m_toolsPaneOpen = m_settings.toolsPane;
+    if (m_settings.defaultPdfHandler)
+        setDefaultPdfHandler(true);   // re-apply at start-up: the registration self-heals
 }
 
 void Shell::persistSettings()

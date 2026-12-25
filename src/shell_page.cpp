@@ -14,6 +14,11 @@ namespace {
 
 constexpr float kPaletteButton = 40.0f;
 
+float textWidth(Graphics& g, const wchar_t* s, float size, bool semibold = false)
+{
+    return g.measureText(s, g.textFormat(size, semibold, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER));
+}
+
 // The drag-to-draw annotation tools (engine Document::addAnnotation).
 inline bool isDrawTool(Tool t) noexcept
 {
@@ -653,7 +658,9 @@ void Shell::drawPageArea()
     }
     const bool panTool = m_tool == Tool::Hand || m_spaceHeld;
     const bool onLink = m_overLink && m_overLinkIndex >= 0 && m_overLinkIndex < static_cast<int>(tab->links.size());
-    if (overFloater) {
+    if (m_tbActive && m_tool != Tool::EditText && ui.pressedOn("tbaway", m_pageArea))
+        commitTextBox();                              // a press with any other tool commits the box
+    else if (overFloater) {
         if (tab->gesture.active && !m_input.down)
             selectRelease(*tab);                   // a drag that ends over a floating card still settles
     } else if (onLink && ui.pressedOn("pagelink", m_pageArea)) {
@@ -680,19 +687,43 @@ void Shell::drawPageArea()
         }
     } else if (!panTool && m_tool == Tool::EditText && ui.pressedOn("pageedit", m_pageArea)) {
         // Edit-text mode (pdfcraft `edit`): a click on an image picks it for move/delete;
-        // a click on empty page opens the Add-text dialog at the point.
+        // a click on empty page starts an inline text box right at the point (a thin-bordered
+        // box while typing, committed into the page content on Enter / click-away; drag the box
+        // to move it before committing).
         if (pointerPage >= 0) {
             const PageMap map = pageMapFor(*tab, pointerPage, pointerRect);
             float vx = 0, vy = 0;
             screenToView(map, m_input.x, m_input.y, vx, vy);
-            if (pickImageAt(*tab, pointerPage, vx, vy)) {
-                m_imgDragging = true;
-                m_imgDragX = m_imgCurX = vx;
-                m_imgDragY = m_imgCurY = vy;
+            const D2D_RECT_F b = m_tbRect;
+            if (m_tbActive && m_input.x >= b.left && m_input.x <= b.right && m_input.y >= b.top && m_input.y <= b.bottom) {
+                m_tbMoving = true;                    // drag the box itself to move it
+                m_tbSX = m_tbAX; m_tbSY = m_tbAY;
+                m_tbStartVX = vx; m_tbStartVY = vy;
             } else {
-                openAddTextDialog(pointerPage, vx, vy);
+                if (m_tbActive)
+                    commitTextBox();                  // click-away commits the box being typed
+                if (pickImageAt(*tab, pointerPage, vx, vy)) {
+                    m_imgDragging = true;
+                    m_imgDragX = m_imgCurX = vx;
+                    m_imgDragY = m_imgCurY = vy;
+                } else {
+                    beginTextBox(pointerPage, vx, vy);
+                }
             }
         }
+    } else if (m_tbMoving) {
+        if (m_input.down) {
+            D2D_RECT_F overRect{};
+            const int over = pageUnder(*tab, m_input.x, m_input.y, overRect);
+            if (over >= 0) {
+                const PageMap map = pageMapFor(*tab, over, overRect);
+                float vx = 0, vy = 0;
+                screenToView(map, m_input.x, m_input.y, vx, vy);
+                m_tbAX = m_tbSX + (vx - m_tbStartVX);
+                m_tbAY = m_tbSY + (vy - m_tbStartVY);
+            }
+        } else
+            m_tbMoving = false;
     } else if (m_tool == Tool::EditText && m_imgDragging) {
         if (m_input.down) {
             D2D_RECT_F overRect{};
@@ -813,6 +844,7 @@ void Shell::drawPageArea()
     }
     ui.popClip();
     drawSelectionMenu();   // the selection's floating mini-menu (icon buttons), if any
+    drawTextBoxEditor();  // the inline add-text box while typing, if any
     drawAiPopup();         // the web/AI search fallback popup, when shown
     // The current page: continuous, the page showing the most of its height (`shown_most`), ties
     // to the topmost and the current page keeping while it shows as much; not continuous, only a
@@ -1156,7 +1188,8 @@ void Shell::drawToolRelease(DocumentTab& tab, int page, float vx, float vy)
     m_inkPts.clear();
     if (tool == Tool::FreeText && x1 - x0 < 8.0f && y1 - y0 < 8.0f)
         return;                                  // a click, not a box: nothing to place
-    applyPageEdit(tab, "Draw annotation", Document::Right::Annotate, [tool, from, x0, y0, x1, y1, ink](Document& doc) {
+    const std::array<float, 3> col{ m_markupColor[0], m_markupColor[1], m_markupColor[2] };
+    applyPageEdit(tab, "Draw annotation", Document::Right::Annotate, [tool, from, x0, y0, x1, y1, ink, col](Document& doc) {
         Document::AnnotSpec spec;
         switch (tool) {
         case Tool::DrawRect:  spec.kind = Document::AnnotKind::Square; break;
@@ -1168,6 +1201,8 @@ void Shell::drawToolRelease(DocumentTab& tab, int page, float vx, float vy)
         default: return;
         }
         spec.x0 = x0; spec.y0 = y0; spec.x1 = x1; spec.y1 = y1;
+        spec.color[0] = col[0]; spec.color[1] = col[1]; spec.color[2] = col[2];
+        spec.hasColor = true;
         if (tool == Tool::DrawLine || tool == Tool::DrawArrow)
             spec.points = { { x0, y0 }, { x1, y1 } };
         else if (tool == Tool::DrawInk) {
@@ -1759,6 +1794,72 @@ void Shell::drawThumbnailsPanel(DocumentTab& tab, const D2D_RECT_F& body, float 
     }
     ui.popClip();
     ui.endScroll(body, contentH, m_rightPanelScroll);
+}
+
+// ---- inline add-text box (pdfcraft edit: text drawn into the page content) -----------------------
+// Click with the Edit-text tool on empty page: a thin-bordered box appears at the point and
+// takes the typed text; Enter or a click elsewhere commits it (Document::addTextBox wraps and
+// draws it into the page's content stream). While it is being typed the box can be dragged
+// anywhere on the page.
+
+void Shell::beginTextBox(int page, float vx, float vy)
+{
+    m_tbActive = true;
+    m_tbMoving = false;
+    m_tbPage = page;
+    m_tbAX = vx;
+    m_tbAY = vy;
+    m_tbW = 160.0f;
+    m_tbH = 24.0f;
+    m_tbText.clear();
+    m_tbRect = D2D_RECT_F{};
+    invalidate();
+}
+
+void Shell::commitTextBox()
+{
+    if (!m_tbActive)
+        return;
+    m_tbActive = false;
+    m_tbMoving = false;
+    DocumentTab* tab = activeTab();
+    const int page = m_tbPage;
+    const float ax = m_tbAX, ay = m_tbAY, w = m_tbW, h = m_tbH;
+    const std::string text = util::wideToUtf8(m_tbText);
+    m_tbText.clear();
+    if (!tab || !tab->document || page < 0 || text.empty())
+        return;
+    applyPageEdit(*tab, "Add text box", Document::Right::Modify, [page, ax, ay, w, h, text](Document& doc) {
+        doc.addTextBox(page, { ax, ay, ax + w, ay + h }, text);
+    });
+    rebuildTabModel(*tab);
+    invalidate();
+}
+
+void Shell::drawTextBoxEditor()
+{
+    Ui& ui = *m_ui;
+    if (!m_tbActive)
+        return;
+    DocumentTab* tab = activeTab();
+    if (!tab || !tab->document || m_tbPage < 0 || m_tbPage >= tab->document->pageCount()) {
+        m_tbActive = false;
+        return;
+    }
+    const float size = 12.0f;
+    m_tbW = std::max(160.0f, (m_tbText.empty() ? 0.0f : textWidth(ui.graphics(), m_tbText.c_str(), size)) + 16.0f);
+    m_tbH = size * 1.25f + 10.0f;
+    const PageMap map = pageMapFor(*tab, m_tbPage, pageRectOf(*tab, m_tbPage));
+    const D2D_RECT_F r = viewRectToScreen(map, m_tbAX, m_tbAY, m_tbAX + m_tbW, m_tbAY + m_tbH);
+    m_tbRect = r;
+    ui.fill(r, ui::rgb(0xFFFFFF, 0.85f), 2.0f);
+    ui.stroke(r, m_theme.accent, 1.0f, 2.0f);        // thin border while typing; gone once committed
+    if (!m_ui->isFocused("textboxedit"))
+        m_ui->focus("textboxedit");
+    const bool enter = ui.textField("textboxedit", Ui::rect(r.left + 6, r.top + 3, Ui::width(r) - 12, Ui::height(r) - 6),
+                                     m_tbText, L"Type text\u2026");
+    if (enter)
+        commitTextBox();
 }
 
 } // namespace pdfbin
