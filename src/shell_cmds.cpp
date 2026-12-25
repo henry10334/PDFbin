@@ -61,6 +61,10 @@ void Shell::openDialog(DialogKind kind)
     case DialogKind::RevertConfirm:  m_dialog.rect = Ui::rect((m_width - 440) * 0.5f, (m_height - 190) * 0.5f, 440, 190); break;
     case DialogKind::EditTextLine:   m_dialog.rect = Ui::rect((m_width - 460) * 0.5f, (m_height - 180) * 0.5f, 460, 180); break;
     case DialogKind::AddText:        m_dialog.rect = Ui::rect((m_width - 420) * 0.5f, (m_height - 210) * 0.5f, 420, 210); break;
+    case DialogKind::HeaderFooter:   m_dialog.rect = Ui::rect((m_width - 480) * 0.5f, (m_height - 380) * 0.5f, 480, 380); break;
+    case DialogKind::Watermark:      m_dialog.rect = Ui::rect((m_width - 440) * 0.5f, (m_height - 300) * 0.5f, 440, 300); break;
+    case DialogKind::Background:     m_dialog.rect = Ui::rect((m_width - 420) * 0.5f, (m_height - 240) * 0.5f, 420, 240); break;
+    case DialogKind::Bates:          m_dialog.rect = Ui::rect((m_width - 460) * 0.5f, (m_height - 330) * 0.5f, 460, 330); break;
     case DialogKind::None:        break;
     }
     m_ui->blur();
@@ -99,6 +103,10 @@ void Shell::drawDialogs()
     case DialogKind::RevertConfirm:  drawRevertConfirmDialog(); break;
     case DialogKind::EditTextLine:   drawEditTextLineDialog(); break;
     case DialogKind::AddText:        drawAddTextDialog(); break;
+    case DialogKind::HeaderFooter:   drawHeaderFooterDialog(); break;
+    case DialogKind::Watermark:      drawWatermarkDialog(); break;
+    case DialogKind::Background:     drawBackgroundDialog(); break;
+    case DialogKind::Bates:          drawBatesDialog(); break;
     case DialogKind::None:         break;
     }
     if (m_input.escape) {
@@ -334,8 +342,6 @@ void Shell::drawPreferencesDialog()
         const PrefOption speeds[] = { { L"Slow", nullptr }, { L"Normal", nullptr }, { L"Fast", nullptr } };
         m_settings.scrollSpeed = prefSegmented(ui, m_theme, "pref-speed", bx, y, bw, L"Scroll speed (mouse wheel and arrow keys)",
                                                L"Slow scrolls half as far, Fast twice as far.", speeds, 3, m_settings.scrollSpeed);
-        y += rowStep;
-        y             L"Slow scrolls half as far, Fast twice as far.", speeds, 3, m_settings.scrollSpeed);
         y += rowStep;
         y = prefHeading(ui, m_theme, bx, y, bw, L"ZOOM");
         const PrefOption zooms[] = { { L"Fit width", nullptr }, { L"Fit page", nullptr }, { L"100 %", nullptr } };
@@ -668,6 +674,243 @@ void Shell::drawAddTextDialog()
                 spec.size = size;
                 doc.addText(page, x, y + static_cast<float>(size) * 0.8f, text, spec);  // y is the baseline
             });
+        }
+        closeDialog();
+    }
+}
+
+namespace {
+
+// A number field's value, clamped to [lo, hi]; empty or unparsable keeps `dflt`.
+double parseNum(const std::wstring& s, double dflt, double lo, double hi)
+{
+    double v = dflt;
+    if (!s.empty())
+        swscanf_s(s.c_str(), L"%lf", &v);
+    if (!(v >= lo)) v = lo;               // also catches NaN
+    if (v > hi) v = hi;
+    return v;
+}
+
+// A hex RGB field ("RRGGBB") into `rgb`, falling back to `dflt`.
+void parseColor(const std::wstring& s, float rgb[3], const float dflt[3])
+{
+    for (int i = 0; i < 3; ++i)
+        rgb[i] = dflt[i];
+    if (s.size() >= 6) {
+        const unsigned long v = wcstoul(s.c_str(), nullptr, 16);
+        rgb[0] = ((v >> 16) & 0xFF) / 255.0f;
+        rgb[1] = ((v >> 8) & 0xFF) / 255.0f;
+        rgb[2] = (v & 0xFF) / 255.0f;
+    }
+}
+
+// A "Remove" button at the dialog's bottom-left (dialogButtons owns the bottom-right).
+bool removeButton(Ui& ui, const D2D_RECT_F& r, const wchar_t* label)
+{
+    const float w = textWidth(ui.graphics(), label, 13.0f) + 32;
+    const D2D_RECT_F b = Ui::rect(r.left + 24, r.bottom - 52, w, 32);
+    return ui.textButton("dlgremove", label, b, 13.0f, true);
+}
+
+} // namespace
+
+// Header & footer (pdfcraft edit marks.rs HeaderFooter; engine applyHeaderFooter): six slots
+// (header L/C/R, footer L/C/R) with {page} {pages} {date} {time} {title} {filename} tokens.
+void Shell::drawHeaderFooterDialog()
+{
+    Ui& ui = *m_ui;
+    const D2D_RECT_F& r = m_dialog.rect;
+    bool closed = false;
+    const float y0 = dialogHeader(ui, m_theme, r, L"Header & footer", closed);
+    if (closed) { closeDialog(); return; }
+    ui.text(L"Tokens: {page} {pages} {date} {time} {title} {filename} — applied on every page.",
+            Ui::rect(r.left + 24, y0, Ui::width(r) - 48, 20), 11.5f, m_theme.textSecondary);
+    const float fw = (Ui::width(r) - 48 - 16) / 3.0f;
+    static const wchar_t* kLabels[6] = { L"Header left", L"Header centre", L"Header right",
+                                         L"Footer left", L"Footer centre", L"Footer right" };
+    bool enter = false;
+    for (int row = 0; row < 2; ++row) {
+        const float ly = y0 + 26 + row * 66.0f;
+        ui.text(row == 0 ? L"Header" : L"Footer", Ui::rect(r.left + 24, ly, 80, 20), 12.5f, m_theme.text, true);
+        for (int c = 0; c < 3; ++c) {
+            const int i = row * 3 + c;
+            const D2D_RECT_F f = Ui::rect(r.left + 24 + c * (fw + 8), ly + 22, fw, 32);
+            char id[8];
+            std::snprintf(id, sizeof id, "hf%d", i);
+            if (i == 0 && !m_ui->isFocused(id))
+                m_ui->focus(id);
+            enter = ui.textField(id, f, m_hf[i], kLabels[i]) || enter;
+        }
+    }
+    const float ny = y0 + 26 + 2 * 66.0f;
+    ui.text(L"Size (pt):", Ui::rect(r.left + 24, ny, 80, 22), 12.5f, m_theme.text);
+    const D2D_RECT_F f1 = Ui::rect(r.left + 104, ny - 4, 90, 32);
+    enter = ui.textField("hfsize", f1, m_hfSize, L"8") || enter;
+    ui.text(L"Margin (pt):", Ui::rect(r.left + 210, ny, 90, 22), 12.5f, m_theme.text);
+    const D2D_RECT_F f2 = Ui::rect(r.left + 300, ny - 4, 90, 32);
+    enter = ui.textField("hfmargin", f2, m_hfMargin, L"36") || enter;
+    const int button = dialogButtons(ui, m_theme, r, L"Apply", L"Cancel");
+    if (button == 2) { closeDialog(); return; }
+    if (removeButton(ui, r, L"Remove")) {
+        DocumentTab* tab = activeTab();
+        if (tab && tab->document)
+            applyPageEdit(*tab, "Remove header & footer", Document::Right::Modify,
+                          [](Document& doc) { doc.removeHeaderFooter(); });
+        closeDialog();
+        return;
+    }
+    if (enter || button == 1) {
+        DocumentTab* tab = activeTab();
+        if (tab && tab->document) {
+            Document::HeaderFooterSpec spec;
+            spec.headerLeft = util::wideToUtf8(m_hf[0]);
+            spec.headerCenter = util::wideToUtf8(m_hf[1]);
+            spec.headerRight = util::wideToUtf8(m_hf[2]);
+            spec.footerLeft = util::wideToUtf8(m_hf[3]);
+            spec.footerCenter = util::wideToUtf8(m_hf[4]);
+            spec.footerRight = util::wideToUtf8(m_hf[5]);
+            spec.text.size = parseNum(m_hfSize, 8.0, 4.0, 72.0);
+            spec.margin = static_cast<float>(parseNum(m_hfMargin, 36.0, 0.0, 288.0));
+            applyPageEdit(*tab, "Header & footer", Document::Right::Modify,
+                          [spec](Document& doc) { doc.applyHeaderFooter(spec); });
+        }
+        closeDialog();
+    }
+}
+
+// Watermark (pdfcraft marks.rs Watermark; engine applyWatermark): diagonal text across each page.
+void Shell::drawWatermarkDialog()
+{
+    Ui& ui = *m_ui;
+    const D2D_RECT_F& r = m_dialog.rect;
+    bool closed = false;
+    const float y0 = dialogHeader(ui, m_theme, r, L"Watermark", closed);
+    if (closed) { closeDialog(); return; }
+    ui.text(L"Text drawn diagonally across the centre of every page:", Ui::rect(r.left + 24, y0, Ui::width(r) - 48, 20), 12.5f, m_theme.text);
+    const D2D_RECT_F f0 = Ui::rect(r.left + 24, y0 + 26, Ui::width(r) - 48, 32);
+    if (!m_ui->isFocused("wmtext"))
+        m_ui->focus("wmtext");
+    bool enter = ui.textField("wmtext", f0, m_wmText, L"DRAFT");
+    const float ny = y0 + 70;
+    ui.text(L"Size (pt):", Ui::rect(r.left + 24, ny, 80, 22), 12.5f, m_theme.text);
+    enter = ui.textField("wmsize", Ui::rect(r.left + 104, ny - 4, 80, 32), m_wmSize, L"48") || enter;
+    ui.text(L"Opacity:", Ui::rect(r.left + 200, ny, 60, 22), 12.5f, m_theme.text);
+    enter = ui.textField("wmop", Ui::rect(r.left + 260, ny - 4, 60, 32), m_wmOpacity, L"0.30") || enter;
+    ui.text(L"Colour:", Ui::rect(r.left + 332, ny, 50, 22), 12.5f, m_theme.text);
+    enter = ui.textField("wmcol", Ui::rect(r.left + 382, ny - 4, 34, 32), m_wmColor, L"RRGGBB") || enter;
+    const int button = dialogButtons(ui, m_theme, r, L"Apply", L"Cancel");
+    if (button == 2) { closeDialog(); return; }
+    if (removeButton(ui, r, L"Remove")) {
+        DocumentTab* tab = activeTab();
+        if (tab && tab->document)
+            applyPageEdit(*tab, "Remove watermark", Document::Right::Modify,
+                          [](Document& doc) { doc.removeWatermark(); });
+        closeDialog();
+        return;
+    }
+    if (enter || button == 1) {
+        DocumentTab* tab = activeTab();
+        if (tab && tab->document) {
+            Document::WatermarkSpec spec;
+            spec.text = util::wideToUtf8(m_wmText);
+            spec.size = parseNum(m_wmSize, 48.0, 6.0, 400.0);
+            spec.opacity = static_cast<float>(parseNum(m_wmOpacity, 0.3, 0.0, 1.0));
+            const float dflt[3] = { 0.75f, 0.75f, 0.75f };
+            parseColor(m_wmColor, spec.color, dflt);
+            applyPageEdit(*tab, "Watermark", Document::Right::Modify,
+                          [spec](Document& doc) { doc.applyWatermark(spec); });
+        }
+        closeDialog();
+    }
+}
+
+// Background (pdfcraft marks.rs Background; engine applyBackground): a solid colour behind every page.
+void Shell::drawBackgroundDialog()
+{
+    Ui& ui = *m_ui;
+    const D2D_RECT_F& r = m_dialog.rect;
+    bool closed = false;
+    const float y0 = dialogHeader(ui, m_theme, r, L"Background", closed);
+    if (closed) { closeDialog(); return; }
+    ui.text(L"A solid colour painted behind the content of every page:", Ui::rect(r.left + 24, y0, Ui::width(r) - 48, 20), 12.5f, m_theme.text);
+    const float ny = y0 + 34;
+    ui.text(L"Colour:", Ui::rect(r.left + 24, ny, 60, 22), 12.5f, m_theme.text);
+    if (!m_ui->isFocused("bgcol"))
+        m_ui->focus("bgcol");
+    bool enter = ui.textField("bgcol", Ui::rect(r.left + 84, ny - 4, 90, 32), m_bgColor, L"FFF3B0");
+    ui.text(L"Opacity:", Ui::rect(r.left + 190, ny, 60, 22), 12.5f, m_theme.text);
+    enter = ui.textField("bgop", Ui::rect(r.left + 250, ny - 4, 60, 32), m_bgOpacity, L"1.0") || enter;
+    const int button = dialogButtons(ui, m_theme, r, L"Apply", L"Cancel");
+    if (button == 2) { closeDialog(); return; }
+    if (removeButton(ui, r, L"Remove")) {
+        DocumentTab* tab = activeTab();
+        if (tab && tab->document)
+            applyPageEdit(*tab, "Remove background", Document::Right::Modify,
+                          [](Document& doc) { doc.removeBackground(); });
+        closeDialog();
+        return;
+    }
+    if (enter || button == 1) {
+        DocumentTab* tab = activeTab();
+        if (tab && tab->document) {
+            Document::BackgroundSpec spec;
+            const float dflt[3] = { 1.0f, 0.95f, 0.69f };
+            parseColor(m_bgColor, spec.color, dflt);
+            spec.opacity = static_cast<float>(parseNum(m_bgOpacity, 1.0, 0.0, 1.0));
+            applyPageEdit(*tab, "Background", Document::Right::Modify,
+                          [spec](Document& doc) { doc.applyBackground(spec); });
+        }
+        closeDialog();
+    }
+}
+
+// Bates numbering (pdfcraft marks.rs expand "Bates Number#digits#start#pre#suf"; engine
+// applyBates): prefix + zero-padded number + suffix at the bottom-right of every page.
+void Shell::drawBatesDialog()
+{
+    Ui& ui = *m_ui;
+    const D2D_RECT_F& r = m_dialog.rect;
+    bool closed = false;
+    const float y0 = dialogHeader(ui, m_theme, r, L"Bates numbering", closed);
+    if (closed) { closeDialog(); return; }
+    ui.text(L"Stamped at the bottom-right of every page:", Ui::rect(r.left + 24, y0, Ui::width(r) - 48, 20), 12.5f, m_theme.text);
+    const float w2 = (Ui::width(r) - 48 - 8) * 0.5f;
+    bool enter = false;
+    ui.text(L"Prefix:", Ui::rect(r.left + 24, y0 + 28, 80, 22), 12.5f, m_theme.text);
+    if (!m_ui->isFocused("btpre"))
+        m_ui->focus("btpre");
+    enter = ui.textField("btpre", Ui::rect(r.left + 24, y0 + 50, w2, 32), m_batesPrefix, L"") || enter;
+    ui.text(L"Suffix:", Ui::rect(r.left + 32 + w2, y0 + 28, 80, 22), 12.5f, m_theme.text);
+    enter = ui.textField("btsuf", Ui::rect(r.left + 32 + w2, y0 + 50, w2, 32), m_batesSuffix, L"") || enter;
+    const float ny = y0 + 94;
+    ui.text(L"Start:", Ui::rect(r.left + 24, ny, 60, 22), 12.5f, m_theme.text);
+    enter = ui.textField("btstart", Ui::rect(r.left + 84, ny - 4, 70, 32), m_batesStart, L"1") || enter;
+    ui.text(L"Digits:", Ui::rect(r.left + 166, ny, 50, 22), 12.5f, m_theme.text);
+    enter = ui.textField("btdigits", Ui::rect(r.left + 216, ny - 4, 60, 32), m_batesDigits, L"6") || enter;
+    ui.text(L"Size (pt):", Ui::rect(r.left + 288, ny, 70, 22), 12.5f, m_theme.text);
+    enter = ui.textField("btsize", Ui::rect(r.left + 358, ny - 4, 58, 32), m_batesSize, L"10") || enter;
+    const int button = dialogButtons(ui, m_theme, r, L"Apply", L"Cancel");
+    if (button == 2) { closeDialog(); return; }
+    if (removeButton(ui, r, L"Remove")) {
+        DocumentTab* tab = activeTab();
+        if (tab && tab->document)
+            applyPageEdit(*tab, "Remove Bates numbering", Document::Right::Modify,
+                          [](Document& doc) { doc.removeBates(); });
+        closeDialog();
+        return;
+    }
+    if (enter || button == 1) {
+        DocumentTab* tab = activeTab();
+        if (tab && tab->document) {
+            Document::BatesSpec spec;
+            spec.prefix = util::wideToUtf8(m_batesPrefix);
+            spec.suffix = util::wideToUtf8(m_batesSuffix);
+            spec.start = static_cast<int>(parseNum(m_batesStart, 1.0, 0.0, 1e9));
+            spec.digits = static_cast<int>(parseNum(m_batesDigits, 6.0, 1.0, 15.0));
+            spec.text.size = parseNum(m_batesSize, 10.0, 4.0, 72.0);
+            applyPageEdit(*tab, "Bates numbering", Document::Right::Modify,
+                          [spec](Document& doc) { doc.applyBates(spec); });
         }
         closeDialog();
     }
@@ -1197,6 +1440,8 @@ bool Shell::commandNeedsDocument(CommandId id) const noexcept
     case CommandId::SignDigital: case CommandId::SignCertify: case CommandId::SignCertifyInvisible: case CommandId::SignAddField:
     case CommandId::SignValidate: case CommandId::SignPanel:
     case CommandId::ToolSelect: case CommandId::ToolHand: case CommandId::ToolEditText:
+    case CommandId::EditHeaderFooter: case CommandId::EditWatermark:
+    case CommandId::EditBackground: case CommandId::EditBates:
         return true;
     default:
         return false;
@@ -1536,6 +1781,22 @@ void Shell::runCommand(CommandId command)
     case CommandId::ToolEditText:
         m_tool = Tool::EditText;   // pdfcraft's Edit-text mode: click places text, images select/move/delete
         break;
+    case CommandId::EditHeaderFooter:
+        if (m_hf[0].empty() && m_hf[1].empty() && m_hf[2].empty() && m_hf[3].empty() && m_hf[4].empty() && m_hf[5].empty())
+            m_hf[5] = L"{page} / {pages}";   // a sensible first footer
+        openDialog(DialogKind::HeaderFooter);
+        break;
+    case CommandId::EditWatermark:
+        if (m_wmText.empty())
+            m_wmText = L"DRAFT";
+        openDialog(DialogKind::Watermark);
+        break;
+    case CommandId::EditBackground:
+        openDialog(DialogKind::Background);
+        break;
+    case CommandId::EditBates:
+        openDialog(DialogKind::Bates);
+        break;
     case CommandId::EditCopy:
         copySelection();
         break;
@@ -1798,10 +2059,6 @@ void Shell::printDocument()
     if (printed > 0)
         toast(util::format(L"Sent %d page%s to %s.", printed, printed == 1 ? L"" : L"s",
                            printerName.empty() ? L"the printer" : printerName.c_str()));
-}
-
-} // namespace pdfbin
-)));
 }
 
 } // namespace pdfbin
