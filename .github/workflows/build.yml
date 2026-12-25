@@ -72,7 +72,16 @@ jobs:
 
       - name: Build PDFbin (Release x64)
         shell: pwsh
-        run: msbuild PDFbin.sln /m /p:Configuration=$env:CONFIGURATION /p:Platform=$env:PLATFORM /v:m /nologo
+        run: |
+          msbuild PDFbin.sln /m /p:Configuration=$env:CONFIGURATION /p:Platform=$env:PLATFORM /v:m /nologo 2>&1 | Tee-Object -FilePath build-pdfbin.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Upload build log on failure (debug)
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-pdfbin-log
+          path: build-pdfbin.log
 
       - name: Install Inno Setup 6
         shell: pwsh
