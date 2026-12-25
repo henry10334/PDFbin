@@ -1292,7 +1292,7 @@ void Shell::drawRightPanel()
         ui.pushClip(body);
         float y = body.top - m_rightPanelScroll;
         int index = 0;
-        for (const Document::AttachmentInfo& a : atts) {
+        for (const AttachmentInfo& a : atts) {
             const D2D_RECT_F row = Ui::rect(m_rightPanelRect.left + 8, y, w - 16, 40);
             const std::string id = "att:" + std::to_string(index);
             ui.icon("paperclip", Ui::rect(row.left + 8, row.top + 4, 22, 32), hueColor(Hue::Blue), 15.0f);
