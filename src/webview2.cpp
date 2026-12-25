@@ -1,6 +1,7 @@
 // PDFbin - embedded Chromium (WebView2) popup. See webview2.h for the approach.
 #include "webview2.h"
 
+#include <objbase.h>   // `interface` macro, IID/IUnknown types - before the WebView2 SDK header
 #include <algorithm>
 #include <string>
 #include <vector>

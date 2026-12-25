@@ -4,6 +4,7 @@
 #include "shell_select.h"
 #include "shell.h"
 #include "util.h"
+#include "webview2.h"
 #include <shellapi.h>
 #include <algorithm>
 #include <array>
