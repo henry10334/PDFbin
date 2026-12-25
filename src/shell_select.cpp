@@ -5,8 +5,11 @@
 #include "shell.h"
 #include "util.h"
 #include <algorithm>
+#include <array>
+#include <cctype>
 #include <cmath>
 #include <cstring>
+#include <iterator>
 #include <utility>
 
 namespace pdfbin {
@@ -520,6 +523,218 @@ void Shell::copySelection()
         toast(util::format(L"Copied %d characters to the clipboard.", static_cast<int>(text.size())));
     } else {
         GlobalFree(memory);
+    }
+}
+
+// ---- the selection's floating mini-menu --------------------------------------------------------
+// A horizontal bar of small colourful icon buttons that appears over a text selection:
+// highlight, underline, strikethrough, copy, web/AI search, dictionary, edit text.
+
+void Shell::drawSelectionMenu()
+{
+    Ui& ui = *m_ui;
+    m_selMenuVisible = false;
+    DocumentTab* tab = activeTab();
+    if (!tab || !tab->document || !tab->selection || tab->gesture.active)
+        return;
+    const TextSelection& s = *tab->selection;
+    if (selectionText(*tab, s).empty())
+        return;
+    const std::shared_ptr<const text::PageText> layer = tab->document->textLayer(s.page);
+    if (!layer || layer->empty())
+        return;
+    geom::PageRect vr;
+    if (s.column) {
+        vr = geom::PageRect::make(std::min(s.fromX, s.toX), std::min(s.fromY, s.toY),
+                                  std::max(s.fromX, s.toX), std::max(s.fromY, s.toY));
+    } else {
+        const size_t g = std::min(static_cast<size_t>(std::max(0, s.anchor)), layer->size() - 1);
+        const std::vector<geom::PageRect> gr = layer->glyphRects({ g });
+        if (gr.empty())
+            return;
+        vr = gr.front();
+    }
+    const PageMap map = pageMapFor(*tab, s.page, pageRectOf(*tab, s.page));
+    const D2D_RECT_F sr = viewRectToScreen(map, vr.x0, vr.y0, vr.x1, vr.y1);
+    // Seven 30 pt buttons in a rounded bar, clamped into the page area, above the selection
+    // (below it when there is no room above).
+    const float bw = 30.0f, pad = 4.0f, h = 38.0f;
+    const float w = pad * 2 + bw * 7.0f;
+    float x = std::clamp(sr.left + Ui::width(sr) * 0.5f - w * 0.5f, m_pageArea.left + 4.0f, m_pageArea.right - w - 4.0f);
+    float y = sr.top - h - 6.0f;
+    if (y < m_pageArea.top + 4.0f)
+        y = sr.bottom + 6.0f;
+    m_selMenu = Ui::rect(x, y, w, h);
+    m_selMenuVisible = true;
+    ui.shadow(m_selMenu, 8.0f);
+    ui.fill(m_selMenu, m_theme.panelBg, 8.0f);
+    ui.stroke(m_selMenu, m_theme.border, 1.0f, 8.0f);
+    struct Btn { const char* id; const char* icon; uint32_t color; };
+    const Btn btns[] = {
+        { "selmenu:highlight", "highlighter",       0xE6A700 },
+        { "selmenu:underline", "text-underline",    0x2563EB },
+        { "selmenu:strike",    "text-strikethrough",0xC42B1C },
+        { "selmenu:copy",      "copy",              0x6B7280 },
+        { "selmenu:webai",     "sparkles",          0x7C3AED },
+        { "selmenu:dict",      "book-open",         0x0D9488 },
+        { "selmenu:edit",      "pencil",            0xDB2777 },
+    };
+    for (size_t i = 0; i < std::size(btns); ++i) {
+        const D2D_RECT_F r = Ui::rect(m_selMenu.left + pad + static_cast<float>(i) * bw, m_selMenu.top + (h - bw) * 0.5f, bw, bw);
+        if (ui.iconButton(btns[i].id, btns[i].icon, r, rgb(btns[i].color), false, 16.0f, 6.0f)) {
+            const std::string id = btns[i].id;
+            if (id == "selmenu:highlight")
+                markupSelection(Document::AnnotKind::Highlight);
+            else if (id == "selmenu:underline")
+                markupSelection(Document::AnnotKind::Underline);
+            else if (id == "selmenu:strike")
+                markupSelection(Document::AnnotKind::StrikeOut);
+            else if (id == "selmenu:copy")
+                copySelection();
+            else if (id == "selmenu:webai")
+                webSearchSelection();
+            else if (id == "selmenu:dict")
+                toast(L"Dictionary lookup will be connected once the dictionary database is provided.");
+            else if (id == "selmenu:edit")
+                openEditTextLineDialog();
+        }
+    }
+}
+
+// Highlight / underline / strikethrough over the selection: one markup annotation per page, with
+// one quad rect per line piece of the selected glyphs (pdfcraft annot crate's markup kinds).
+void Shell::markupSelection(Document::AnnotKind kind)
+{
+    DocumentTab* tab = activeTab();
+    if (!tab || !tab->document || !tab->selection)
+        return;
+    const TextSelection& s = *tab->selection;
+    const char* label = kind == Document::AnnotKind::Highlight ? "Highlight"
+                        : kind == Document::AnnotKind::Underline ? "Underline" : "Strikethrough";
+    struct PageQuads { int page; std::vector<std::array<float, 4>> rects; };
+    std::vector<PageQuads> perPage;
+    const auto [first, last] = readingOrder(s);
+    if (s.column) {
+        if (const auto layer = tab->document->textLayer(s.page)) {
+            PageQuads pq; pq.page = s.page;
+            for (const geom::PageRect& r : layer->glyphRects(layer->glyphsIn(s.fromX, s.fromY, s.toX, s.toY)))
+                pq.rects.push_back({ r.x0, r.y0, r.x1, r.y1 });
+            if (!pq.rects.empty())
+                perPage.push_back(std::move(pq));
+        }
+    } else {
+        const int pageCount = tab->document->pageCount();
+        for (int p = std::max(0, first.first); p <= std::min(last.first, pageCount - 1); ++p) {
+            const auto layer = tab->document->textLayer(p);
+            if (!layer)
+                continue;
+            const int count = static_cast<int>(layer->size());
+            const int from = p == first.first ? std::min(first.second, count) : 0;
+            const int to = p == last.first ? std::min(last.second + 1, count) : count;
+            if (from >= to)
+                continue;
+            PageQuads pq; pq.page = p;
+            for (const geom::PageRect& r : layer->lineRects(static_cast<size_t>(from), static_cast<size_t>(to)))
+                pq.rects.push_back({ r.x0, r.y0, r.x1, r.y1 });
+            if (!pq.rects.empty())
+                perPage.push_back(std::move(pq));
+        }
+    }
+    if (perPage.empty())
+        return;
+    applyPageEdit(*tab, label, Document::Right::Annotate, [&perPage](Document& doc) {
+        for (const PageQuads& pq : perPage) {
+            Document::AnnotSpec spec;
+            spec.kind = kind;
+            spec.rects = pq.rects;
+            doc.addAnnotation(pq.page, spec);
+        }
+    });
+}
+
+// Web / AI search over the selection: the query is "<selected text>" means, sent to Google's AI
+// mode (google.com/ai); a popup shows the query and opens the prepared URL in the browser.
+void Shell::webSearchSelection()
+{
+    DocumentTab* tab = activeTab();
+    if (!tab || !tab->document || !tab->selection)
+        return;
+    std::string t = selectionText(*tab, *tab->selection);
+    const auto notSpace = [](unsigned char c) { return !std::isspace(c); };
+    t.erase(t.begin(), std::find_if(t.begin(), t.end(), notSpace));
+    t.erase(std::find_if(t.rbegin(), t.rend(), notSpace).base(), t.end());
+    if (t.empty())
+        return;
+    m_aiQuery = L"\"" + util::fromUtf8(t) + L"\" means";
+    const std::string q = "\"" + t + "\" means";
+    std::string enc;
+    static const char kHex[] = "0123456789ABCDEF";
+    for (const unsigned char c : q) {
+        if (std::isalnum(c) || c == '-' || c == '_' || c == '.' || c == '~')
+            enc += static_cast<char>(c);
+        else {
+            enc += '%';
+            enc += kHex[c >> 4];
+            enc += kHex[c & 0xF];
+        }
+    }
+    m_aiUrl = L"https://www.google.com/ai?q=" + util::fromUtf8(enc);
+    m_aiPopup = true;
+    invalidate();
+}
+
+void Shell::drawAiPopup()
+{
+    Ui& ui = *m_ui;
+    if (!m_aiPopup)
+        return;
+    const float w = std::min(440.0f, m_width - 40.0f), h = 150.0f;
+    m_aiPopupRect = Ui::rect((m_width - w) * 0.5f, (m_height - h) * 0.5f, w, h);
+    const D2D_RECT_F& r = m_aiPopupRect;
+    ui.fill(Ui::rect(0, 0, m_width, m_height), rgb(0x000000, m_theme.dark ? 0.55f : 0.35f));
+    ui.shadow(r, 12.0f);
+    ui.fill(r, m_theme.panelBg, 12.0f);
+    ui.stroke(r, m_theme.border, 1.0f, 12.0f);
+    ui.text(L"Search the web / AI", Ui::rect(r.left + 24, r.top + 16, Ui::width(r) - 48, 26), 15.0f, m_theme.text, true);
+    ui.text(m_aiQuery.c_str(), Ui::rect(r.left + 24, r.top + 48, Ui::width(r) - 48, 44), 12.5f, m_theme.textSecondary, false,
+            DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, true);
+    const D2D_RECT_F open = Ui::rect(r.right - 24 - 150, r.bottom - 48, 150, 32);
+    ui.fill(open, m_theme.accent, 6.0f);
+    ui.text(L"Open in Google AI", open, 13.0f, rgb(0xFFFFFF), true, DWRITE_TEXT_ALIGNMENT_CENTER);
+    if (ui.clicked("aipopup:open", open)) {
+        ShellExecuteW(m_hwnd, L"open", m_aiUrl.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        m_aiPopup = false;
+    }
+    const D2D_RECT_F close = Ui::rect(r.right - 24 - 150 - 8 - 80, r.bottom - 48, 80, 32);
+    if (ui.textButton("aipopup:close", L"Close", close, 13.0f, false))
+        m_aiPopup = false;
+}
+
+// Edit text on the line the selection's anchor glyph sits in: pre-fill the line's text and let the
+// engine re-typeset the replacement at the line's own size (Document::replaceTextLine).
+void Shell::openEditTextLineDialog()
+{
+    DocumentTab* tab = activeTab();
+    if (!tab || !tab->document || !tab->selection)
+        return;
+    const TextSelection& s = *tab->selection;
+    const auto layer = tab->document->textLayer(s.page);
+    if (!layer || layer->empty())
+        return;
+    const size_t g = std::min(static_cast<size_t>(std::max(0, s.anchor)), layer->size() - 1);
+    const std::vector<geom::PageRect> gr = layer->glyphRects({ g });
+    if (gr.empty())
+        return;
+    const std::vector<Document::TextLine> lines = tab->document->textLines(s.page);
+    for (size_t i = 0; i < lines.size(); ++i) {
+        const Document::TextLine& ln = lines[i];
+        if (gr.front().y0 < ln.y1 && gr.front().y1 > ln.y0 && gr.front().x0 < ln.x1 && gr.front().x1 > ln.x0) {
+            m_editLinePage = s.page;
+            m_editLineIndex = static_cast<int>(i);
+            openDialog(DialogKind::EditTextLine);          // clears field1 …
+            m_dialog.field1 = util::fromUtf8(ln.text);     // … so pre-fill after opening
+            return;
+        }
     }
 }
 

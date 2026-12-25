@@ -544,6 +544,7 @@ void Shell::drawPageArea()
     DocumentTab* tab = activeTab();
     if (!tab || !tab->document || !tab->document->isOpen() || tab->document->pageCount() == 0) {
         ui.fill(m_pageArea, m_theme.canvasBg);
+        m_selMenuVisible = false;
         return;
     }
     const int count = tab->document->pageCount();
@@ -615,7 +616,8 @@ void Shell::drawPageArea()
     // nothing drawn later acts on the same click - except the cards floating over the canvas (the
     // tool palette, the find bar), which are drawn after the pages and take their own input.
     const bool paletteShown = m_mode != Mode::Read && !m_fullScreen;
-    const bool overFloater = (paletteShown && ui.inside(m_palette)) || (m_findOpen && ui.inside(findBarRect()));
+    const bool overFloater = (paletteShown && ui.inside(m_palette)) || (m_findOpen && ui.inside(findBarRect()))
+                             || (m_selMenuVisible && ui.inside(m_selMenu)) || (m_aiPopup && ui.inside(m_aiPopupRect));
     D2D_RECT_F pointerRect{};
     const int pointerPage = overFloater ? -1 : pageUnder(*tab, m_input.x, m_input.y, pointerRect);
     m_overLink = false;

@@ -214,6 +214,21 @@ private:
     void selectAllText();
     void printDocument();
     void openLink(const LinkInfo& link);
+    // The floating mini-menu over a text selection (highlight / underline / strikethrough /
+    // copy / web+AI search / dictionary / edit text) and its actions.
+    void drawSelectionMenu();                          // called at the end of drawPageArea
+    void drawAiPopup();                                // the "search the web / AI" popup
+    void markupSelection(Document::AnnotKind kind);    // highlight / underline / strikethrough
+    void webSearchSelection();                         // sets m_aiPopup + m_aiQuery + m_aiUrl
+    void openEditTextLineDialog();                     // Edit text on the selected line
+    void drawEditTextLineDialog();
+    D2D_RECT_F m_selMenu{};                            // the mini-menu's rect (hit-tested as a floater)
+    bool m_selMenuVisible = false;
+    bool m_aiPopup = false;                            // the web/AI search popup is showing
+    D2D_RECT_F m_aiPopupRect{};
+    std::wstring m_aiQuery;                            // "<selected text>" means
+    std::wstring m_aiUrl;                              // google.com/ai?q=... encoded
+    int m_editLinePage = -1, m_editLineIndex = -1;     // the Edit text dialog's target line
     void drawThumbnailsPanel(DocumentTab& tab, const D2D_RECT_F& body, float w);
     // ---- page view (pdfcraft canvas/PageView port; shell_page.cpp) ------------------------------
     layout::LayoutOptions layoutOptions(const DocumentTab& tab) const noexcept;
@@ -255,7 +270,7 @@ private:
     void showPanel(RightPanelKind kind);
 
     // ---- dialogs ------------------------------------------------------------------
-    enum class DialogKind : uint8_t { None, About, Preferences, Properties, Password, GoToPage, Shortcuts, UnsavedChanges, RevertConfirm };
+    enum class DialogKind : uint8_t { None, About, Preferences, Properties, Password, GoToPage, Shortcuts, UnsavedChanges, RevertConfirm, EditTextLine };
     struct Dialog {
         DialogKind kind = DialogKind::None;
         D2D_RECT_F rect{};
