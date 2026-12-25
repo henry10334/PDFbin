@@ -1,0 +1,856 @@
+# Changelog
+
+All notable changes to PDFbin, newest first. Every change to the source tree bumps the build
+number in `src/version.h` and adds an entry here (see `docs/VERSIONING.md`).
+
+## 1.0.0 (build 28) - 2026-12-25
+
+- Engine: the full build-28 API surface is implemented - annotations/forms/review,
+  redaction, signing and Fill & Sign, OCR and measurement, content editing and stamps,
+  document JavaScript, export/optimize/compare/impose, PDF/A verify+convert, printer
+  marks, colour conversion, accessibility tagging/checks, and the automation wizard,
+  XFA/3D info and MCP handler.
+- Runtime fixes from the first Linux execution tests: PDF-device text placement
+  (glyph matrix vs fill CTM), image matrix composition order, stamp streams now
+  isolate graphics state (`q`/`Q` plus cancellation of the CTM the existing contents
+  leave behind, since content streams run as one), annotation /Rect subtype gating
+  and bound-rect getters, internal-link /Rect, the previously declared-but-undefined
+  `encodePng`, PKCS#7 helper linkage (`extern "C"` include plus the verifier signatory
+  API), `fromFile` accepting MuPDF's `PDF 1.7` format string instead of silently
+  converting PDFs opened from disk to image pages, text-layer cache invalidation on
+  every edit step, a StructTreeRoot reference double-drop in accessibility tagging,
+  and image optimisation running inside a journal operation.
+
+## 1.0.0 (build 27) - 2026-12-04
+
+### Fixed - Escape left the reading view without a way out
+- **Pressing Escape in Read mode (the "Read" tab - the chrome-free reading view) did nothing, and
+  the mode bar (which carries the Read tab) is hidden in that mode, so the view had no way back.**
+  Read mode hides the title bar, the mode bar, the tools pane, the rail and the tool palette, and
+  Escape was only bound to full screen (`ViewFullScreen`), the find bar, the dialogs and the text
+  selection - Read mode matched none of them. Escape now leaves Read mode (back to All tools),
+  as it already did for full screen (Ctrl+H still toggles Read mode, as in pdfcraft's registry).
+- Note: in **true full screen** (Full screen in the rail's Page display menu / Ctrl+L), Escape
+  always exited; it exits before clearing a text selection on the page, which matches pdfcraft's
+  order (selection falls through to it only when no surface is open).
+
+
+Fix-up for build 25: the engine sources did not compile under MSVC (they are first-class
+Visual Studio targets now - see `src/PDFbin.vcxproj`), and MSVC's warning set caught a handful
+of narrowing / shadowing issues. No behaviour changes.
+
+### Fixed - MSVC build of the engine
+- **`src/engine/save.cpp` `localPdfDate` did not compile** (C2440 / C2171 / C4551):
+  `_get_timezone` and `_get_daylight` are MSVC's secure *getter* functions (`errno_t
+  _get_timezone(long*)`), not the POSIX globals `_timezone` / `daylight` the code assumed
+  (it only compiled on Linux because the hostcheck stub macro-defined them). The UTC offset is
+  now computed portably from `std::gmtime` + `std::mktime` with the same DST assumption the
+  local clock makes, clamped to ±12/14 h - no platform globals, no `_MSC_VER` branch around
+  the arithmetic; the `localtime_s`/`gmtime_s` calls themselves stay `_MSC_VER`-branched.
+- **C4267** (possible loss of data, `size_t` → `int`): cast explicitly in
+  `create.cpp` (`/Kids` array size) and `outline_edit.cpp` (a `/Dest` array size).
+- **C4244** (`double` → `float`): explicit cast in `outline_edit.cpp` (`TextLineInfo::size`).
+- **C4456 / C4458** (local hiding an outer local / class member): renamed in `edit.cpp` (the
+  `/Dests` name list `names` → `victims`), `extract.cpp` (the `/C` array length `n` → `count`),
+  `dedupe.cpp` (`all` → `entriesAreResources`, which had hidden `Deduper::all`).
+- Verified: hostcheck (26 app TUs + 11 engine TUs) clean with `-Wall -Wextra`, ASan/LSan write
+  harness clean, `writes_a` failures=0, incremental save still byte-identical prefix, portable
+  suite 171 checks.
+
+
+First drop of **M2 - Documents**: the engine write half (ported from pdfcraft's `organize` /
+`create` / session and from ISO 32000's security model) plus the shell commands it makes
+possible - Save, Save as, Revert, Undo / Redo, the modified marker and the unsaved-changes close
+prompt. **Not** in this build yet: the Organize page grid, Create and Protect interfaces,
+autosave + crash recovery, `pdfbin-cli` and the remaining organize surfaces (see
+`docs/PORTING_LEDGER.md` for the exact status).
+
+### Added - saving and the edit session (the engine's write half)
+- **Save is real now** (`src/engine/save.cpp`): `Document::saveBytes`/`saveTo` write the document
+  *incrementally* when it can (opened from a file, never repaired, no protection step in force,
+  `pdf_can_be_saved_incrementally`) - an append with `/ModDate` stamped, the base file copied in
+  front unchanged, the undo history kept - or a full rewrite otherwise (garbage collection at 2+
+  compacts via a reopen-and-copy of the payload, never of the open document). A *signed* document
+  refuses a rewrite outright ("the document is signed: a rewrite would break its signatures;
+  save it incrementally"). The file is replaced atomically (a temporary file in the same folder,
+  then `MoveFileEx(MOVEFILE_REPLACE_EXISTING)`); the document is never reopened after a save.
+- **Revert** (`File > Revert`, the tab context menu): asks, then goes back to the last saved
+  version; the undo history is cleared, as in Acrobat.
+- **Undo / Redo in the shell** (Ctrl+Z, Ctrl+Shift+Z / Ctrl+Y; `Edit` menu): every ported edit is
+  one undo step, titled with pdfcraft's wording ("Rotate page(s)", "Number pages", ...). The tab's
+  modified marker (title bar `*`) follows the journal against the saved position; Undo back to the
+  saved position makes it clean again. Undo cancels a pending dialog's document, and the pages that
+  changed are re-read (thumbnails, caches, annotations, bookmarks, labels, form fields, selection,
+  matches).
+- **The unsaved-changes question** (pdfcraft `UnsavedChangesDialog`, verbatim production wording):
+  "Save changes to “{name}” before closing?" / "…before quitting?" with
+  "Your changes will be lost if you don't save them." and the buttons Don't Save, Cancel, Save
+  (pdfcraft's `document_wording` order, Save accepting; Enter saves, Esc cancels). Closing a tab,
+  Close other tabs, Close all and quitting (Alt+F4 / WM_CLOSE) all go through it, one document at
+  a time; clean documents close without a word (Close all / quit close the clean ones at once).
+  A failed save keeps the question open with the reason under the message
+  ("Couldn't save {name}: {reason}"); Cancel keeps every document.
+- **Save / Save as…** (Ctrl+S / Ctrl+Shift+S): untitled documents ask where to save (the Save As
+  dialog); titled documents save in place. Toasts: `Saved {name}` /
+  `Couldn't save {name}: {reason}` (pdfcraft wording, the file's short name). Save as uses
+  `IFileSaveDialog` with the "PDF documents" filter, default extension `.pdf` and the overwrite
+  question. The modified marker and title update; `Save` keeps the undo history.
+
+### Added - pages, bookmarks, labels, attachments, info, security (the engines of Organize/Create/Protect)
+- **Pages**: rotate (any multiple of 90), move, delete, duplicate, reverse, insert blank, insert
+  from file (field hierarchy merged or renamed, per pdfcraft's `FieldConflicts`; file bookmarks
+  travel under a top-level collapsed entry named after the file when a title is given; catalog
+  attachments merged), replace pages (contents/resources/boxes swapped, links, comments, widgets
+  and bookmarks kept), extract/copy into a new document, split (ranges, every N, before pages, by
+  size, at bookmarks - `SplitBy`), dedupe (shared resources), prune of unused page objects,
+  page boxes (Media/Crop/Bleed/Trim/Art) and page transitions, page labels (with pdfcraft's
+  numeric/lower-roman rules), initial view and layer defaults, modification date touching.
+- **Bookmarks**: new (and a collapsed top entry per inserted file), rename, move, delete,
+  re-order, page colour and style, expand/collapse state, from structure and from text styles,
+  suggest outline, import/export - one undo step each, titled as pdfcraft does.
+- **Attachments**: add (unique `name (n)` keys, 1 GiB cap, message wording verbatim), delete,
+  set description; listing reads the catalog's EmbeddedFiles name tree.
+- **Info and XMP**: standard properties with empty-means-remove, XMP sync (custom properties as
+  `pdfx:<key>`, `pdfaid` interplay), remove a PDF/A or PDF/X identification
+  ("the document doesn't declare PDF/A" / "…PDF/X" wording), PDF/X custom property keys kept apart
+  from standard ones.
+- **Create**: `Document::blank(width, height, count)` (US Letter single page default, the
+  `MAX_SIDE 14400`/10000 limits and the "invalid page size or count" message verbatim) and
+  `Document::fromBytes`/`fromImageBytes`/`fromImages`/`fromText` - a first save creates the file,
+  later saves are incremental like any opened document.
+- **Protection** (ISO 32000-2 permissions, pdfcraft `protection.rs`): `protect()` (open password,
+  permissions password, optional RC4/AES-128/256, permission preset), `removeSecurity()`,
+  `SecuritySummary` (method/owner/permissions/pending), `unlock()`/`unlockOwner()`, and
+  `allows(Right)` - every ported edit checks the permission bit (page ops and bookmarks:
+  Assemble; labels/info/attachments: Modify; comments: Annotate; form filling: FillForms;
+  extract/split: page copying), with pdfcraft's "the document's security settings don't allow
+  {what}; open it with the owner password to make this change" message. Deliberately: an
+  open-password-only file keeps working as owner (ISO 32000-2 Table 22); the protection is
+  applied by the save that follows the Protect step, and once written the base file is protected
+  so later saves keep it.
+
+### Fixed
+- **Closing a tab before the active one left the view blank**: the active index was clamped to
+  `size()` instead of following the removal; it shifts down with the closed tab now (out-of-range
+  means no active tab, as before).
+- **`canSaveIncrementally` lied for new documents**: a document created from bytes (or blank)
+  could "save incrementally" into a non-existent base; the check now requires an opened file with
+  an on-disk base.
+- **`needsPassword()` re-locked an authenticated document** (a "is a password needed?" query
+  authenticated the empty password): opening, `unlock()` and `unlockOwner()` now record the
+  authentication state; `needsPassword()` honours it.
+- **A second incremental save corrupted the file** (section count reset inside MuPDF's write loop,
+  and the ModDate stamp's abandon opened a new section): the journal's section count is restored
+  before the stamp abandons.
+- **`saveTo` reopened the file after rewriting it**, garbling the just-saved document and leaking
+  22 KB: the document keeps its own state now; the undo history survives a save.
+
+### Verification
+- `tools/hostcheck/check.sh`: 26 application TUs + 11 engine TUs (with `MUPDF_INCLUDE`) compile
+  clean, 0 strong duplicate symbols, 0 unresolved non-engine pdfbin references.
+- ASan/LSan harness against MuPDF 1.28.7 (`leak`): the full write surface - incremental saves
+  before and after reopening, undo-to-clean byte equality with the original file, protection
+  write/remove, wrong-owner-password refusal, user-permission denial wording, PDF/X identification
+  removal + undo, blank document save/reopen/incremental save - all clean.
+- `writes_a` (libmupdf, `/tmp/writes_out.txt`): the end-to-end write sequence, failures=0.
+- Portable suite: 171 checks, 0 failed.
+
+### Notes for the user
+- The **Organize page grid, Create and Protect dialogs are not in this build**; the engine they
+  need is in place and verified. They arrive in the next M2 builds, then autosave + recovery, then
+  `pdfbin-cli`. Protect/Remove security and undo/redo are available to commands as they land.
+- The unsaved-changes close prompt applies to tab close, Close others, Close all and quitting.
+
+## 1.0.0 (build 24) - 2026-12-04
+
+### Fixed
+- **A text field's text was invisible once typed** (build 22-23: the palette's search box, and
+  every other field - find, page, zoom, prompts): the redrawn `Ui::textField` built the text's
+  layout rectangle (and the selection's highlight) with `D2D1::RectF`, which takes left / top /
+  right / bottom, from an x / y / width / height - an inverted rectangle, which Direct2D's clip
+  drew nothing into; the rows still filtered because the value itself was right. Both rectangles
+  are built with `Ui::rect(x, y, w, h)` now.
+
+## 1.0.0 (build 23) - 2026-12-04
+
+### Changed - the view rail's Page display menu opens beside the rail
+- **The display menu covered the rail's other controls** (it hung below the display button, as
+  pdfcraft's `view_rail.rs` hangs any control's menu, and flipped upward over the zoom / page
+  buttons when the room below was short). By the user's choice it now opens beside the rail,
+  away from it: left of the button when the rail is docked right, right of it when docked left
+  (`placeRailMenu` in `src/shell_views.cpp`, over `geom::place`: `Side::Start` / `End`,
+  `Align::Start`, a 4 px gap, flipping across), its top level with the button's, opening upward
+  from the button's bottom when it would run past the window bottom (the beside-an-anchor rule
+  of pdfcraft's `Overlay::submenu()`), back over the rail only when the canvas side has no room,
+  and always inside the window. `tests/place_tests.cpp`: 5 checks for it (25 in all); the
+  portable suite: 171 checks.
+
+## 1.0.0 (build 22) - 2026-12-04
+
+### Fixed - four bugs of build 21 (the find bar and the command palette)
+Ported from the Rust source (craft-libs `c07d46d7` `crates/ui-contract/src/primitives/
+text_adapter.rs` `apply` / `select_or_copy`, `crates/ui-contract/src/contract/text.rs` (the focus
+gain rules), `crates/ui-contract/src/runtime/commands/library.rs` `EditCommands`,
+`crates/behavior/src/intent.rs` `EditCommand` / `Granularity`, `crates/behavior/src/
+edit_history.rs` `EditHistory`, `crates/ui-widgets/src/text/text_field.rs`), read before writing.
+
+- **The find bar's field took no Ctrl+A / Ctrl+C / Ctrl+V** (nor Delete, nor the arrows): the
+  field was a bare text sink - typing appended, Backspace removed the last character - and the
+  chords went to the document (Ctrl+A selected the page, Ctrl+C copied the page's selection,
+  Ctrl+V did nothing). The fields now have pdfcraft's editing model, `src/core/text/
+  field_edit.{h,cpp}` (`text::FieldEdit`, 41 checks in `tests/field_edit_tests.cpp`): the caret
+  and the selection, Select All (anchor 0, caret at the end), Copy (a selection only), Cut,
+  Paste (line breaks as spaces, as pdfcraft), Delete / Backspace (the selection, else a
+  character, else a word with Ctrl), the moves Left / Right / Home / End (by a word with Ctrl,
+  Shift extends), Undo / Redo with a run of typing as one step and 100 steps at most, typed text
+  replacing the selection. `Ui::textField` owns the pointer and the drawing over it: a click
+  places the caret (the nearest character boundary, by measured widths), a drag selects, a
+  field its surface opened on (`focus()`: the find bar, the palette, Go to page) selects
+  everything so typing replaces it (pdfcraft `FocusOrigin::Open`), the selection is painted
+  behind the text and the caret at its place, and a text wider than the field scrolls to keep
+  the caret in view. The shell gives a focused field its keys first (`WM_KEYDOWN`): Ctrl+A / C /
+  X / V / Z / Y, Delete, Backspace, the arrows and Home / End no longer reach the document's
+  commands and the page's panning while a field has the focus. Every field has it: find,
+  replace, palette, page, zoom, dialog prompts, the tools pane's search.
+- **The command palette did not close on a click outside it**: the page area under the backdrop
+  was drawn first and took the press (`pressedOn("pagesel")`), which also started a text
+  selection under the palette, so the palette's own backdrop check never saw it. The palette is
+  a modal layer now: the frame's input gate is its card (`setGate`), everything below is inert,
+  the press outside closes it and reaches nothing below (pdfcraft `Dismiss::outside
+  (Outside::Absorb)`); the tool palette's grip and the splitters take a press only when
+  interactive (not under a dialog's or the palette's gate), and the empty title bar is not a
+  drag handle while a dialog, the palette or a popup is up.
+- **The search box and Ctrl+K opened "two different" palettes**: the title bar's search box
+  (and the compact search icon) only set `m_paletteOpen`, without building the entries, so the
+  palette opened empty (no rows) until Ctrl+K ran the command, which rebuilds them - the two
+  looked like different popups. Every opener goes through `Shell::openPalette(query)` now (the
+  command, the search box, the icon, the tools pane's search field on Enter): the entries are
+  built, the highlight reset and the query set, the same every way.
+- **The palette's search glyph stayed over the typed text**: it was drawn at the field's text
+  origin whatever the query. The glyph shows only while the query is empty, and the text has
+  its own room after it (the field's `leading`), so it no longer runs under the glyph.
+- Found on the way: **a space typed into a field arrived twice** (`WM_KEYDOWN` pushed one and
+  `WM_CHAR` another); and **a field kept the focus after its surface closed by Escape** (the
+  palette, the find bar, a dialog), so typing went nowhere and the arrows did not pan: a field
+  that was not drawn this frame loses the focus (`Ui::endFrame`).
+
+### Project
+- `src/core/text/field_edit.{h,cpp}` (new), `tests/field_edit_tests.cpp` (new, 41 checks) in the
+  geom_tests project; `src/PDFbin.vcxproj` (+ `.filters`), `tests/geom_tests.vcxproj`;
+  `tools/hostcheck/check.sh`: 26 TUs. Portable suite: 166 checks pass. `docs/UI_SPEC.md` §4.
+
+## 1.0.0 (build 21) - 2026-12-04
+
+### Fixed - the three bugs of build 20
+Ported from the Rust source (pdfcraft v0.23.1, craft-libs `c07d46d7` `crates/behavior/src/
+overlay.rs`, `crates/ui-contract/src/contract/overlay/{place,placement}.rs`, `crates/pages/src/ui/
+text_selection.rs`), read before writing. MuPDF 1.28.7 was read for the engine side
+(`source/pdf/pdf-page.c` `pdf_load_page_imp`, `source/fitz/document.c` `fz_load_page`).
+
+- **The view rail's Page display menu was cut off at the window bottom** (the menu is 12 rows
+  high; its last rows fell past the window). The popup was put below its button and only
+  slid left; it never looked at the room below. Every popup is now placed by
+  `geom::place` (below): it opens upward when the room below is too short and above is larger,
+  and it always stays inside the window. The Menu button's dropdown, the appearance menu, the
+  tab's context menu and the submenus go through the same placement (a submenu beside a low row
+  opens upward, its bottom level with the row, as in pdfcraft).
+- **Dragging over a word or a few sentences selected everything below, down to the last page.**
+  `Shell::selectDrag` built the run with the page and the anchor glyph in each other's place
+  (`makeRun(anchor, page, ...)` for `makeRun(page, anchor, ...)`), so the selection's start
+  page became the anchor glyph's index (hundreds): the run went from the pointer's page to
+  "page 300", which paints every page to the last one and, on the last page, asks the document
+  for a page it has not got. A drag after a double or triple click took the other path
+  (`unitRun`) and was right, which is why a double-clicked word looked fine. The run is now
+  `TextSpan::run(anchor, placed.page, hit)` - the anchor on the gesture's page, the head on the
+  page under the pointer - as in craft-libs `TextSelectTool::drag`. Two details of craft-libs
+  `release` were ported with it: a drag ends where the pointer lets go (the last position is
+  applied before the selection settles), and a Shift-click that does not drag, after a column
+  selection, clears it (`column_click`).
+- **Copy gave "invalid page number: 4"** (Ctrl+C on a 3-page document; 4 is MuPDF's 1-based
+  count of the page asked for). It was the same run asking for page 3 of 3 (`Document::
+  textLayer` -> `pdf_load_page` -> `fz_load_page`, which throws past the last page); the error
+  surfaced in the shell's catch and became the dialog. Besides the fix above, no code path asks
+  the engine for a page the document has not got: `textLayer(p)` answers "no text layer" for a
+  page outside `0 .. pageCount()`, and `paintSelection` / `selectionText` clamp the run's pages
+  to the document (a selection that outlives its pages copies what the pages hold, as
+  craft-libs skips a page whose text cannot be read).
+
+### Changed - popup placement ported from craft-libs `behavior`
+- **`src/core/geom/place.{h,cpp}`**: `Side`, `Align`, `MinWidth`, `PlaceRequest`, `Placement`
+  and `place()` (`behavior/src/overlay.rs`, LTR): the preferred side unless the other has more
+  room and the content does not fit there; a kept side (a menu stays where it opened); the
+  overlay is lined up with the anchor's start / centre / end, capped to the room on its side
+  (or to the bounds when it covers its anchor), and finally clamped inside the bounds, so the
+  rect is finite and inside for any request. Beside the anchor (`Side::End`, a submenu), a
+  request that flips across lines up with the anchor's other end when the aligned end runs past
+  the bounds and the other fits. `src/shell_views.cpp` places the display menu, the Menu
+  button's dropdown, the appearance menu, the tab context menu and the submenus through it
+  (`popupSize`, `placePopup`, `placeSubmenu`); the content size is the same as before (32 a
+  row, 9 a separator, 4 + 4 margins, 300 / 200 wide at least).
+
+### Project
+- `tests/place_tests.cpp` (new, 20 checks: the Rust tests of `place`, ported) runs with the
+  geom_tests project; `src/PDFbin.vcxproj` (+ `.filters`) and `tests/geom_tests.vcxproj` build
+  `place.{h,cpp}`; `tools/hostcheck/check.sh`: 25 TUs. Portable suite: 125 checks pass.
+  `docs/PORTING_LEDGER.md`: `behavior` (overlay placement) ported, done.
+
+## 1.0.0 (build 20) - 2026-12-03
+
+### Changed - M1 complete: the page view, keys, find and the last selection refinements are pdfcraft's
+Ported from the Rust source (pdfcraft v0.23.1 `crates/render`, craft-libs `c07d46d7`
+`crates/pages`, `crates/ui-canvas`, `crates/text`), read before writing; no layout or engine ideas
+from anywhere else. MuPDF 1.28.7 was read for the engine side (`/PageLayout`, pixmap bounds).
+
+- **Page layout modes** (`src/core/layout/page_layout.*`, port of craft-libs `pages/src/
+  layout.rs`; `tests/page_layout_tests.cpp`, 56 checks): Single page / Two-page view, **Show
+  cover page in two-page view**, **Continuous scrolling** (its own toggle, as in pdfcraft's
+  catalogue), **Show gaps between pages**, rotation. The pages are placed every frame
+  (`rebuildLayout`) with pdfcraft's spacing (24 pt between pages, 40 pt above the first and
+  below the last row and at each side, flush at the top), centred on Single; the fitted page is
+  the current one in Single paged view and the largest otherwise. Each tab keeps its own view.
+- **Fits and zoom** (craft-libs `view.rs`, `behavior/src/canvas/zoom.rs`): Page level (`Ctrl 0`),
+  Fit width (`Ctrl 2`), Fit one full page (Single, paged), Fit to width scrolling (Single,
+  continuous), **Actual size** (`Ctrl 1`, 100 % = 96/72 pt), **Fit visible** (`Ctrl 3`: the ink
+  bounds of the rendered page - `Document::inkBounds` - centred in view; Fit width on a blank
+  page); the **zoom ladder** (`ZoomLadder`, 33 rungs) for Zoom in / Zoom out (`Ctrl +/-`) and
+  Shift+Alt+wheel; typed zooms clamp to 8-6400 %; zooming keeps the point under the pointer
+  (or the page centre) fixed (`zoom_about`); a change of room keeps the top of the current page
+  (`run_pass`); the rail's `maximize-2` toggles Page <-> Width (`view.fit_toggle`).
+- **Navigation** (craft-libs `pages/src/ui/view.rs` `KeyMoves`): `Ctrl <-` / `Ctrl ->` previous /
+  next page, `Ctrl Shift Up` / `Ctrl Shift Down` first / last page, `Home` / `End`, `PageUp` /
+  `PageDown` (a screenful in continuous view, a page in paged view), the arrows pan by a line and
+  turn the page at a page edge in paged view (`->` at the end of a row turns it and goes
+  across), `Ctrl Shift N` goes to page, **Previous / Next view** `Ctrl [` / `Ctrl ]` (also
+  `Alt+Left` / `Alt+Right`, and the rail's chevrons): the position history, 200 entries.
+- **Wheel** (craft-libs `ui-canvas/navigate/wheel.rs`, `WheelScheme::Scroll` - the reader's):
+  plain wheel scrolls (100 pt a notch by the ScrollSpeed setting; paged view turns the page at
+  the row's edge), `Shift` or `Ctrl` + wheel pans sideways, `Alt` + wheel zooms 1.1 per notch
+  about the pointer, `Shift Alt` + wheel steps the zoom ladder (a trackpad's fractions kept
+  between notches).
+- **Keyboard shortcuts = pdfcraft's command registry** (`engine/src/commands.rs`, Windows labels;
+  `src/ui/menus.cpp` `shortcutFor`, used by the menus and the Keyboard shortcuts dialog): Redo
+  `Ctrl Shift Z` (`Ctrl Y` alias), Replace `Ctrl Shift H`, New bookmark `Ctrl B`, `Ctrl 0/1/2/3`,
+  `Ctrl <-` / `Ctrl ->`, `Ctrl Shift Up` / `Ctrl Shift Down`, `Ctrl [` / `Ctrl ]`,
+  `Ctrl Shift N`, `Ctrl L`, Read mode `Ctrl H`, Comments `Ctrl M`, Split `Ctrl \`, `F4` side
+  panel, `Shift F4` tools pane, `Ctrl K` palette, `V` / `H` tools, `Ctrl Tab` / `Ctrl Shift Tab`.
+- **View rail**: the **Page display** menu follows pdfcraft's catalogue order - Single page,
+  Two-page view, Continuous scrolling, Show gaps between pages, Show cover page in two-page view,
+  Fit to width scrolling, Fit one full page, Actual size, Zoom to page level, Fit visible, Read
+  mode, Full screen mode - checked, and disabled without a document, as the catalogue says. The
+  caption under the page field is pdfcraft's `page_position`: the page count, or "3/180" only
+  when the page's label differs from its number. The rail-side button's icon names the side the
+  rail moves to, and the side is kept (`[Appearance] RailOnRight`).
+- **Settings** (`[Documents]`): `DefaultDisplay` 0 single / 1 two-page, `ContinuousScrolling`,
+  `ShowGaps`, `AlwaysDefaultView`, `ScrollSpeed` 0-2, `DefaultZoom` 0 width / 1 page / 2 100 %. A
+  `DefaultDisplay` of 2 / 3 written by builds before 20 (two-page / single + continuous) is read
+  as that. A document's `/PageLayout` sets the view when it opens (SinglePage -> Single paged,
+  OneColumn -> Single continuous, TwoPageLeft -> Two-page paged, TwoColumnLeft -> Two-page
+  continuous, TwoPageRight / TwoColumnRight -> the same with the cover page) unless "Always use
+  my default zoom and page layout" is on; otherwise the defaults apply.
+- **Find** (`src/core/find/find_matches.*`, port of craft-libs `text/src/find/matches.rs`;
+  `tests/find_matches_tests.cpp`, 22 checks): the find bar searches **as you type**, 8 pages a
+  frame from the current page round the document (so the pages in view answer first); the count
+  reads "Searching... 12/180" until every page is done, then "3 of 12" ("+" past the 512-hit
+  limit of a page) or "No matches". While the search follows the typing, a hit found on another
+  page moves the view to it (the hit centred). **Enter / Shift Enter**, `Ctrl G` /
+  `Ctrl Shift G`, `F3` / `Shift F3` step to the next / previous hit across pages and end the
+  following; `Aa` and Whole words re-search without losing the current hit; `Esc` clears the
+  field, a second `Esc` closes the bar; switching tabs closes it.
+- **Selection** (craft-libs `pages/src/ui/text_selection.rs`): **Shift + arrows** extend the
+  selection by a character / word / line (`Nudge`); a drag whose end x lies past a row's end
+  takes the **table rows between** (`rows_between`); press and drag take the glyph at the
+  pointer (`glyph_at`); the gutter rules of `nearest` (a point level with a row takes it across
+  a gutter). `tests/text_page_tests.cpp` gained the table / key-step / gutter checks (49 checks).
+
+### Dropped
+- `craft-i18n` (interface translations): out of v1 - PDFbin is English-only.
+
+### Project
+- `src/PDFbin.vcxproj` (+ `.filters`): new filters `core\layout` and `core\find` with
+  `page_layout.{h,cpp}` and `find_matches.{h,cpp}`; `tests/geom_tests.vcxproj` builds
+  `page_layout_tests.cpp` and `find_matches_tests.cpp` with them. Host check: 24 TUs.
+
+## 1.0.0 (build 19) - 2026-12-03
+
+### Fixed
+- **Text selection did not work** (build 17): the page area's pan handler consumed every press
+  before the Select tool saw it (`Ui::clicked` takes the press of the first widget under the
+  pointer), so no drag could start and no link could be clicked. The page area now takes its
+  presses explicitly (`Ui::pressedOn`), before anything else, and only when the pointer is not on
+  the floating tool palette or the find bar.
+- **I-beam cursor everywhere on the page and over the menus**: the cursor is now decided like
+  pdfcraft's selection tool (`TextSelectTool::cursor`) - the I-beam only while the pointer is
+  inside a glyph's box, the arrow everywhere else on the page, and always the arrow while a popup,
+  dialog, the find bar or the tool palette is under the pointer; Alt shows the crosshair (column
+  select).
+
+### Changed - Select tool ported from pdfcraft (was: a rectangle over text lines)
+- **Text layer** (`src/core/text/text_page.*`): port of pdfcraft's `PageText`
+  (`crates/render/src/text.rs`) - every glyph in reading order with its box, line and word breaks,
+  filled from MuPDF's structured text (`Document::textLayer`, cached per page); `nearest`,
+  `word_at`, `line_at`, `line_rects`, `glyphs_in`, `column_text`, `text_of`.
+- **Selection gesture** (`src/shell_select.*`): port of pdfcraft's `TextSelectTool`
+  (craft-libs `crates/pages/src/ui/text_selection.rs`) and its text-layer glue
+  (`crates/ui-egui/src/canvas/selection.rs`): press on the nearest glyph and drag selects in
+  reading order, across pages too; **Alt-drag** selects a column (outlined while dragging, copy
+  gives one row per line with tabs between cells); **double-click** a word, **triple-click** a
+  line, four clicks the page, dragging after two or three clicks extends by whole words / lines;
+  **Shift-click** extends from the anchor; **Escape** clears; a press off the text clears.
+- Copy (`Ctrl+C`) gives the selected text with spaces and line breaks as pdfcraft does; Select All
+  (`Ctrl+A`) selects the page, or in a continuous view of several pages the whole document
+  (copied page by page, nothing painted), as pdfcraft's `select_all`.
+- Not ported yet (pdfcraft refinements): table-row selection (`visual_between` / `rows_between`)
+  and the gutter / barcode exceptions of `nearest`; a point level with a line always takes the
+  nearest glyph of that row.
+- Tests: `tests/text_page_tests.cpp` (30 checks on a synthetic two-line page; part of the
+  `geom_tests` project).
+
+## 1.0.0 (build 18) - 2026-12-02
+
+### Changed
+- **Settings and history moved out of %APPDATA% into the install directory** (the folder of
+  `PDFbin.exe`) and split into two files: **`settings.ini`** (preferences, window placement) and
+  **`history.ini`** (open documents for session restore, recent files). The executable's folder is
+  probed for write access; only when it is read-only do both fall back to `%APPDATA%\PDFbin`.
+  Data written by builds 1-17 (`%APPDATA%\PDFbin\settings.ini`) is imported once into the two
+  new files; the old file is left untouched.
+- Installer (`installer/PDFbin.iss`): a `[Dirs]` entry grants standard users write access to the
+  install folder, so the two INI files can be created there when PDFbin is installed under
+  Program Files. README documents the new locations.
+
+## 1.0.0 (build 17) - 2026-12-02
+
+### Fixed
+- **Hand tool seemed to be the default**: Select is the start-up tool, but the momentary Hand
+  shown while Space is held stuck when the window lost focus mid-press (the key-up went to
+  another window). `WM_KILLFOCUS` now releases it.
+- Home ▸ Recent: the file name's descenders were cut off (18 px text box for a 13 pt line); the
+  rows are 46 px tall with roomier boxes.
+- Zoom field on the view rail: `140 %` in a 40 px field became `140%` in a 46 px field (build 15
+  note repeated because the screenshot still showed "14...": the fix is in this build).
+
+### Added - M1 reader
+- **File history persists** (`[Recent]` in settings.ini, saved the moment a file is opened):
+  Home ▸ Recent and File ▸ Open recent survive restarts.
+- **Text selection** with the Select tool: drag across a page; the text lines met by the
+  rectangle are highlighted; **Ctrl+C / Edit ▸ Copy** copies them to the clipboard, **Ctrl+A**
+  selects every line on the page, a click clears. Engine: `Document::textLines()` (MuPDF
+  structured text, `fz_new_stext_page_from_page`). I-beam cursor over pages with the Select tool.
+- **Links**: a click follows internal destinations (page) and opens external http / https /
+  mailto / file targets with the system; hand cursor over links. Engine: `Document::links()`
+  (`fz_load_links`, `fz_resolve_link`).
+- **Printing** (File ▸ Print, Ctrl+P, the printer icon): the Windows Print dialog with page
+  ranges; every page is rendered at up to 240 dpi, flattened onto white and centred on the
+  paper through GDI (`StartDoc` / `StretchDIBits`); a toast confirms "Sent N pages to <printer>".
+- **Pages panel** (View ▸ Side panels ▸ Page thumbnails): thumbnails rendered on demand (own
+  bitmap cache), click to go to that page; the current page is highlighted.
+
+### Changed
+- The installer file name carries the build number: `PDFbin-Setup-1.0.0.17.exe`.
+
+## 1.0.0 (build 16) - 2026-12-02
+
+### Fixed
+- **Title bar: the right-hand buttons (Discord, help, appearance, settings, minimise / maximise /
+  close) were invisible but still clickable.** The tab clip introduced in build 15 lived to the
+  end of `drawTitleBar()` and so also clipped everything drawn after the tabs. The clip is now
+  scoped to the tabs and the "+" button only.
+
+## 1.0.0 (build 15) - 2026-12-02
+
+### Fixed
+- **Maximised window: title bar glued to the top edge / not centred.** Windows places a maximized
+  window so that its standard frame hangs off-screen; our client area covered the whole window,
+  so its top ~7 DIP were clipped (pixel-measured from the user's 200 % screenshot: title bar 71 px
+  instead of 84). `WM_NCCALCSIZE` now makes the client area exactly the monitor's work area when
+  maximized (1 px short at the bottom with an auto-hiding taskbar). Normal windows were fine.
+- **Sub-submenus** (Menu ▸ File ▸ New ▸ Blank page): the open popups now persist across frames as
+  a chain (root -> submenu -> sub-submenu) and every level keeps its highlight while the pointer
+  is inside its submenu, so each depth can be entered and clicked. Before, only the first
+  submenu kept its highlight; a third level closed as soon as the pointer entered it.
+- **Zoom field on the view rail** showed "14...": the value was formatted `140 %` (5 characters)
+  in a 40 px field. Now `140%` in a 46 px field.
+- Tab "modified" dot sat 1.5 px below the tab's centre line.
+
+### Added
+- Tabs are clipped at the trailing icon group, so many open documents can no longer draw over the
+  settings / appearance / caption buttons.
+- Minimum window size 760 x 480 DIP (`WM_GETMINMAXINFO`): the bars and rails can no longer be
+  squeezed into a sliver.
+
+## 1.0.0 (build 14) - 2026-12-02
+
+Third parity pass (user screenshots of build 12/13).
+
+### Fixed
+- **Menu dropdown**: rows below the highlighted one were never drawn (the popup code returned
+  as soon as it had drawn a submenu), and a submenu closed the moment the pointer left its
+  parent row, so submenu items could not be clicked. The popup is drawn in full every frame,
+  the highlight sticks while the pointer is in the open submenu or on the popup's margin, and
+  submenu rows run their command.
+- **Dialogs**: the ✕ in the title row did nothing (its click result was discarded); it now
+  closes the dialog, and so does a press anywhere on the scrim outside the panel (Preferences,
+  Properties, Shortcuts, About, Password, Go to page).
+- **Fold button** (`^` right of Print): folds the **mode bar only**. The title bar (tabs and
+  the minimise / maximise / close buttons) stays, and a `v` button appears at the right of the
+  title-bar icon group to unfold the mode bar again. (Previously the floating restore button
+  was drawn over the page canvas, where it could not be found.)
+
+### Changed
+- **Shadows**: pages, popups, dialogs, the tool palette and the find bar use a single 1 px
+  hairline ring instead of the three-layer translucent glow.
+
+## 1.0.0 (build 13) - 2026-12-02
+
+### Fixed
+- `shell_draw.cpp`: warning C4838 (narrowing `int` -> `UINT` in the caption-button table, from
+  the restore/maximise ternary) - the command is now cast explicitly. No behaviour change; the
+  PDFbin build is warning-free again (the remaining `regexp.c` / `quadlsq.cpp` warnings come from
+  MuPDF's own sources under link-time code generation).
+
+## 1.0.0 (build 12) - 2026-12-02
+
+Second parity pass against the pdfcraft reference (user screenshots, build 11).
+
+### Fixed
+- **Caption buttons**: the minimise glyph never drew because the caption table asked for a
+  `minimize` icon that does not exist in `icons_data.h` (now Lucide `minus`); maximise shows a
+  square (`square`) and restore the overlapping-squares glyph (`copy`); the glyphs are 16 px,
+  Windows 11 style. The close button fills red (`#C42B1C`) with a white glyph on hover. The
+  outermost 8 px of the caption strip are client area again (`WM_NCHITTEST` no longer claims
+  `HTRIGHT`/`HTTOPRIGHT` there), so the close button gets hover and clicks across its full width.
+- **Title bar**: the settings / appearance / help / Discord group overlapped the minimise button
+  by 16 px; the group now ends 6 px left of the caption buttons.
+- **Text centring**: tab labels, mode-strip labels and Menu are optically centred with their
+  icons. Every text format uses a uniform 1.3 em line box with the baseline at its bottom edge,
+  so DirectWrite's centred line box sits low; `Graphics::textCentreLift()` returns the exact
+  correction (0.35 em) instead of the previous guessed 0.11 em.
+- **Horizontal menu bar removed.** The File / Edit / Pages / View / Sign / Window / Help row under
+  the mode bar is gone, as in pdfcraft: **Menu** opens a vertical dropdown listing the seven
+  menus, each expanding its items to the right; **Alt** alone opens the same dropdown. The
+  Preferences switch "Show the menu bar" and the `Workspace/MenuBar` setting are removed.
+
+### Added
+- **Fold chrome** (small `^` button right of the Print icon in the mode bar): hides the title
+  bar and mode bar; a floating `v` button at the top-right of the page area brings them back.
+  Tools pane, rail and panels stay (session state, not persisted).
+
+### Changed
+- **Escape** leaves full screen (after popups, dialogs and the find bar).
+
+## 1.0.0 (build 11) - 2026-12-02
+
+### Fixed
+- **No resize cursor on the splitter** between the tools pane and the page: `WM_SETCURSOR`'s
+  `lParam` carries the hit-test code and the mouse message, not coordinates, so the handler tested a
+  point near the window's top-left. The position now comes from `GetCursorPos`; the band is 5 DIP
+  (the hand cursor over pages never worked for the same reason and does now).
+- **Tools pane lost after dragging the splitter far left**: the mode bar has a `panel-left`
+  toggle (shown as selected while the pane is open) that brings it back - as pdfcraft's
+  `panel_left` does. Reopening restores a sane width (>= 200 pt).
+- **Fit-width button on the view rail**: the single "fit" toggle is now two buttons, **Fit width**
+  (`stretch-horizontal`) and **Fit page** (`maximize-2`), each shown selected while active
+  (`DocumentTab::fitPage` tracks the second one; zooming clears both).
+- Mode bar: the Menu button uses Lucide's `menu` icon; `icons_data.h`'s unused `find()` helper
+  compared only the first character of the name (now a full comparison).
+
+### Added - settings (Preferences)
+- **Rendering page** (MuPDF engine options, `EngineOptions` / `applyEngineOptions()` in
+  `engine/document.{h,cpp}`): anti-aliasing of vector graphics (Off / Low / Medium / High ->
+  `fz_set_graphics_aa_level`), smooth text (`fz_set_text_aa_level`), colour management
+  (`fz_enable_icc` / `fz_disable_icc`), page bitmap resolution 100 / 150 / 200 % (sharper pages on
+  high-DPI screens), **night mode** (luminance tint of the rendered page: light text on a dark
+  page; premultiplication preserved, paper drawn dark) and the MuPDF store size 128 MB - 1 GB
+  (`fz_new_store_context`). Changes apply immediately; cached pages are dropped.
+- Documents page: "Ignore accents when searching" (`FZ_SEARCH_IGNORE_DIACRITICS`), "Run document
+  JavaScript" (`pdf_enable_js` / `pdf_disable_js`, applied to open documents at once), General page:
+  "Reopen documents from the last session" (the `[Session]` paths / pages / active tab are saved
+  at exit and reopened at start when the files still exist).
+- `tests/settings_tests.cpp` continues to cover the store; the new fields clamp to their ranges.
+
+## 1.0.0 (build 10) - 2026-12-02
+
+Second round of fixes from the first Windows screenshots, plus the first real settings.
+
+### Fixed
+- **Dialog buttons did nothing** (Preferences: OK / Cancel / the close button). Cause: widgets are
+  drawn back to front and the *first* widget under the pointer took the press - the page area
+  under the dialog. New input gate (`Ui::setGate`): while a dialog is open only widgets inside it
+  are interactive; while a menu popup is open only the popup (its submenu) and the menu bar are.
+  Menu popups were affected the same way and work now.
+- **Mouse wheel was inverted**: wheel forward now scrolls up and (with Ctrl) zooms in.
+- **Gap above the first page**: the page layout starts flush with the top of the page area
+  (`kPageMarginTop = 0`); the bottom keeps a 40 pt margin so the last page clears the status bar.
+- **Text sat ~3 px lower than icons** in the bars, tabs and buttons: paragraph-centred text is
+  lifted by 0.11 em (the line box reaches further above the baseline than below it).
+- Home view: the "Recommended tools" card is exactly as tall as its content (was a fixed 288 pt
+  with a large empty area), the five tiles plus "Open file" are spread evenly over the card's
+  inner width (the sixth tile used to overflow the right edge), tighter vertical rhythm.
+- Title bar: the "+" button no longer carries the word "Open" (the drag region follows).
+
+### Added
+- **Settings** (`core/settings.{h,cpp}`, `core/app_settings.{h,cpp}`): an INI-style key/value store
+  (UTF-8 with BOM, written via a `.tmp` file and renamed) at `%APPDATA%\PDFbin\settings.ini`, and
+  the typed `AppSettings`. Loaded at start-up, written when the program closes and whenever a
+  setting changes. Unit tests in `tests/settings_tests.cpp` (run by `geom_tests`).
+- **Preferences dialog pages are real now** (`shell_cmds.cpp`): General (open files in a new tab /
+  replace the tab; remember window size and position), Appearance (theme System / Light / Dark
+  with icons; view rail side), Documents (layout, gaps between pages, default zoom Fit width /
+  Fit page / 100 %), Tools (show the tools pane; show the menu bar), Shortcuts (reference table
+  from the menu accelerators), Advanced (settings file path, "Open settings folder", "Reset all
+  settings"). Rows use a new toggle-switch and segmented-control widget; settings apply
+  immediately. The dialog is 800 pt wide.
+- Menu bar: File > **Exit** (Alt+F4), Window > **Minimize / Maximize / Close window**. View >
+  Display theme / layout / gaps now persist. The menu bar is shown by default (Preferences >
+  Tools turns it off).
+- Theme "System" follows Windows live: `WM_SETTINGCHANGE` (`ImmersiveColorSet`) re-applies it.
+- `openPath`: "Open files in a new tab" off replaces the current tab (the page cache is cleared
+  because it keys pages by document pointer); a new document gets the default zoom / layout.
+
+## 1.0.0 (build 9) - 2026-12-02
+
+First run of build 7 on Windows: the interface draws; these are the fixes from the first screenshots.
+
+### Fixed
+- **Mode bar drawn inside the title bar** (`shell_draw.cpp`): the "Menu" button, the mode strip
+  (All tools / Read / Edit / Convert / E-Sign), the print/save/info buttons and the search field
+  were positioned from y = 0 instead of the mode bar's top edge, so they overlapped the home
+  button, "+ Open" and the title-bar icons. Same for the menu bar row (revealed by "Menu").
+  This was also the cause of the hover "glitches": two widgets fought over the same pixels.
+- **Dragging the window moved it on every click instead of following the pointer** (`shell.cpp`):
+  the drag start was stored in client coordinates but compared with screen coordinates. The drag
+  now works in screen coordinates throughout; a maximised window is restored under the pointer
+  after a real drag (a plain click keeps it maximised); the drag region excludes the trailing
+  icons (`m_width - 262`) and is disabled in full screen. Double-click to maximise: same region.
+- `shell_cmds.cpp`: `dialogButtons()` takes the theme (it is a free function, not a member).
+
+### Changed
+- **Accent colour is orange** (`ui/theme.{h,cpp}`): new `Theme::accent` (`#e8590c` light,
+  `#ff922b` dark) replaces the hard-coded blue for primary buttons, the active-mode underline,
+  links, check marks, selection outlines and the "Optional" badge; `selectedBg` and the banner
+  colours are orange-tinted. The tool-category hues (pdfcraft's catalogue) are unchanged.
+- **Home view: the "Join the PDFbin community" card is removed** (`shell_views.cpp`); the
+  recommended-tools card moves up. `docs/UI_SPEC.md` records both decisions.
+
+## 1.0.0 (build 8) - 2026-12-02
+
+PDFbin now has a Windows installer.
+
+### Added
+- `installer/PDFbin.iss`: Inno Setup 6 script producing `build\installer\PDFbin-Setup-<version>.exe` -
+  installs into Program Files (or per-user on request), Start Menu shortcut, optional
+  desktop icon, *Apps & Features* entry with version/icon/uninstaller, AGPL licence page,
+  ships `LICENSE`, `NOTICE`, `CHANGELOG` and MuPDF's `COPYING` next to the exe, registers
+  PDFbin as a candidate `.pdf` viewer through Registered Applications (appears in *Open
+  with* and *Default apps*, never changes the current default), x64 only, Windows 10+.
+- `tools/make_installer.cmd`: finds `ISCC.exe` and compiles the script; checks that the
+  Release exe exists first.
+- `src/PDFbin.vcxproj`: the Release build copies the Visual C++ runtime DLLs
+  (`vcruntime140.dll`, `vcruntime140_1.dll`, `msvcp140.dll`, ...) from
+  `$(VCToolsRedistDir)` next to the exe - app-local deployment, so the installed folder
+  runs on any Windows PC without a separate runtime install.
+- README: "Building the Windows installer" section; the installer script and the tools
+  are listed in the solution for convenience.
+
+## 1.0.0 (build 7) - 2026-12-02
+
+### Fixed
+- `ui/catalog.h`: `toolGroupAt()` and `toolGroupIndex()` are now `inline`. They were
+  defined in the header without `inline`, so every translation unit that includes it
+  emitted its own copy and the link failed with `LNK2005 ... already defined in
+  shell.obj` (six objects each).
+- `engine/document.cpp`: explicit cast of MuPDF's `ptrdiff_t` pixmap stride to `int`
+  (`C4244`).
+- The host link audit now also looks for strong definitions appearing in more than one
+  object (the `LNK2005` class), not only for undefined ones: 0 duplicates, 0 undefined.
+
+## 1.0.0 (build 6) - 2026-12-02
+
+First compile with Visual Studio 2026 (MSVC 14.52, Windows SDK 10.0.26100): the errors it
+found, all of them places where the real Windows SDK differs from the Linux header stub
+used for the syntax check. `geom_tests` built and passed on the first try.
+
+### Fixed
+- `util.cpp`: missing `<algorithm>` for `std::transform` (g++ pulled it in transitively).
+- `ui/svg_geometry.cpp`: the Direct2D enum is `D2D1_SWEEP_DIRECTION_CLOCKWISE` /
+  `D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE` (not `D2D1_ARC_SWEEP_DIRECTION_*`).
+- `ui/ui.cpp`: `ID2D1RenderTarget::DrawTextW` takes the text format *before* the layout
+  rectangle.
+- `ui/graphics.cpp`: the C++ `DWriteCreateFactory` overload takes `IUnknown **`; `M_PI` is
+  not defined by MSVC (now a local `kPi` constant).
+- `shell.cpp`: `overPage` was declared in the `WM_MOUSEMOVE` case but used in
+  `WM_SETCURSOR` (MSVC only warned; g++ rejects it) - now computed where it is used.
+- Warnings at /W4: unused loop variables in `shell_page.cpp` (content height is now
+  `rows x height`), unused `theme` parameter of `dialogButtons`, unused `parameter` of
+  `Shell::runCommand` (both removed), MuPDF's own C4100 noise silenced around its include.
+- The Linux stub header now mirrors the real `DrawTextW`, `DWriteCreateFactory` and
+  `D2D1_SWEEP_DIRECTION` declarations, so the host syntax check catches this class of
+  error from here on. The engine was also compiled against the MuPDF **1.28.7** release
+  headers (previously only 1.29.0 master): clean.
+
+## 1.0.0 (build 5) - 2026-12-02
+
+### Fixed
+- `src/PDFbin.vcxproj`, `tests/geom_tests.vcxproj`: both projects now name
+  `<PlatformToolset>v145</PlatformToolset>` (Visual Studio 2026). Without it MSBuild fell
+  back to the legacy default v100 (Visual Studio 2010), so opening `PDFbin.sln` raised the
+  Setup assistant ("Platform Toolset (v100) ... upgrade to v145") and `geom_tests` showed
+  "(Visual Studio 2010)". With the toolset named, the solution opens clean.
+
+## 1.0.0 (build 4) - 2026-12-02
+
+Link fix found while walking through the first MuPDF build on the target machine.
+
+### Fixed
+- `src/PDFbin.vcxproj`: the linker now also searches MuPDF's `platform\win32\x64\Release\`
+  folder in every configuration. MuPDF's solution pins its `libresources` project (embedded
+  fonts and ICC profiles) to Release|x64, so `libresources.lib` is only ever produced there;
+  a Debug build of PDFbin linking the Debug MuPDF libraries would otherwise stop with
+  `LNK1181: cannot open input file 'libresources.lib'`.
+- `docs/MUPDF_INTEGRATION.md`, `README.md`: the MuPDF build takes a few minutes, not
+  10-30; note on `libresources` always being Release; the Setup-assistant quirk (it
+  retargets only the `mupdf` viewer project) and the `tools/retarget_mupdf.cmd` helper.
+- Added `tools/retarget_mupdf.cmd`: sets Platform Toolset v142 -> v145 in every MuPDF
+  project file (the edit Visual Studio's *Retarget Solution* makes, applied to all 29).
+
+## 1.0.0 (build 3) - 2026-12-02
+
+Build-system fix for the first compile: the MuPDF link was wrong and would have stopped at
+the pre-build check even after MuPDF had been built.
+
+### Fixed
+- `src/PDFbin.vcxproj`: the MuPDF library is **`libmupdf.lib`** (was `mupdf.lib`), and
+  `libmupdf` is linked together with the nine sibling libraries its project produces
+  (`libthirdparty`, `libharfbuzz`, `libextract`, `libmubarcode`, `libzxing`, `libpkcs7`,
+  `libresources`, `libtesseract`, `libleptonica`) - verified from the MuPDF 1.28.7 release
+  and 1.29.0 project files. A Debug build of PDFbin now falls back to the Release libraries
+  when no Debug library exists. Pre-build message names the exact steps. Added
+  `oleaut32.lib` / `uuid.lib` to the link line (MuPDF's own tools link them).
+- `docs/MUPDF_INTEGRATION.md` rewritten as a step-by-step guide with the verified facts:
+  release archive vs. `git clone --recursive`, where the folder goes, the retarget prompt,
+  build `libmupdf` for Release x64, the ten output files, the matching table, and a
+  troubleshooting table (`MSB8020`, `LNK1181`, `C1083`, nested extraction folder).
+- `README.md` "Getting MuPDF" section shortened to the four steps above.
+- Corrected the rendering note in the docs: `fz_device_bgr` + alpha (no `fz_device_bgra`).
+
+## 1.0.0 (build 2) - 2026-12-02
+
+The pdfcraft shell (M1): the entire user interface re-built to match pdfcraft "same to
+same". `docs/UI_SPEC.md` is the contract; it was written from the Rust sources of
+`crates/ui-egui` (dock.rs, bars.rs, canvas.rs, state.rs, panels/*, views/*) and the 14
+reference screenshots in `docs/reference/pdfcraft/`.
+
+### Added
+- **Shell** (`src/shell*.cpp`, 3,100 lines) on a single Direct2D canvas with a custom
+  frame: `WM_NCCALCSIZE` client area, own caption buttons (minimize / maximize / close,
+  46 px each at the right edge), caption drag, double-click restore, edge resize, maximize
+  geometry that respects the monitor work area. Light title bar `#e9e9eb`, dark `#1b1b1e`.
+- **Title bar / tab strip**: app button, document tabs with modified dot, close button,
+  scroll arrows, new-tab button; Home tab; search field (compact below 256 pt); Comments
+  toggle; appearance cycle (system / light / dark); Settings.
+- **Menu bar** (28 px): File, Edit, Pages, View, Sign, Window, Help - the pdfcraft menu
+  trees with 120+ items, separators, submenus, check marks and shortcut columns.
+- **Mode bar** (50 px): All tools / Edit / Convert / E-Sign tabs, Read-mode button, right
+  panel toggle, split-view toggle, window buttons in full screen.
+- **All tools pane** (272 pt) with the 48x400 tool palette (Select, Hand, Comment, Measure,
+  Crop, Enhance camera, Fill, Field, Redact, Add text, Edit text, Stamp, Custom stamp,
+  Link, ...) and the 52 pt rail; the Edit / Convert / E-Sign views list the pdfcraft
+  `TOOL_GROUPS` (23 groups, five categories) as hue-tinted tiles with their items;
+  unavailable items show their pdfcraft note.
+- **Home view**: Open PDFBin file, Open recent, Combine files, quick actions (Organize,
+  Compress, Edit text, Sign), and the four tool-category cards with their items.
+- **Right panel** (320 pt, 280-520 resizable): tab strip for Comments, Bookmarks, Page
+  thumbnails, Form fields, Layers, Attachments, Signatures, Accessibility, Tags, Search,
+  Compare; close button; the content of each panel is drawn from the Document facade.
+- **Bottom toolbar**: page number field / page count, zoom out, zoom pop-up (fit page,
+  fit width, fit height, 10..6400 %), zoom in, display menu (single, two-up, continuous,
+  gaps, cover, fit width scrolling, fit one page), rotate, split, comments, first/previous
+  page. **Find bar** (Ctrl+F): query field, match counter, previous / next / replace /
+  replace all, close.
+- **Command palette** (Ctrl+K) over every menu command and tool group, with path column
+  and keyboard navigation; **context menus** for tabs, the page and the appearance button;
+  **toasts**; **About** and **Preferences** dialogs (appearance, tools pane, panel width,
+  dock reset).
+- **Keyboard**: the Windows accelerators of `docs/UI_SPEC.md` section 5 (Ctrl+O, Ctrl+W,
+  Ctrl+Tab, Ctrl+F, Ctrl+K, Ctrl+L, Ctrl+0, Ctrl+1/2, F5 read mode, Esc, ...).
+- **Document tabs**: several files open at once, duplicate tab, close others / all, copy
+  path, show in folder; drag-and-drop a file onto the window.
+- **Page display**: continuous and two-up modes, cover facing, page gaps, fit-width
+  scrolling, fit one page, rotation per tab, a `PageCache` of rendered pages so scrolling
+  does not re-render visible pages.
+- **Engine facade** grown for the panels: outline (bookmarks), page labels, layers (OCG,
+  with visibility toggle), attachments (list, extract), annotations (list by page, kind,
+  contents, author, date), form fields (name, type, value, flags), text search per page
+  with hit rectangles, page attributes (crop/media boxes, rotation, user unit).
+- **UI toolkit** (`src/ui/`): immediate-mode widgets, Direct2D + DirectWrite `Graphics`
+  (device loss recovery, text format cache, PNG resource bitmaps), `Theme` (light / dark
+  palettes as portable `Colour` values), SVG icon cache with the 111 Lucide icons pdfcraft
+  uses (path parser + geometry builder, unit-tested), the tool catalogue and menu model.
+- `docs/UI_SPEC.md`: geometry, colours, menus, accelerators and behaviour of every frame
+  piece, with the Rust file each came from.
+- `tools/fetch_icons.py`: downloads the Lucide SVG set pdfcraft uses.
+
+### Changed
+- `util` is now `namespace pdfbin::util` with `fromUtf8` / `toUtf8` aliases, `lower`,
+  `containsIgnoreCase`, `isSystemDarkTheme`, `fileNamePart`, `fileFromCommandLine`.
+- `Document` moved to `namespace pdfbin`; metadata keys are `pdfbin::meta::k*` (no MuPDF
+  `FZ_META_*` leaks into the shell); `PageRect` is `pdfbin::geom::PageRect` (aliased into
+  `pdfbin`), whose size accessors are `width()` / `height()`.
+- `resource.h` reduced to the icon id: the shell draws its own menu and status area, so the
+  Win32 menu/status-bar ids are gone. `messages.h` now holds the private `WM_APP` messages.
+- Visual Studio project lists the 19 translation units and `shlwapi.lib`,
+  `windowscodecs.lib`; the stale `app.*`, `view.*`, `dialogs.*` files were removed.
+
+### Fixed
+- Hundreds of cross-file mismatches found by a Linux syntax check of every Win32 source
+  against a stub `windows.h` (namespaces, member vs. pointer access, missing includes,
+  `MenuItem` vs. `std::wstring` palette vectors, a misplaced namespace brace in
+  `shell.cpp` and `util.cpp`, duplicate `m_rightPanel` member, a `&&`/`||` precedence bug
+  in the find bar's Replace handling).
+- `engine/document.cpp` compiled for the first time against the real MuPDF 1.29.0 headers:
+  it now includes `mupdf/pdf.h` (it uses the PDF-specific API), casts the facade's
+  `fz_document*` to `pdf_document*` for those calls, uses `fz_device_bgr` + alpha (there is
+  no `fz_device_bgra`; B,G,R,A is what Direct2D wants), `pdf_load_field_name`,
+  `pdf_annot_modification_date`, `fz_caught_message(ctx)` (pointer return in 1.23+) and a
+  string-keyed `MarkInfo` lookup; `= default();` typo on the destructor removed. Clean
+  under `-Wall -Wextra`.
+
+### Known limitations
+- **Not yet compiled by MSVC.** Every source passed `g++ -std=c++20 -fsyntax-only` on
+  Linux with a stub Win32/Direct2D header set; the first Visual Studio build is the next
+  step. Treat this build as the first compile candidate.
+- Page rendering is synchronous (no background renderer, no tiling); large zooms render at
+  reduced resolution. Search, bookmarks, layers, attachments, annotations and form fields
+  are read-only listings; the editing tools (organize, combine, split, extract, annotate,
+  fill, redact, sign, edit text, OCR, measure) are not implemented yet - their panels and
+  menu items exist and show "not in this build" toasts.
+- No printing, no save, no undo/redo, no encryption yet. Single process, single window.
+
+## 1.0.0 (build 1) - 2026-12-02
+
+Initial source drop: the M0 foundation.
+
+### Added
+- Visual Studio solution `PDFbin.sln` (x64, Debug/Release) with the `PDFbin` app project and
+  the `geom_tests` test project; MuPDF is linked from `third_party/mupdf` as a static library.
+- Main window with menu (File / View / Navigate / Help), status bar, dark title bar,
+  drag-and-drop, command-line file argument, IFileOpenDialog open dialog.
+- Document view: Direct3D 11 + DXGI flip-model swap chain, Direct2D device context, page
+  rendered by MuPDF into a premultiplied BGRA bitmap and drawn over a paper rectangle with a
+  drop shadow; fit page / fit width / fit height / actual size / custom zoom (5 % to 1600 %),
+  line/page scrolling, wheel and Ctrl+wheel zoom, page navigation, per-monitor DPI.
+- Engine layer: `mupdf_raii.h` (RAII owners, the single `fz_try` discipline point),
+  `Document` (open, needs-password / unlock, page count, page bounds, metadata, render).
+- Ported from PdfCraft: `pdfcraft-geom` (PageRect, Rotation, Homography, orderQuad,
+  usableQuads) and the engine-independent part of `pdfcraft-model` (page attributes,
+  visible box, display size, view matrix). All of their Rust tests ported to `geom_tests`.
+- App icon generated from the supplied logo with the background removed (`tools/make_icon.py`),
+  embedded through `PDFbin.rc` together with the 1.0.0.1 VERSIONINFO.
+- Documentation: `README.md`, `docs/MUPDF_INTEGRATION.md`, `docs/PORTING_LEDGER.md`,
+  `docs/VERSIONING.md`, `LICENSE`, `NOTICE.md`.
+
+### Known limitations
+- Single-page view only; one page bitmap per paint, rendered synchronously (no tiling or
+  background rendering yet). Very large zoom levels are rendered at reduced resolution.
+- No search, text selection, continuous mode, thumbnails, printing or editing yet; see the
+  porting ledger for the order of work.

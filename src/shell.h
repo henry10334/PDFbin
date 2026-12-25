@@ -1,0 +1,421 @@
+// Shell: PDFbin's main window, laid out as pdfcraft's AppShell (docs/UI_SPEC.md).
+#pragma once
+#include <windows.h>
+#include <d2d1_1.h>
+#include <cstdint>
+#include <memory>
+#include <optional>
+#include <string>
+#include <vector>
+#include "core/app_settings.h"
+#include "core/find/find_matches.h"
+#include "core/layout/page_layout.h"
+#include "engine/document.h"
+#include "ui/menus.h"
+#include "ui/theme.h"
+#include "ui/ui.h"
+#include "page_cache.h"
+#include "shell_select.h"
+#include "core/find/find_matches.h"
+
+namespace pdfbin {
+
+enum class Mode { AllTools, Read, Edit, Convert, Sign };
+enum class ThemeChoice : uint8_t { System, Light, Dark };
+enum class RightPanelKind : uint8_t { None, Comments, Bookmarks, Pages, Fields, Layers, Attachments, Signatures };
+enum class Tool : uint8_t { Select, Hand, Comment, Draw, Highlight, EditText };
+// The Preferences default for a newly opened document (Documents > Default page display), as
+// settings.ini stores it: 0 single page (one page at a time), 1 two-page view (a spread at a
+// time), 2 continuous (single pages scrolling), 3 two-up (spreads scrolling). A document's own
+// view (display, continuous, cover, gaps) lives in its DocumentTab, as pdfcraft keeps a View per
+// document.
+
+struct QuickToolDef {
+    Tool tool;
+    const char* icon;
+    const wchar_t* label;
+    const char* key;        // nullptr = no single-key chord
+};
+
+// A comment in the Comments panel (pdfcraft's comments_panel entries).
+struct CommentEntry {
+    int page = 0;                  // 1-based
+    std::wstring typeLabel;        // "Note", "Highlight" …
+    const char* typeIcon;          // Lucide name
+    uint32_t tint = 0xE88A1A;      // icon tint
+    std::wstring author;
+    std::wstring body;
+    std::wstring timestamp;        // "2026-09-30 15:32"
+    std::wstring status;           // "", "Open", "Resolved", "Accepted"
+    std::vector<CommentEntry> replies;
+};
+
+struct DocumentTab {
+    std::wstring path;             // empty = untitled
+    std::wstring title;            // file name for the tab
+    std::unique_ptr<Document> document;
+    bool modified = false;
+    bool passwordPrompted = false;
+    // View state (per tab, as pdfcraft keeps a View per document).
+    int page = 0;                  // 0-based current page
+    // The view (pdfcraft `PageViewState` / `DocView`): the scroll offset in content points, the zoom
+    // (1.0 = 100 %, 96/72 screen points per page point) or the fit that gives it, the quarter turn,
+    // the layout and what shows.
+    float scrollX = 0.0f;          // content points scrolled sideways (a row wider than the view)
+    float scrollY = 0.0f;          // content points scrolled down
+    float zoom = 1.0f;             // 1.0 = 100 %
+    layout::Fit fit = layout::Fit::Width;   // Width / Page refit as the view resizes; None keeps `zoom`
+    int rotation = 0;              // view rotation, 0/90/180/270
+    layout::Display display = layout::Display::Single;   // single pages or two-page spreads
+    bool continuous = true;        // every page scrolls past; off shows one row (a page or spread) at a time
+    bool cover = false;            // two-page view: the first page stands alone
+    bool pageGaps = true;          // separate pages with a gap and a shadow
+    std::vector<int> back, forward;            // view history: pages left for Previous / Next view
+    // The layout of the last frame (content points; shell_page.cpp rebuildLayout).
+    std::vector<layout::Size> sizes;           // page sizes as the view shows them, points
+    int sizesRotation = -1;                    // the rotation `sizes` were built for
+    layout::PlacedLayout placed;               // placePages() of `sizes` at `layoutScale`
+    layout::Row row{ 0, 0 };                   // the pages that show: all when continuous, else the current row
+    double layoutScale = layout::SCREEN_POINTS_PER_POINT;   // screen points per page point of `placed`
+    layout::ScrollRange range;                 // where the view can scroll over `placed`
+    // What the next frame does first (pdfcraft `state.go_to`, a turn's edge, a key's `across`).
+    int goTo = -1;                             // show this page's row from its top (-1 = nothing pending)
+    bool goToBottom = false;                   // ... or, turned back into, from its end
+    bool across = false;                       // a key turn at a side edge: start at the edge come from
+    // A rectangle to centre on (pdfcraft `GoTo::Rect`, Fit visible): page points as shown, on `rectPage`.
+    int rectPage = -1;
+    double rectX0 = 0.0, rectY0 = 0.0, rectX1 = 0.0, rectY1 = 0.0;
+    // The viewport the last frame laid the pages out for, and the part of a wheel notch not yet a turn / step.
+    int viewW = 0, viewH = 0;
+    float wheelCarry = 0.0f;
+    // A zoom's anchor (pdfcraft `zoom_about`): the point `anchorI` of the view keeps the page point
+    // (`anchorR` of page `anchorPage`) under it.
+    int anchorPage = -1;
+    double anchorRX = 0.0, anchorRY = 0.0, anchorIX = 0.0, anchorIY = 0.0;
+    std::vector<AnnotationInfo> annotations;
+    std::vector<OutlineEntry> outline;
+    std::vector<FieldInfo> fields;
+    // Links of `linksPage` (loaded on demand) and the Select tool's text selection (shell_select.h).
+    int linksPage = -1;
+    std::vector<LinkInfo> links;
+    std::optional<TextSelection> selection;        // the selected glyphs, if any
+    bool selectAll = false;                        // Select All over the whole document (no highlight)
+    TextSelectGesture gesture;                     // the drag in progress
+    std::vector<LayerInfo> layers;
+    std::vector<std::string> labels;
+};
+
+class Shell {
+public:
+    Shell(HINSTANCE instance);
+    ~Shell();
+    Shell(const Shell&) = delete;
+    Shell& operator=(const Shell&) = delete;
+
+    int run(int showCommand);
+    void setInitialFile(const std::wstring& path) { m_initialFile = path; }
+
+private:
+    // ---- window ------------------------------------------------------------------
+    static LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) noexcept;
+    LRESULT handleMessage(UINT msg, WPARAM wParam, LPARAM lParam);
+    void createWindow(int showCommand);
+    void onSize();
+    void invalidate() noexcept { if (m_hwnd) InvalidateRect(m_hwnd, nullptr, FALSE); }
+    void render();
+    void renderError(const std::wstring& message);
+
+    // ---- frame pieces (docs/UI_SPEC.md §2) -------------------------------------------
+    void layout();                                   // computes the frame geometry
+    // Settings (%APPDATA%\PDFbin\settings.ini).
+    void loadSettings();                             // start-up: read the file, apply it to the live members
+    void persistSettings();                          // copy the live members into the file
+    void resetSettings();                            // Preferences > Advanced: back to the defaults
+    void settingsChanged() { persistSettings(); invalidate(); }
+    void applyOpenDefaults(DocumentTab& tab) const;  // default zoom of the Preferences for a new document
+    EngineOptions engineOptions() const;              // the Rendering settings as MuPDF options
+    void applyEngineSettings();                       // push them to the engine, drop cached pages
+    void restoreSession();                           // reopen the documents of the last session
+    void drawFrame();
+    void drawTitleBar();
+    void drawModeBar();
+    void drawToolsPane();
+    void drawToolsPaneList();
+    void drawToolOptions();
+    void drawPageArea();
+    void drawRightPanel();
+    void drawViewRail();
+    void drawToolPalette();
+    void drawHomeView();
+    void drawAllToolsView();
+    void drawFindBar();
+    void drawPopups();                               // menus, page display menu, context menus
+    void drawDialogs();
+    void drawToasts();
+    void drawCommandPalette();
+    D2D_RECT_F paletteCardRect() const noexcept;   // the palette's card, centred at the top of the window
+    void openPalette(const std::wstring& query);    // opens the palette on `query`: every opener goes through here
+    void openDisplayMenu();
+    D2D_RECT_F findBarRect() const noexcept;
+    void rebuildPaletteEntries();
+
+    // ---- popups -------------------------------------------------------------------
+    // An open popup and its open submenu(s), a chain that persists across frames so every level
+    // keeps its own highlighted row while the pointer is inside its submenu.
+    struct Popup {
+        D2D_RECT_F rect{};
+        int menuIndex = -1;          // top-level menu index for menu popups (100 = display menu)
+        std::vector<ui::MenuItem> items;
+        int highlighted = -1;        // highlighted row; sticks while the pointer is in the submenu
+        std::unique_ptr<Popup> child;      // the open submenu
+        int childRow = -1;                 // the row of `items` whose submenu `child` shows
+        bool fromMenuButton = false;       // the Menu button's dropdown (shows the button pressed)
+        std::vector<D2D_RECT_F> openRects; // root only: every open popup rect, root first (per frame)
+    };
+    void openMenuDropdown();              // the Menu button's vertical list of File, Edit, Pages, ...
+    void openItemsPopup(const D2D_RECT_F& anchor, std::vector<ui::MenuItem> items);
+    void closePopup() noexcept { m_popup.reset(); }
+    void drawPopup(Popup& popup, std::vector<D2D_RECT_F>& openRects, bool root);
+    bool popupHasFocus() const noexcept { return m_popup.has_value(); }
+
+    // ---- commands -----------------------------------------------------------------
+    bool handleAccelerators(int key, bool ctrl, bool shift, bool alt);
+    float tabWidth(const DocumentTab& tab);
+    std::vector<ui::MenuItem> tabContextMenu(size_t index) const;
+    std::vector<std::wstring> pageLabels() const;
+    void runCommand(ui::CommandId command);
+    void executeMenuCommand(ui::CommandId command, const std::wstring& parameter = {});
+    void openFile();
+    void openPath(const std::wstring& path);
+    void closeTab(size_t index);
+    void activateTab(size_t index);
+    void updateTitle();
+    void toast(const std::wstring& message);
+    bool hasDocument() const noexcept { return m_active < m_tabs.size(); }
+    DocumentTab* activeTab() noexcept { return hasDocument() ? &m_tabs[m_active] : nullptr; }
+    const DocumentTab* activeTab() const noexcept { return hasDocument() ? &m_tabs[m_active] : nullptr; }
+    ui::Graphics& graphics() noexcept { return m_graphics; }
+    int currentPage() const noexcept { const DocumentTab* t = activeTab(); return t ? t->page : 0; }
+    int pageCount() const noexcept { const DocumentTab* t = activeTab(); return t && t->document ? t->document->pageCount() : 0; }
+    void goToPage(int page);
+    // The Select tool (shell_select.cpp): pdfcraft's TextSelectTool.
+    void noteClick();
+    void clearSelection(DocumentTab& tab) noexcept;
+    void selectPress(DocumentTab& tab, int page, const PageMap& map, bool column, bool shift, int clicks);
+    std::optional<TextSelection> unitRun(const DocumentTab& tab, const TextSelectGesture& g, int headPage, int hit,
+                                         std::optional<float> endX) const;
+    bool nudgeSelection(bool forward, bool horizontal);   // Shift + arrow: the selection's head moves
+    void selectDrag(DocumentTab& tab, int page, const PageMap& map);
+    void selectRelease(DocumentTab& tab);
+    void paintSelection(ui::Ui& ui, const DocumentTab& tab, int page, const PageMap& map);
+    std::string selectionText(const DocumentTab& tab, const TextSelection& selection) const;
+    std::string documentText(const DocumentTab& tab) const;
+    void copySelection();
+    void selectAllText();
+    void printDocument();
+    void openLink(const LinkInfo& link);
+    void drawThumbnailsPanel(DocumentTab& tab, const D2D_RECT_F& body, float w);
+    // ---- page view (pdfcraft canvas/PageView port; shell_page.cpp) ------------------------------
+    layout::LayoutOptions layoutOptions(const DocumentTab& tab) const noexcept;
+    layout::PageSpacing pageSpacing() const noexcept;
+    float wheelLine() const noexcept;             // pdfcraft: 100 points a wheel notch x the scroll speed
+    float keyLine() const noexcept;               // pdfcraft: 40 points an arrow key x the scroll speed
+    void ensureSizes(DocumentTab& tab) const;     // the pages' sizes as the view shows them (points)
+    void rebuildLayout(DocumentTab& tab);         // sizes, the fit or zoom's scale, placePages, the scroll range
+    bool applyPending(DocumentTab& tab);          // a pending go-to / turn / zoom anchor sets the offset; true when placed
+    void setZoomPercent(float percent);           // a typed zoom: Fit::None, anchored on the view's centre
+    void zoomStep(bool larger, bool atPointer = false);   // Zoom In / Out: the ladder's next rung, anchored on the centre (the pointer for a wheel)
+    void fitVisible();                            // View > Zoom > Fit visible: the page's ink bounds (pdfcraft `fit_visible`)
+    void revealPageRect(DocumentTab& tab, int page, float x0, float y0, float x1, float y1);   // pdfcraft `reveal_rect`
+    void findEnsure(DocumentTab& tab);            // searches on over the frames; follows the first match
+    void findReveal(const DocumentTab& tab);      // the current match comes to the view
+    void findStep(bool forward);                  // Find Next / Find Previous across the document
+    void findReset();                             // the bar closed: no matches, nothing searched
+    void zoomAbout(float factor, bool atPointer); // Ctrl / Alt + wheel about the pointer
+    void scrollToPage(DocumentTab& tab, int page);// pdfcraft `view.go_to`: the page's row from its top
+    void turnRow(DocumentTab& tab, bool forward, bool fromSide);// pdfcraft `view.step`: the next / previous row
+    void stepPage(bool forward);                  // View > Next / Previous page: a turn, remembered
+    bool viewHistory(bool forward);               // View > Previous / Next view (Alt+Left / Alt+Right)
+    void decorateMenuItem(ui::MenuItem& it);      // checked / disabled from the active view's state
+    bool commandNeedsDocument(ui::CommandId id) const noexcept;
+    D2D_RECT_F pageRectOf(const DocumentTab& tab, int page) const;   // screen rect of a laid-out page
+    // The shown part of the page under a window point (-1 off every page), with its screen rect.
+    int pageUnder(const DocumentTab& tab, float x, float y, D2D_RECT_F& rect) const;
+    // The mapping between a laid-out page's text layer and its screen rect (view rotation applied).
+    PageMap pageMapFor(const DocumentTab& tab, int page, const D2D_RECT_F& screen) const;
+    void rebuildTabModel(DocumentTab& tab);
+    void applyTheme();
+    void setTheme(ThemeChoice choice);
+    void cycleTheme() noexcept;
+    void setMode(Mode mode);
+    void showPanel(RightPanelKind kind);
+
+    // ---- dialogs ------------------------------------------------------------------
+    enum class DialogKind : uint8_t { None, About, Preferences, Properties, Password, GoToPage, Shortcuts, UnsavedChanges, RevertConfirm };
+    struct Dialog {
+        DialogKind kind = DialogKind::None;
+        D2D_RECT_F rect{};
+        std::wstring field1, field2;      // password / page input
+        bool field2Selected = false;
+        int prefTab = 0;
+        std::wstring passwordError;
+        std::wstring pendingPath;
+    };
+    void openDialog(DialogKind kind);
+    void closeDialog() noexcept { m_dialog.kind = DialogKind::None; }
+    void drawAboutDialog();
+    void drawPreferencesDialog();
+    void drawPropertiesDialog();
+    void drawShortcutsDialog();
+    void drawPromptDialog();
+    void drawUnsavedChangesDialog();
+    void drawRevertConfirmDialog();
+    // The save flow behind File > Save / Save as / the close guard (pdfcraft `save_then`): the
+    // document goes to its own file (or, when it has none, the destination from the Save As
+    // dialog); `markSaved` in the engine keeps the undo history. `m_lastSaveError` carries the
+    // reason when it returns Failed.
+    enum class SaveResult { Saved, Failed, Cancelled };
+    std::wstring m_lastSaveError;
+    bool pickSaveAsDestination(const DocumentTab& tab, std::wstring& choice);
+    SaveResult saveTabCommit(DocumentTab& tab, bool ask);
+    void noteTabSaved(DocumentTab& tab, const std::wstring& path);
+    void syncModified(DocumentTab& tab);
+    void revertDocument(DocumentTab& tab);
+    // The unsaved-changes question (pdfcraft `UnsavedChangesDialog`, unsaved.rs wording): asked
+    // per document, one at a time, before the pending operation closes it; each answer re-scans
+    // for the next document that still has unsaved changes.
+    enum class PendingClose : uint8_t { None, CloseTab, CloseOtherTabs, CloseAllTabs, Quit };
+    PendingClose m_pendingClose = PendingClose::None;
+    size_t m_closeTarget = 0;           // CloseTab: the tab to ask about
+    size_t m_unsavedTab = 0;            // the tab the open question is about
+    size_t m_revertTab = 0;             // the tab the revert question is about
+    std::wstring m_unsavedError;        // why the last save failed, shown under the message
+    void eraseTab(size_t index);        // erase a tab without asking
+    void beginClose(PendingClose action, size_t target = 0);
+    void askNextUnsaved();              // opens the question for the next dirty tab, or finishes
+    void finishPendingClose();
+    void answerUnsavedChanges(int answer);   // 0 Don't Save, 1 Save, 2 Cancel
+
+    // ---- model --------------------------------------------------------------------
+    HINSTANCE m_instance = nullptr;
+    std::wstring m_initialFile;
+    HWND m_hwnd = nullptr;
+    bool m_running = false;
+    float m_dpi = 96.0f;
+    float m_scale = 1.0f;              // DIP per pixel
+    float m_width = 1280.0f, m_height = 800.0f;   // window size in DIPs
+
+    ui::Graphics m_graphics;
+    ui::Theme m_theme = ui::Theme::lightTheme();
+    ThemeChoice m_themeChoice = ThemeChoice::System;
+    core::AppSettings m_settings;                    // persisted settings (typed)
+    std::wstring m_settingsPath;                     // settings.ini: next to PDFbin.exe, else %APPDATA%\PDFbin (empty = none)
+    std::wstring m_historyPath;                      // history.ini (open documents, recent files), same folder
+    ui::Input m_input;
+    std::unique_ptr<ui::Ui> m_ui;
+    bool m_systemDark = false;
+    bool m_themeDirty = false;
+
+    // Layout (DIPs), recomputed every frame.
+    static constexpr float kTitleBarHeight = 42.0f;
+    static constexpr float kModeBarHeight = 50.0f;
+    static constexpr float kToolsPaneWidth = 272.0f;
+    static constexpr float kRailWidth = 52.0f;
+    static constexpr float kRightPanelWidth = 320.0f;
+    static constexpr float kPaletteWidth = 48.0f;
+    D2D_RECT_F m_titleBar{}, m_modeBar{}, m_body{}, m_toolsPane{}, m_pageArea{},
+               m_rightPanelRect{}, m_rail{}, m_palette{};
+    bool m_chromeHidden = false;                    // mode bar folded away by the ^ button (session only)
+    bool m_toolsPaneOpen = true;                    // restored from the settings at start-up
+    float m_toolsPaneWidth = kToolsPaneWidth;
+    bool m_rightPanelOpen = false;
+    RightPanelKind m_rightPanel = RightPanelKind::None;
+    float m_rightPanelWidth = kRightPanelWidth;
+    bool m_railOnRight = true;
+    bool m_fullScreen = false;
+    bool m_wasMaximizedBeforeFullScreen = false;
+    RECT m_restoreRect{};
+
+    // Tabs and modes.
+    std::vector<DocumentTab> m_tabs;
+    size_t m_active = 0;
+    Mode m_mode = Mode::AllTools;
+    Tool m_tool = Tool::Select;
+    Tool m_toolBeforeHand = Tool::Select;
+    bool m_spaceHeld = false;
+    bool m_allToolsView = false;            // the "View more" tile grid
+    int m_selectedGroup = -1;               // index into kToolGroups, -1 = quick list
+    std::vector<std::wstring> m_recentFiles;
+
+    // View state mirrored for the rail.
+    float m_zoomPercent = 100.0f;
+    std::wstring m_pageInput;
+    bool m_pageInputDirty = false;
+    std::wstring m_zoomInput;
+
+    // Page rendering.
+    PageCache m_pages;
+    PageCache m_thumbs{ 64 };        // page thumbnails (Pages panel)
+    int m_clickCount = 0;            // presses in quick succession at one spot (double/triple click)
+    ULONGLONG m_lastClickTick = 0;
+    float m_lastClickX = -1.0e9f, m_lastClickY = -1.0e9f;
+    bool m_overLink = false;         // the pointer is over a link: hand cursor
+    int m_overLinkIndex = -1;        // ... its index in the tab's links
+    D2D_RECT_F m_pageRect{};                // the current page's rect in window DIPs (for the banner / hit tests)
+    bool m_showBanner = false;
+    std::wstring m_bannerText;
+    bool m_bannerDismissed = false;
+    int m_highlightFields = 0;              // count of fields to outline when the banner's button was used
+
+    // Palette / find / popups.
+    D2D_RECT_F m_paletteDragStart{};
+    bool m_paletteDragging = false;
+    float m_paletteX = 0.0f, m_paletteY = 14.0f;
+    bool m_findOpen = false;
+    std::wstring m_findText, m_replaceText;
+    bool m_findCaseSensitive = false, m_findWholeWords = false;
+    // The search (pdfcraft `FindMatches` over the pages' matches, craft-libs text/find/matches.rs):
+    // every page's matches for the query searched so far, searched on over the frames from the
+    // page shown when it started, the current match in document order while it follows the view.
+    find::FindMatches m_find;
+    std::vector<std::vector<SearchHit>> m_findMatches;
+    int m_findPagesDone = 0;
+    std::wstring m_findSearched;                      // the query m_findMatches are for ("" = none)
+    bool m_findSearchedCase = false, m_findSearchedWords = false, m_findSearchedDiacritics = true;
+    bool m_findReplaceExpanded = false;
+    std::optional<Popup> m_popup;
+    D2D_RECT_F m_menuButtonRect{}, m_displayButtonRect{}, m_searchButtonRect{}, m_appearanceRect{}, m_tabCloseRect{}, m_paletteButtonRect{};
+    std::vector<ui::Menu> m_menus;
+    D2D_RECT_F m_searchFieldRect{}, m_pageFieldRect{}, m_zoomFieldRect{}, m_toolsSearchRect{},
+               m_toolSearchFieldRect{};
+    bool m_paletteOpen = false;             // command palette (Ctrl K)
+    std::wstring m_paletteQuery;
+    std::wstring m_toolsQuery;
+    int m_paletteHighlighted = 0;
+    float m_toolsScroll = 0.0f;
+    float m_rightPanelScroll = 0.0f;
+    std::vector<std::wstring> m_paletteEntries;
+    std::vector<ui::CommandId> m_paletteCommands;
+    std::vector<std::wstring> m_paletteGroups;
+    std::vector<std::wstring> m_palettePaths;
+
+    Dialog m_dialog;
+    struct Toast { std::wstring message; ULONGLONG until; };
+    std::vector<Toast> m_toasts;
+
+    bool m_dropVeil = false;
+    bool m_draggingToolsSplit = false, m_draggingPanelSplit = false;
+    bool m_toolDragging = false;
+    RECT m_lastCaptionHover{};
+    bool m_captionDragging = false;
+    bool m_captionDragMaximized = false;   // the drag began on a maximised window
+    POINT m_captionDragStart{};            // screen coordinates (GetCursorPos)
+    POINT m_captionGrabClient{};           // where in the title bar the grab happened (px)
+    RECT m_captionWindowStart{};
+    bool m_tabsDragging = false;
+    size_t m_tabDragIndex = 0;
+    float m_tabDragX = 0.0f;
+
+};
+
+} // namespace pdfbin

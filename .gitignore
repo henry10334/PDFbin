@@ -1,0 +1,14 @@
+# Build output
+build/
+.vs/
+*.user
+*.suo
+*.opensdf
+*.VC.db
+*.VC.opendb
+ipch/
+
+# MuPDF 1.29.0 sources are vendored in third_party/mupdf in this source snapshot
+# (see docs/BUILDING_VS2026.md), so they are committed like everything else - the
+# GitHub Actions build needs them and downloads nothing. Do not re-add an ignore
+# rule for third_party/mupdf unless you also restore a MuPDF download step.

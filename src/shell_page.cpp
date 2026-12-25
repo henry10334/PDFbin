@@ -1,0 +1,1399 @@
+// Shell: page area, tool palette, find bar, right panel, view rail. Part 3 of shell.cpp.
+#include "shell_internal.h"
+#include "ui/catalog.h"
+#include "util.h"
+#include <algorithm>
+#include <cmath>
+
+namespace pdfbin {
+
+using namespace ui;
+
+namespace {
+
+constexpr float kPaletteButton = 40.0f;
+// The find searches this many pages a frame (the search goes on over the frames, as pdfcraft's
+// does as pages' text arrives), and takes at most this many matches off a page.
+constexpr int kFindPagesPerFrame = 8;
+constexpr int kFindHitLimit = 512;
+
+// pdfcraft `remember_place` (canvas/navigation.rs): the page left goes on the view's history
+// for Previous view / Next view, unless it is already the last one; the forward history ends.
+void rememberPlace(DocumentTab& tab, int from)
+{
+    if (tab.back.empty() || tab.back.back() != from) {
+        tab.back.push_back(from);
+        if (tab.back.size() > 200)
+            tab.back.erase(tab.back.begin());
+    }
+    tab.forward.clear();
+}
+
+// pdfcraft `nearest_page` (pages/ui/view.rs): the page whose shown band lies nearest `p`.
+int nearestPage(const layout::PlacedLayout& placed, double x, double y) noexcept
+{
+    int best = -1;
+    double bestDist = 0.0;
+    const int count = placed.count();
+    for (int p = 0; p < count; ++p) {
+        const layout::Rect& r = placed.rects[static_cast<size_t>(p)];
+        const auto& band = placed.bands[static_cast<size_t>(p)];
+        const double dx = std::max({ r.x0 - x, x - r.x1, 0.0 });
+        const double dy = std::max({ r.y0 + band.first - y, y - (r.y0 + band.second), 0.0 });
+        const double d = std::hypot(dx, dy);
+        if (best < 0 || d < bestDist) {
+            best = p;
+            bestDist = d;
+        }
+    }
+    return best;
+}
+
+double clampBetween(double value, double a, double b) noexcept
+{
+    const double lo = std::min(a, b), hi = std::max(a, b);
+    return std::clamp(value, lo, hi);
+}
+
+// The offset that keeps the document point at the centre of the old view at the centre of the new
+// one when the layout changed from `old` to `now` (view.rs `centred_offset`): the page under the
+// centre, or the one whose band holds the centre's line, or the next one below it, keeps its
+// fraction of the centre.
+std::optional<std::pair<double, double>> centredOffset(const layout::PlacedLayout& oldLayout, const layout::PlacedLayout& now,
+                                                       float offsetX, float offsetY, double oldW, double oldH, double vw, double vh) noexcept
+{
+    if (oldLayout.empty() || now.empty())
+        return std::nullopt;
+    const double cx = offsetX + oldW / 2.0, cy = offsetY + oldH / 2.0;
+    const auto fraction = [](double at, double from, double len) { return len > 0.0 ? std::clamp((at - from) / len, 0.0, 1.0) : 0.0; };
+    const auto band = [&](int p) {
+        const layout::Rect& r = oldLayout.rects[static_cast<size_t>(p)];
+        const auto& b = oldLayout.bands[static_cast<size_t>(p)];
+        return layout::Rect{ r.x0, r.y0 + b.first, r.x1, r.y0 + b.second };
+    };
+    // The page under the centre, or the one whose band holds the centre's line, or the next one below it.
+    int page = layout::pageAt(oldLayout, cx, cy);
+    double fy = 0.0, below = 0.0;
+    if (page >= 0) {
+        const layout::Rect& r = oldLayout.rects[static_cast<size_t>(page)];
+        fy = fraction(cy, r.y0, r.height());
+    } else {
+        page = -1;
+        for (int p = 0; p < oldLayout.count(); ++p) {
+            const layout::Rect b = band(p);
+            if (b.y0 <= cy && b.y1 > cy) {
+                page = p;
+                fy = fraction(cy, oldLayout.rects[static_cast<size_t>(p)].y0, oldLayout.rects[static_cast<size_t>(p)].height());
+                break;
+            }
+        }
+        if (page < 0) {
+            for (int p = 0; p < oldLayout.count(); ++p) {
+                if (band(p).y0 >= cy) {
+                    page = p;
+                    below = std::max(oldLayout.rects[static_cast<size_t>(p)].y0 - cy, 0.0);
+                    break;
+                }
+            }
+        }
+        if (page < 0) {
+            page = oldLayout.count() - 1;
+            fy = 1.0;
+            below = std::max(oldLayout.rects[static_cast<size_t>(page)].y1 - cy, 0.0);
+        }
+    }
+    if (page >= now.count())
+        return std::nullopt;
+    const layout::Rect& before = oldLayout.rects[static_cast<size_t>(page)];
+    const double fx = fraction(cx, before.x0, before.width());
+    const layout::Rect& r = now.rects[static_cast<size_t>(page)];
+    return std::pair{ r.x0 + fx * r.width() - vw / 2.0, r.y0 + fy * r.height() - below - vh / 2.0 };
+}
+
+} // namespace
+
+// ---- page view (pdfcraft: craft-libs pages crate layout.rs + ui/view.rs, ui-egui canvas) ------
+
+layout::PageSpacing Shell::pageSpacing() const noexcept
+{
+    // PDFbin's spacing, as the builds the user verified: 40 pt clear at each side (the fit
+    // width's margins), 24 pt between pages, 40 pt below the last row; nothing above the first
+    // (LayoutOptions::flushTop).
+    return layout::PageSpacing{ 24.0, 40.0, 40.0 };
+}
+
+layout::LayoutOptions Shell::layoutOptions(const DocumentTab& tab) const noexcept
+{
+    layout::LayoutOptions o;
+    o.display = tab.display;
+    o.cover = tab.cover;
+    o.continuous = tab.continuous;
+    o.pageGaps = tab.pageGaps;
+    o.flushTop = true;
+    return o;
+}
+
+float Shell::wheelLine() const noexcept
+{
+    // pdfcraft canvas/scroll_speed.rs: 100 points a wheel line at Normal speed, Slow half, Fast double.
+    static constexpr float factors[3] = { 0.5f, 1.0f, 2.0f };
+    return 100.0f * factors[std::clamp(m_settings.scrollSpeed, 0, 2)];
+}
+
+float Shell::keyLine() const noexcept
+{
+    static constexpr float factors[3] = { 0.5f, 1.0f, 2.0f };   // 40 points an arrow key at Normal
+    return 40.0f * factors[std::clamp(m_settings.scrollSpeed, 0, 2)];
+}
+
+void Shell::ensureSizes(DocumentTab& tab) const
+{
+    const int count = tab.document->pageCount();
+    if (tab.sizesRotation == tab.rotation && static_cast<int>(tab.sizes.size()) == count)
+        return;
+    tab.sizes.clear();
+    tab.sizes.reserve(static_cast<size_t>(std::max(count, 0)));
+    const bool quarter = tab.rotation == 90 || tab.rotation == 270;
+    for (int p = 0; p < count; ++p) {
+        const geom::PageRect b = tab.document->pageBounds(p);
+        tab.sizes.push_back(quarter ? layout::Size{ b.height(), b.width() } : layout::Size{ b.width(), b.height() });
+    }
+    tab.sizesRotation = tab.rotation;
+}
+
+void Shell::rebuildLayout(DocumentTab& tab)
+{
+    const int count = tab.document->pageCount();
+    ensureSizes(tab);
+    const float areaW = Ui::width(m_pageArea), areaH = Ui::height(m_pageArea);
+    const layout::LayoutOptions options = layoutOptions(tab);
+    const layout::PageSpacing spacing = pageSpacing();
+    // The fit or the zoom gives the scale (view.rs `Geometry::build`): a fit's scale is taken again
+    // as the view resizes and is the zoom the rail shows.
+    double scale = static_cast<double>(tab.zoom) * layout::SCREEN_POINTS_PER_POINT;
+    if (layout::fitScale(tab.sizes, layout::Size{ areaW, areaH }, tab.fit, options, spacing, tab.page, scale))
+        tab.zoom = static_cast<float>(scale / layout::SCREEN_POINTS_PER_POINT);
+    else
+        scale = layout::saneScale(scale);
+    // A scale the fit or the app changed keeps the document point at the centre of the view where
+    // it was (view.rs `centred_offset`), unless the app moved the view or asked for a go-to in
+    // the same breath; a new room (a resized window, a panel opened beside the view) keeps the
+    // current page's top where it was instead (`top_kept`).
+    const bool scaleSettled = std::fabs(tab.layoutScale - scale) <= std::max(tab.layoutScale, scale) * 1e-9;
+    const bool roomChanged = tab.viewW > 0 && (tab.viewW != static_cast<int>(areaW) || tab.viewH != static_cast<int>(areaH));
+    const bool appMoved = tab.anchorPage >= 0 || tab.goTo >= 0 || tab.rectPage >= 0;
+    layout::PlacedLayout previous;
+    if (!scaleSettled && !appMoved && !tab.placed.empty() && tab.viewW > 0) {
+        previous = tab.placed;                       // the layout the last frame drew
+    }
+    tab.placed = layout::placePages(tab.sizes, scale, layout::Size{ areaW, areaH }, options, spacing);
+    if (!previous.empty()) {
+        if (const std::optional<std::pair<double, double>> c = centredOffset(previous, tab.placed, tab.scrollX, tab.scrollY, tab.viewW, tab.viewH, areaW, areaH)) {
+            double x = c->first, y = c->second;
+            bool keep = true;
+            if (roomChanged) {
+                // `top_kept`: the current page's top stays where it was, under the same centre.
+                const int current = std::clamp(tab.page, 0, std::min(previous.count(), tab.placed.count()) - 1);
+                if (current >= 0) {
+                    const layout::Rect& before = previous.rects[static_cast<size_t>(current)];
+                    const layout::Rect& after = tab.placed.rects[static_cast<size_t>(current)];
+                    y = after.y0 - (before.y0 - tab.scrollY);
+                } else {
+                    keep = false;
+                }
+            }
+            if (keep) {
+                tab.scrollX = static_cast<float>(x);
+                tab.scrollY = static_cast<float>(y);
+            }
+        }
+    }
+    tab.viewW = static_cast<int>(areaW);
+    tab.viewH = static_cast<int>(areaH);
+    tab.layoutScale = scale;
+    tab.row = options.continuous ? layout::Row{ 0, count } : layout::shownRow(count, tab.page, options);
+    tab.range = layout::scrollRange(tab.placed, tab.row, layout::Size{ areaW, areaH }, spacing.margin);
+    m_zoomPercent = tab.zoom * 100.0f;
+}
+
+// What the frame does before it draws (view.rs: the turn, then `go_to`, then `across`, then the
+// clamp): a pending go-to / turn / zoom anchor sets the offset. Returns whether the view was
+// placed by a go-to (then the current page is not re-taken from what shows).
+bool Shell::applyPending(DocumentTab& tab)
+{
+    const float areaW = Ui::width(m_pageArea), areaH = Ui::height(m_pageArea);
+    const double side = pageSpacing().side;
+    if (tab.anchorPage >= 0 && tab.anchorPage < tab.placed.count()) {
+        // `zoom_about`: the anchored page point stays under the anchored view point.
+        const layout::Rect& after = tab.placed.rects[static_cast<size_t>(tab.anchorPage)];
+        const double x = after.x0 + tab.anchorRX * after.width();
+        const double y = after.y0 + tab.anchorRY * after.height();
+        tab.scrollX = static_cast<float>(x - tab.anchorIX);
+        tab.scrollY = static_cast<float>(y - tab.anchorIY);
+    }
+    tab.anchorPage = -1;
+    if (tab.rectPage >= 0 && !tab.placed.empty()) {
+        // `GoTo::Rect` (Fit visible): the rectangle's centre comes to the centre of the view.
+        const int page = std::min(tab.rectPage, tab.placed.count() - 1);
+        const layout::Rect& r = tab.placed.rects[static_cast<size_t>(page)];
+        const double s = tab.layoutScale;
+        tab.rectPage = -1;
+        tab.scrollX = static_cast<float>(r.x0 + (tab.rectX0 + tab.rectX1) * 0.5 * s - areaW * 0.5);
+        tab.scrollY = static_cast<float>(r.y0 + (tab.rectY0 + tab.rectY1) * 0.5 * s - areaH * 0.5);
+        return true;
+    }
+    if (tab.goTo < 0 || tab.placed.empty())
+        return false;
+    const int page = std::min(tab.goTo, tab.placed.count() - 1);
+    const bool bottom = tab.goToBottom;
+    const bool across = tab.across;
+    tab.goTo = -1;
+    tab.goToBottom = false;
+    tab.across = false;
+    const layout::Rect& r = tab.placed.rects[static_cast<size_t>(page)];
+    const auto& band = tab.placed.bands[static_cast<size_t>(page)];
+    double x = tab.scrollX, y = tab.scrollY;
+    if (bottom) {
+        // Turned back into a row taller than the view: its end (`want.1 = hi`), from the edge come from.
+        y = tab.range.y1;
+        if (across) {
+            const layout::Rect row = tab.placed.rowRect(tab.row);
+            if (row.width() + 2.0 * side > areaW)
+                x = row.x1 + side - areaW;
+        }
+    } else {
+        // A page's own top (`go_to_offset`, GoTo::Top): the view's top where what shows of the row
+        // above ends (the document's start for the first row), so the gap above the page shows and
+        // nothing of the page before it; out of a continuous view, the top of its row with the margin.
+        const double start = r.y0 + band.first;
+        if (tab.continuous) {
+            y = 0.0;
+            for (int q = 0; q < page; ++q) {
+                const layout::Rect& pr = tab.placed.rects[static_cast<size_t>(q)];
+                const double end = pr.y0 + tab.placed.bands[static_cast<size_t>(q)].second;
+                if (end <= start)
+                    y = std::max(y, end);
+            }
+        } else {
+            y = std::max(0.0, tab.placed.rowBandRect(tab.row).y0 - pageSpacing().margin);
+        }
+        if (r.width() + 2.0 * side <= areaW)
+            x = clampBetween(x, r.x1 - areaW + side, r.x0 - side);
+        else if (r.x1 <= x)
+            x = r.x1 - areaW + side;
+        else if (r.x0 >= x + areaW)
+            x = r.x0 - side;
+        // Turned by a key at a side edge, a row wider than the view starts at the edge come from,
+        // so the next key scrolls across it rather than turning again.
+        if (across) {
+            const layout::Rect row = tab.placed.rowRect(tab.row);
+            if (row.width() + 2.0 * side > areaW)
+                x = row.x0 - side;
+        }
+    }
+    tab.scrollX = static_cast<float>(x);
+    tab.scrollY = static_cast<float>(y);
+    return true;
+}
+
+// The anchor of a zoom (pdfcraft `zoom_about`): the page point under the view point (`ix`, `iy`),
+// on the page there or the nearest one, keeps its place.
+static void setZoomAnchor(DocumentTab& tab, double ix, double iy)
+{
+    const double atX = tab.scrollX + ix, atY = tab.scrollY + iy;
+    int page = tab.placed.empty() ? -1 : layout::pageAt(tab.placed, atX, atY);
+    if (page < 0)
+        page = nearestPage(tab.placed, atX, atY);
+    if (page < 0 || page >= tab.placed.count())
+        return;
+    const layout::Rect& r = tab.placed.rects[static_cast<size_t>(page)];
+    tab.anchorPage = page;
+    tab.anchorRX = r.width() > 0.0 ? (atX - r.x0) / r.width() : 0.0;
+    tab.anchorRY = r.height() > 0.0 ? (atY - r.y0) / r.height() : 0.0;
+    tab.anchorIX = ix;
+    tab.anchorIY = iy;
+}
+
+void Shell::setZoomPercent(float percent)
+{
+    DocumentTab* tab = activeTab();
+    if (!tab || !tab->document)
+        return;
+    percent = std::clamp(percent, 8.0f, 6400.0f);
+    tab->fit = layout::Fit::None;
+    tab->zoom = percent / 100.0f;
+    m_zoomPercent = percent;
+    setZoomAnchor(*tab, Ui::width(m_pageArea) * 0.5, Ui::height(m_pageArea) * 0.5);
+    m_pages.clear(); m_thumbs.clear();
+    invalidate();
+}
+
+void Shell::zoomStep(bool larger, bool atPointer)
+{
+    // `PageViewState::zoom_step`: the ladder's next rung within the zoom range; a fit ends; a
+    // zoom at a limit stays put. A view command's zoom keeps the centre (view.rs `run_pass`);
+    // a wheel's (Shift + Alt + wheel) is anchored at the pointer (`WheelAction::SnapZoom`).
+    DocumentTab* tab = activeTab();
+    if (!tab || !tab->document)
+        return;
+    const double next = layout::zoomStep(tab->zoom, larger ? 1 : -1);
+    if (std::fabs(next - tab->zoom) <= 1e-9)
+        return;
+    tab->fit = layout::Fit::None;
+    tab->zoom = static_cast<float>(next);
+    const bool atThePointer = atPointer && m_ui->inside(m_pageArea);
+    const float ix = atThePointer ? (m_input.x - m_pageArea.left) : Ui::width(m_pageArea) * 0.5f;
+    const float iy = atThePointer ? (m_input.y - m_pageArea.top) : Ui::height(m_pageArea) * 0.5f;
+    setZoomAnchor(*tab, ix, iy);
+    m_pages.clear(); m_thumbs.clear();
+    invalidate();
+}
+
+void Shell::fitVisible()
+{
+    // pdfcraft `fit_visible` (canvas/zoom_snap.rs): the page is rendered small, its ink - anything
+    // not near white - bounded, and the bounds (turned as the view shows the page) centred at a
+    // zoom that shows them; a blank page fits its width.
+    DocumentTab* tab = activeTab();
+    if (!tab || !tab->document || !tab->document->isOpen())
+        return;
+    const int page = std::clamp(tab->page, 0, std::max(0, tab->document->pageCount() - 1));
+    const geom::PageRect bounds = tab->document->pageBounds(page);
+    const double size = std::max(bounds.width(), bounds.height());
+    const double preview = std::clamp(800.0 / (size > 0.0 ? size : 792.0), 0.1, 4.0);
+    std::optional<std::array<float, 4>> ink;
+    try {
+        ink = tab->document->inkBounds(page, preview);
+    } catch (const std::exception&) {
+        ink.reset();
+    }
+    if (!ink) {
+        tab->fit = layout::Fit::Width;
+        m_pages.clear(); m_thumbs.clear();
+        invalidate();
+        return;
+    }
+    // The rendered page is the page as displayed (its /Rotate applied); the view's own quarter
+    // turn turns the fractions, and the shown size is swapped for it.
+    const int rot = ((tab->rotation % 360) + 360) % 360;
+    const float w = std::max(1.0f, bounds.width()), h = std::max(1.0f, bounds.height());
+    const float shownW = (rot == 90 || rot == 270) ? h : w, shownH = (rot == 90 || rot == 270) ? w : h;
+    const auto rotate = [&](float u, float v) -> std::pair<float, float> {
+        switch (rot) {
+        case 90:  return { 1.0f - v, u };
+        case 180: return { 1.0f - u, 1.0f - v };
+        case 270: return { v, 1.0f - u };
+        default:  return { u, v };
+        }
+    };
+    const auto [ax, ay] = rotate((*ink)[0], (*ink)[1]);
+    const auto [bx, by] = rotate((*ink)[2], (*ink)[3]);
+    tab->rectPage = page;
+    tab->rectX0 = std::min(ax, bx) * shownW;
+    tab->rectY0 = std::min(ay, by) * shownH;
+    tab->rectX1 = std::max(ax, bx) * shownW;
+    tab->rectY1 = std::max(ay, by) * shownH;
+    tab->fit = layout::Fit::None;
+    m_pages.clear(); m_thumbs.clear();
+    invalidate();
+}
+
+void Shell::zoomAbout(float factor, bool atPointer)
+{
+    // A wheel zoom about the pointer (1.1 a notch), or a view command's about the view's centre.
+    DocumentTab* tab = activeTab();
+    if (!tab || !tab->document)
+        return;
+    tab->fit = layout::Fit::None;
+    tab->zoom = std::clamp(tab->zoom * factor, static_cast<float>(layout::ZOOM_MIN), static_cast<float>(layout::ZOOM_MAX));
+    const float ix = atPointer && m_ui->inside(m_pageArea) ? (m_input.x - m_pageArea.left) : Ui::width(m_pageArea) * 0.5f;
+    const float iy = atPointer && m_ui->inside(m_pageArea) ? (m_input.y - m_pageArea.top) : Ui::height(m_pageArea) * 0.5f;
+    setZoomAnchor(*tab, ix, iy);
+    m_pages.clear();
+    invalidate();
+}
+
+void Shell::scrollToPage(DocumentTab& tab, int page)
+{
+    // pdfcraft `PageView::go_to`: the next pass shows the page's row from its top.
+    const int count = tab.document->pageCount();
+    page = std::clamp(page, 0, std::max(0, count - 1));
+    if (tab.page != page) {
+        tab.page = page;
+        m_find.stopFollowing();               // the view moved: the search no longer follows it
+    }
+    tab.goTo = page;
+    tab.goToBottom = false;
+}
+
+void Shell::turnRow(DocumentTab& tab, bool forward, bool fromSide)
+{
+    // view.rs: one page in a single-page view and one spread in two-page view; past either end
+    // nothing happens. Continuous, the row scrolls into view as a go-to of its first page; else
+    // the view shows that row from its start (forward) or its end (back).
+    const int count = tab.document->pageCount();
+    const layout::LayoutOptions options = layoutOptions(tab);
+    const layout::Row row = layout::shownRow(count, tab.page, options);
+    const int next = layout::turnedRow(count, row, options, forward);
+    if (next < 0)
+        return;
+    if (options.continuous) {
+        scrollToPage(tab, next);
+    } else {
+        if (tab.page != next) {
+            tab.page = next;
+            m_find.stopFollowing();
+        }
+        tab.goTo = next;
+        tab.goToBottom = !forward;
+    }
+    tab.across = fromSide;
+}
+
+void Shell::goToPage(int page)
+{
+    // pdfcraft `DocView::go_to_page`: the page left is remembered for Previous / Next view.
+    DocumentTab* tab = activeTab();
+    if (!tab || !tab->document || !tab->document->isOpen())
+        return;
+    const int count = tab->document->pageCount();
+    page = std::clamp(page, 0, std::max(0, count - 1));
+    if (tab->page != page)
+        rememberPlace(*tab, tab->page);
+    scrollToPage(*tab, page);
+    m_pageInput = util::fromUtf8(tab->document->pageLabel(page));
+    if (m_pageInput.empty())
+        m_pageInput = std::to_wstring(page + 1);
+    invalidate();
+}
+
+void Shell::stepPage(bool forward)
+{
+    // pdfcraft `DocView::step_page` (View > Next page / Previous page, the rail's chevrons): a
+    // step turns a whole spread in two-page view; asking where there is no page to turn to is no step.
+    DocumentTab* tab = activeTab();
+    if (!tab || !tab->document || !tab->document->isOpen())
+        return;
+    const int before = tab->page;
+    const int count = tab->document->pageCount();
+    if (!(forward ? before + 1 < count : before > 0))
+        return;
+    rememberPlace(*tab, before);
+    turnRow(*tab, forward, false);
+    m_pageInput = util::fromUtf8(tab->document->pageLabel(tab->page));
+    if (m_pageInput.empty())
+        m_pageInput = std::to_wstring(tab->page + 1);
+    invalidate();
+}
+
+bool Shell::viewHistory(bool forward)
+{
+    // pdfcraft `DocView::view_history`: Previous view takes the last page left, Next view the
+    // last page returned from, each pushing the page it leaves on the other stack.
+    DocumentTab* tab = activeTab();
+    if (!tab || !tab->document || !tab->document->isOpen())
+        return false;
+    std::vector<int>& from = forward ? tab->forward : tab->back;
+    std::vector<int>& to = forward ? tab->back : tab->forward;
+    if (from.empty())
+        return false;
+    const int page = from.back();
+    from.pop_back();
+    to.push_back(tab->page);
+    const int count = tab->document->pageCount();
+    scrollToPage(*tab, std::min(page, std::max(0, count - 1)));
+    m_pageInput = util::fromUtf8(tab->document->pageLabel(tab->page));
+    if (m_pageInput.empty())
+        m_pageInput = std::to_wstring(tab->page + 1);
+    invalidate();
+    return true;
+}
+
+void Shell::rebuildTabModel(DocumentTab& tab)
+{
+    if (!tab.document || !tab.document->isOpen())
+        return;
+    const int count = tab.document->pageCount();
+    tab.labels.clear();
+    for (int i = 0; i < count; ++i) {
+        std::string label = tab.document->pageLabel(i);
+        tab.labels.push_back(label.empty() ? std::to_string(i + 1) : label);
+    }
+    tab.annotations = tab.document->annotations();
+    tab.outline = tab.document->outline();
+    tab.fields = tab.document->fields();
+    tab.layers = tab.document->layers();
+    tab.sizes.clear();
+    tab.sizesRotation = -1;
+    // pdfcraft's notice banner: "This document contains N interactive form fields." …
+    m_bannerDismissed = false;
+    m_showBanner = !tab.fields.empty();
+    if (m_showBanner)
+        m_bannerText = util::format(L"This document contains %d interactive form fields.", static_cast<int>(tab.fields.size()));
+    else if (tab.document->isEncrypted())
+        m_showBanner = true, m_bannerText = L"This document is encrypted.";
+    else if (tab.document->isTagged())
+        m_showBanner = true, m_bannerText = L"This document is tagged.";
+}
+
+// ---- page area ----------------------------------------------------------------------------
+
+void Shell::drawPageArea()
+{
+    Ui& ui = *m_ui;
+    DocumentTab* tab = activeTab();
+    if (!tab || !tab->document || !tab->document->isOpen() || tab->document->pageCount() == 0) {
+        ui.fill(m_pageArea, m_theme.canvasBg);
+        return;
+    }
+    const int count = tab->document->pageCount();
+    const float areaW = Ui::width(m_pageArea), areaH = Ui::height(m_pageArea);
+    // The layout at the view's fit or zoom (view.rs `Geometry::build`).
+    rebuildLayout(*tab);
+
+    // Wheel over the page area (not over the find bar), as pdfcraft's canvas (craft-libs
+    // navigate/wheel.rs, `WheelScheme::Scroll`, the reader's): a plain wheel scrolls (the wheel
+    // line, 100 points a notch, by the scroll speed); Shift or Ctrl + wheel scrolls sideways; Alt +
+    // wheel zooms 1.1 a notch about the pointer (Ctrl may join the Alt); Shift + Alt + wheel steps
+    // the zoom ladder a rung a notch about the pointer, the part of a notch a trackpad has not
+    // finished kept for the next (`snap`). Not continuous, a plain wheel at the row's edge turns
+    // the page instead (`wheel_turn` over `edge_ahead`, read at the offset the frame starts with:
+    // a share that pans a long page to its edge does not also turn), a whole notch at a time.
+    if (!m_findOpen || !ui.inside(findBarRect())) {
+        const float wheel = ui.wheelNotchesOver(m_pageArea);   // notches: down (the next page) positive
+        if (wheel != 0.0f) {
+            const bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+            const bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+            const bool alt = (GetKeyState(VK_MENU) & 0x8000) != 0;
+            const bool forward = wheel > 0.0f;                 // scrolling on, down the content
+            const float notches = std::fabs(wheel);
+            if (alt && !(ctrl && shift)) {
+                if (shift) {
+                    tab->wheelCarry += notches;
+                    const int steps = static_cast<int>(tab->wheelCarry);
+                    tab->wheelCarry -= static_cast<float>(steps);
+                    for (int i = 0; i < steps; ++i)
+                        zoomStep(forward, true);
+                } else {
+                    tab->wheelCarry = 0.0f;
+                    const float factor = std::pow(1.1f, wheel);
+                    zoomAbout(factor, true);
+                }
+            } else if (shift || ctrl) {
+                tab->wheelCarry = 0.0f;
+                tab->scrollX -= wheel * wheelLine();
+            } else if (!tab->continuous) {
+                const bool atEdge = forward ? tab->scrollY >= static_cast<float>(tab->range.y1) - static_cast<float>(layout::EDGE)
+                                            : tab->scrollY <= static_cast<float>(tab->range.y0) + static_cast<float>(layout::EDGE);
+                if (atEdge) {
+                    // The levels the share reaches, a notch each: one past the start turns; a swipe
+                    // reaches no other level, so it turns once however far it runs.
+                    tab->wheelCarry += notches;
+                    if (tab->wheelCarry >= 1.0f) {
+                        tab->wheelCarry = 0.0f;
+                        turnRow(*tab, forward, false);
+                    }
+                } else {
+                    tab->wheelCarry = 0.0f;
+                    tab->scrollY -= wheel * wheelLine();
+                }
+            } else {
+                tab->wheelCarry = 0.0f;
+                tab->scrollY -= wheel * wheelLine();
+            }
+        }
+    }
+    // A pending go-to / turn / zoom anchor places the view; then the offset is clamped to the
+    // scroll range (`offset = want.clamp(xs, ys)`).
+    const bool went = applyPending(*tab);
+    tab->scrollX = std::clamp(tab->scrollX, static_cast<float>(tab->range.x0), static_cast<float>(tab->range.x1));
+    tab->scrollY = std::clamp(tab->scrollY, static_cast<float>(tab->range.y0), static_cast<float>(tab->range.y1));
+
+    // Pointer input on the pages. Hand tool or Space held: dragging pans. Any tool: a click on a
+    // link follows it. Select tool: press, drag and release select text, glyph by glyph in reading
+    // order (shell_select.cpp, pdfcraft's TextSelectTool). The page area takes a press on it, so
+    // nothing drawn later acts on the same click - except the cards floating over the canvas (the
+    // tool palette, the find bar), which are drawn after the pages and take their own input.
+    const bool paletteShown = m_mode != Mode::Read && !m_fullScreen;
+    const bool overFloater = (paletteShown && ui.inside(m_palette)) || (m_findOpen && ui.inside(findBarRect()));
+    D2D_RECT_F pointerRect{};
+    const int pointerPage = overFloater ? -1 : pageUnder(*tab, m_input.x, m_input.y, pointerRect);
+    m_overLink = false;
+    m_overLinkIndex = -1;
+    if (pointerPage >= 0) {
+        if (tab->linksPage != pointerPage) {
+            tab->linksPage = pointerPage;
+            tab->links.clear();
+            try {
+                tab->links = tab->document->links(pointerPage);
+            } catch (const std::exception&) {
+                tab->links.clear();
+            }
+        }
+        const PageMap map = pageMapFor(*tab, pointerPage, pointerRect);
+        for (size_t i = 0; i < tab->links.size(); ++i) {
+            const LinkInfo& link = tab->links[i];
+            const D2D_RECT_F lr = viewRectToScreen(map, link.x0, link.y0, link.x1, link.y1);
+            if (m_input.x >= lr.left && m_input.x < lr.right && m_input.y >= lr.top && m_input.y < lr.bottom) {
+                m_overLink = true;
+                m_overLinkIndex = static_cast<int>(i);
+                break;
+            }
+        }
+    }
+    const bool panTool = m_tool == Tool::Hand || m_spaceHeld;
+    const bool onLink = m_overLink && m_overLinkIndex >= 0 && m_overLinkIndex < static_cast<int>(tab->links.size());
+    if (overFloater) {
+        if (tab->gesture.active && !m_input.down)
+            selectRelease(*tab);                   // a drag that ends over a floating card still settles
+    } else if (onLink && ui.pressedOn("pagelink", m_pageArea)) {
+        openLink(tab->links[static_cast<size_t>(m_overLinkIndex)]);
+    } else if (!panTool && m_tool == Tool::Select && ui.pressedOn("pagesel", m_pageArea)) {
+        noteClick();
+        selectPress(*tab, pointerPage, pointerPage >= 0 ? pageMapFor(*tab, pointerPage, pointerRect) : PageMap{},
+                    (GetKeyState(VK_MENU) & 0x8000) != 0, (GetKeyState(VK_SHIFT) & 0x8000) != 0, m_clickCount);
+    } else if (tab->gesture.active) {
+        if (m_input.down) {
+            if (tab->selection && tab->selection->column)
+                selectDrag(*tab, tab->gesture.page, pageMapFor(*tab, tab->gesture.page, pageRectOf(*tab, tab->gesture.page)));
+            else {
+                D2D_RECT_F overRect{};
+                const int over = pageUnder(*tab, m_input.x, m_input.y, overRect);
+                if (over >= 0)
+                    selectDrag(*tab, over, pageMapFor(*tab, over, overRect));
+            }
+        } else {
+            selectRelease(*tab);                   // released: settle the selection
+        }
+    } else if (panTool) {
+        if (ui.held("pagepan", m_pageArea)) {
+            tab->scrollX -= m_input.dx;
+            tab->scrollY -= m_input.dy;
+        } else if (ui.clicked("pagepan", m_pageArea)) {
+            if (m_ui->isFocused("page") || m_ui->isFocused("zoom") || m_ui->isFocused("find") || m_ui->isFocused("replace"))
+                m_ui->blur();
+        }
+    } else if (ui.clicked("pagepan", m_pageArea)) {
+        if (m_ui->isFocused("page") || m_ui->isFocused("zoom") || m_ui->isFocused("find") || m_ui->isFocused("replace"))
+            m_ui->blur();
+    }
+    tab->scrollX = std::clamp(tab->scrollX, static_cast<float>(tab->range.x0), static_cast<float>(tab->range.x1));
+    tab->scrollY = std::clamp(tab->scrollY, static_cast<float>(tab->range.y0), static_cast<float>(tab->range.y1));
+
+    // Pages (pdfcraft draws the row's pages that show; the rest are off the view).
+    // Preferences > Rendering: page bitmap resolution (100 / 150 / 200 %).
+    const float ppp = tab->zoom * 96.0f / 72.0f * m_scale * (static_cast<float>(m_settings.renderScale) / 100.0f);   // bitmap pixels per point
+    ui.fill(m_pageArea, m_theme.canvasBg);
+    const float ox = m_pageArea.left - tab->scrollX, oy = m_pageArea.top - tab->scrollY;
+    const bool showShadow = tab->pageGaps;
+    ui.pushClip(m_pageArea);
+    for (int p = 0; p < count; ++p) {
+        const layout::Rect& r = tab->placed.rects[static_cast<size_t>(p)];
+        const D2D_RECT_F pageRect = Ui::rect(ox + static_cast<float>(r.x0), oy + static_cast<float>(r.y0),
+                                             static_cast<float>(r.width()), static_cast<float>(r.height()));
+        if (pageRect.bottom < m_pageArea.top || pageRect.top > m_pageArea.bottom)
+            continue;
+        if (showShadow)
+            ui.shadow(pageRect, 1.0f);
+        ui.fill(pageRect, m_settings.nightMode ? rgb(0x1F1F1F) : m_theme.paper);
+        if (ID2D1Bitmap1* bmp = m_pages.get(m_graphics.dc(), *tab->document, p, ppp)) {
+            D2D_RECT_F dest = pageRect;
+            if (tab->rotation != 0) {
+                // Draw rotated: D2D's DrawBitmap takes an axis-aligned rect, so rotate the
+                // context about the page centre and swap w/h for 90/270.
+                D2D1_MATRIX_3X2_F prev = D2D1::IdentityMatrix();
+                m_graphics.dc()->GetTransform(&prev);
+                const float cx = (pageRect.left + pageRect.right) * 0.5f, cy = (pageRect.top + pageRect.bottom) * 0.5f;
+                const D2D1_MATRIX_3X2_F t = D2D1::Matrix3x2F::Rotation(static_cast<FLOAT>(tab->rotation), D2D1::Point2F(cx, cy));
+                m_graphics.dc()->SetTransform(t * prev);
+                const float bw = static_cast<float>(bmp->GetPixelSize().width) / m_scale * (96.0f / 96.0f);
+                const float bh = static_cast<float>(bmp->GetPixelSize().height) / m_scale;
+                const D2D_RECT_F unrot = Ui::rect(cx - bw * 0.5f, cy - bh * 0.5f, bw, bh);
+                m_graphics.dc()->DrawBitmap(bmp, &unrot, 1.0f, D2D1_INTERPOLATION_MODE_LINEAR, nullptr, nullptr);
+                m_graphics.dc()->SetTransform(prev);
+            } else {
+                m_graphics.dc()->DrawBitmap(bmp, &dest, 1.0f, D2D1_INTERPOLATION_MODE_LINEAR, nullptr, nullptr);
+            }
+        }
+        // Search hits on this page (page points through the page's mapping, view rotation applied).
+        if (m_findOpen && p < static_cast<int>(m_findMatches.size())) {
+            const std::vector<SearchHit>& hits = m_findMatches[static_cast<size_t>(p)];
+            if (!hits.empty()) {
+                const PageMap map = pageMapFor(*tab, p, pageRect);
+                const std::optional<find::FindMatchRef> current = m_find.current();
+                for (size_t idx = 0; idx < hits.size(); ++idx) {
+                    const SearchHit& hit = hits[idx];
+                    const bool isCurrent = current && current->page == p && current->index == static_cast<int>(idx);
+                    ui.fill(viewRectToScreen(map, hit.x0, hit.y0, hit.x1, hit.y1), isCurrent ? m_theme.searchHitCurrent : m_theme.searchHit, 2.0f);
+                }
+            }
+        }
+        // The Select tool's text selection on this page (pdfcraft `paint_marks`).
+        if (tab->selection)
+            paintSelection(ui, *tab, p, pageMapFor(*tab, p, pageRect));
+        if (p == tab->page)
+            m_pageRect = pageRect;
+    }
+    ui.popClip();
+    // The current page: continuous, the page showing the most of its height (`shown_most`), ties
+    // to the topmost and the current page keeping while it shows as much; not continuous, only a
+    // turn or a go-to changes it.
+    if (tab->continuous && !went) {
+        const int most = layout::shownMost(tab->placed, tab->page, tab->scrollY, areaH);
+        if (most >= 0 && most != tab->page) {
+            tab->page = most;
+            m_find.stopFollowing();           // scrolled away: a late page no longer moves the current match
+        }
+    }
+    // Page input mirrors the current page label unless the user is typing.
+    if (!m_pageInputDirty) {
+        const std::string label = tab->document->pageLabel(tab->page);
+        m_pageInput = util::fromUtf8(label.empty() ? std::to_string(tab->page + 1) : label);
+    }
+
+    // Scrollbar (visible while hovering the page area): the content's height against the view's.
+    const float maxScroll = std::max(0.0f, static_cast<float>(tab->range.y1 - tab->range.y0));
+    if (maxScroll > 0 && ui.inside(m_pageArea)) {
+        const float contentH = std::max(areaH, static_cast<float>(tab->range.y1 - tab->range.y0) + areaH);
+        const float track = areaH - 16.0f;
+        const float thumb = std::max(40.0f, track * areaH / contentH);
+        const float y = m_pageArea.top + 8.0f + (track - thumb) * std::clamp((tab->scrollY - static_cast<float>(tab->range.y0)) / maxScroll, 0.0f, 1.0f);
+        Colour c = m_theme.textTertiary;
+        c.a = 0.5f;
+        ui.fill(Ui::rect(m_pageArea.right - 10, y, 6, thumb), c, 3.0f);
+    }
+
+    // Notice banner.
+    if (m_showBanner && !m_bannerDismissed) {
+        const float bw = std::min(640.0f, areaW - 80.0f);
+        const D2D_RECT_F banner = Ui::rect(m_pageArea.left + (areaW - bw) * 0.5f, m_pageArea.top + 12, bw, 36);
+        ui.fill(banner, m_theme.bannerBg, 8.0f);
+        ui.stroke(banner, m_theme.bannerBorder, 1.0f, 8.0f);
+        ui.text(m_bannerText.c_str(), Ui::rect(banner.left + 14, banner.top, bw - 160, 36), 12.0f, m_theme.bannerText);
+        if (!tab->fields.empty()) {
+            const D2D_RECT_F hl = Ui::rect(banner.right - 150, banner.top + 6, 104, 24);
+            ui.text(L"Highlight fields", hl, 12.0f, m_theme.link, true, DWRITE_TEXT_ALIGNMENT_CENTER);
+            if (ui.clicked("bannerhl", hl))
+                m_highlightFields = m_highlightFields == 0 ? 1 : 0;
+        }
+        const D2D_RECT_F dismiss = Ui::rect(banner.right - 36, banner.top + 6, 24, 24);
+        if (ui.iconButton("bannerx", "x", dismiss, m_theme.bannerText, false, 14.0f, 4.0f))
+            m_bannerDismissed = true;
+    }
+
+    // Field highlight overlay (Highlight fields): outline every widget's rect.
+    if (m_highlightFields && !tab->fields.empty()) {
+        // Field rects are not in FieldInfo (name only); draw a soft tint over pages that have fields.
+        // Build 2 keeps the toggle state; build 3 draws the rects from the annotation walk.
+    }
+}
+
+D2D_RECT_F Shell::findBarRect() const noexcept
+{
+    const float w = std::min(420.0f, Ui::width(m_pageArea) - 16.0f);
+    return Ui::rect(m_pageArea.right - w - 12, m_pageArea.top + 12, w, m_findReplaceExpanded ? 92.0f : 44.0f);
+}
+
+// pdfcraft `reveal_rect` (canvas/navigation.rs): the page is gone to, and the rectangle's centre
+// (page points, as the page is displayed) comes to the centre of the view.
+void Shell::revealPageRect(DocumentTab& tab, int page, float x0, float y0, float x1, float y1)
+{
+    // The view's quarter turn, as the page bitmap is drawn about its centre.
+    const geom::PageRect b = tab.document->pageBounds(page);
+    const float w = std::max(1.0f, b.width()), h = std::max(1.0f, b.height());
+    const int rot = ((tab.rotation % 360) + 360) % 360;
+    const auto turn = [&](float x, float y) -> std::pair<float, float> {
+        switch (rot) {
+        case 90:  return { h - y, x };
+        case 180: return { w - x, h - y };
+        case 270: return { y, w - x };
+        default:  return { x, y };
+        }
+    };
+    const auto [ax, ay] = turn(x0, y0);
+    const auto [bx, by] = turn(x1, y1);
+    tab.rectPage = page;
+    tab.rectX0 = std::min(ax, bx);
+    tab.rectY0 = std::min(ay, by);
+    tab.rectX1 = std::max(ax, bx);
+    tab.rectY1 = std::max(ay, by);
+    tab.goTo = -1;
+}
+
+void Shell::findReset()
+{
+    m_findMatches.clear();
+    m_findPagesDone = 0;
+    m_findSearched.clear();
+    m_find.clear();
+}
+
+// The current match comes to the view: its page is gone to and its centre to the centre of the
+// view (pdfcraft `Find::follow_page` / `reveal_rect`).
+void Shell::findReveal(const DocumentTab& tab)
+{
+    const std::optional<find::FindMatchRef> m = m_find.current();
+    if (!m || m->page >= static_cast<int>(m_findMatches.size()))
+        return;
+    const std::vector<SearchHit>& hits = m_findMatches[static_cast<size_t>(m->page)];
+    if (m->index < 0 || m->index >= static_cast<int>(hits.size()))
+        return;
+    const SearchHit& hit = hits[static_cast<size_t>(m->index)];
+    DocumentTab& t = *const_cast<DocumentTab*>(&tab);
+    if (t.page != m->page)
+        t.page = m->page;
+    revealPageRect(t, m->page, hit.x0, hit.y0, hit.x1, hit.y1);
+    m_pageInput = util::fromUtf8(t.document->pageLabel(m->page));
+    if (m_pageInput.empty())
+        m_pageInput = std::to_wstring(m->page + 1);
+    invalidate();
+}
+
+// The search over the document (pdfcraft canvas/find.rs `refresh_find_page` over `FindMatches`):
+// a query or option changed, the search starts again from the page shown; the pages are searched
+// over the frames, from that page on and round the document, and each reports its matches. While
+// the search follows, the first match at or after the start page is revealed as it comes.
+void Shell::findEnsure(DocumentTab& tab)
+{
+    const int count = tab.document->pageCount();
+    const bool diacritics = m_settings.searchIgnoreDiacritics;
+    if (m_findText != m_findSearched || m_findCaseSensitive != m_findSearchedCase || m_findWholeWords != m_findSearchedWords ||
+        diacritics != m_findSearchedDiacritics || static_cast<int>(m_findMatches.size()) != count) {
+        m_findSearched = m_findText;
+        m_findSearchedCase = m_findCaseSensitive;
+        m_findSearchedWords = m_findWholeWords;
+        m_findSearchedDiacritics = diacritics;
+        m_findMatches.assign(static_cast<size_t>(std::max(count, 0)), {});
+        m_findPagesDone = 0;
+        m_find.reset(count > 0 ? tab.page : -1);
+    }
+    if (m_findText.empty() || count == 0)
+        return;
+    if (m_findPagesDone >= count)
+        return;
+    const std::string needle = util::wideToUtf8(m_findText);
+    const int from = m_find.from().value_or(tab.page);
+    int budget = kFindPagesPerFrame;
+    while (m_findPagesDone < count && budget-- > 0) {
+        const int p = (from + m_findPagesDone) % count;
+        ++m_findPagesDone;
+        std::vector<SearchHit> hits;
+        try {
+            hits = tab.document->search(p, needle, m_findCaseSensitive, m_findWholeWords, kFindHitLimit, diacritics);
+        } catch (const std::exception&) {
+            hits.clear();
+        }
+        const bool limit = static_cast<int>(hits.size()) >= kFindHitLimit;
+        m_findMatches[static_cast<size_t>(p)] = std::move(hits);
+        if (m_find.setPage(p, static_cast<int>(m_findMatches[static_cast<size_t>(p)].size()), limit))
+            findReveal(tab);
+    }
+    if (m_findPagesDone < count)
+        invalidate();                                  // the search goes on over the next frames
+}
+
+void Shell::findStep(bool forward)
+{
+    // The find bar's Find Next / Find Previous (Ctrl+G / Ctrl+Shift+G, F3 / Shift+F3, Enter): the
+    // next match in document order, wrapping round; the user's choice, so following ends.
+    DocumentTab* tab = activeTab();
+    if (!tab || !tab->document || !tab->document->isOpen())
+        return;
+    if (!m_findOpen) {
+        runCommand(CommandId::EditFind);
+        return;
+    }
+    if (m_findText.empty() || m_find.count() == 0)
+        return;
+    m_find.step(!forward);
+    findReveal(*tab);
+}
+
+void Shell::drawFindBar()
+{
+    Ui& ui = *m_ui;
+    DocumentTab* tab = activeTab();
+    const D2D_RECT_F bar = findBarRect();
+    ui.shadow(bar, 8.0f);
+    ui.fill(bar, m_theme.panelBg, 8.0f);
+    ui.stroke(bar, m_theme.border, 1.0f, 8.0f);
+    const D2D_RECT_F field = Ui::rect(bar.left + 10, bar.top + 8, Ui::width(bar) - 10 - 36 - 36 - 36 - 36 - 36, 28);
+    const bool firstFocus = m_findOpen && m_findText.empty() && !m_ui->isFocused("find");
+    if (firstFocus && m_input.pressed == false && !m_ui->isFocused("find"))
+        m_ui->focus("find");
+    const bool enter = ui.textField("find", field, m_findText, L"Find text");
+    // The search runs as the query changes (over the frames); Enter steps to the next match, Shift+Enter the previous.
+    findEnsure(*tab);
+    if (enter) {
+        if (!m_findText.empty())
+            findStep(!(GetKeyState(VK_SHIFT) & 0x8000));
+    }
+    // Case / whole words toggles.
+    float bx = field.right + 6;
+    const D2D_RECT_F caseBtn = Ui::rect(bx, bar.top + 8, 36, 28);
+    if (m_findCaseSensitive)
+        ui.fill(caseBtn, m_theme.selectedBg, 6.0f);
+    ui.text(L"Aa", caseBtn, 12.0f, m_findCaseSensitive ? m_theme.text : m_theme.textSecondary, false, DWRITE_TEXT_ALIGNMENT_CENTER);
+    if (ui.clicked("findcase", caseBtn))
+        m_findCaseSensitive = !m_findCaseSensitive;        // the search runs again next frame
+    bx += 36;
+    const D2D_RECT_F prev = Ui::rect(bx, bar.top + 8, 28, 28);
+    if (ui.iconButton("findprev", "chevron-up", prev, m_theme.text, false, 16.0f, 6.0f))
+        findStep(false);
+    bx += 32;
+    const D2D_RECT_F next = Ui::rect(bx, bar.top + 8, 28, 28);
+    if (ui.iconButton("findnext", "chevron-down", next, m_theme.text, false, 16.0f, 6.0f))
+        findStep(true);
+    bx += 32;
+    // The count (pdfcraft find/bar.rs): "Searching… s/p" while pages are still being searched,
+    // "No matches", or "c of n" (with "+" when a page hit its match limit).
+    const int count = tab->document->pageCount();
+    std::wstring status;
+    if (!m_findText.empty()) {
+        if (m_findPagesDone < count)
+            status = util::format(L"Searching\u2026 %d/%d", m_findPagesDone, count);
+        else if (const std::optional<int> c = m_find.currentIndex(); m_find.count() > 0 && c)
+            status = util::format(L"%d of %d%s", *c + 1, m_find.count(), m_find.limitReached() ? L"+" : L"");
+        else
+            status = L"No matches";
+    }
+    if (!status.empty())
+        ui.text(status.c_str(), Ui::rect(bx, bar.top + 8, 110, 28), 11.0f, m_find.count() > 0 && m_findPagesDone >= count ? m_theme.textSecondary : m_theme.textTertiary);
+    const D2D_RECT_F close = Ui::rect(bar.right - 34, bar.top + 6, 28, 28);
+    if (ui.iconButton("findx", "x", close, m_theme.textSecondary, false, 16.0f, 6.0f)) {
+        m_findOpen = false;
+        findReset();
+        m_ui->blur();
+    }
+    if (m_findReplaceExpanded) {
+        const D2D_RECT_F replace = Ui::rect(bar.left + 10, bar.top + 44, Ui::width(bar) - 10 - 180, 28);
+        ui.textField("replace", replace, m_replaceText, L"Replace with");
+        const D2D_RECT_F replaceBtn = Ui::rect(replace.right + 8, bar.top + 44, 80, 28);
+        const bool replaceClicked = ui.textButton("replacebtn", L"Replace", replaceBtn, 12.0f, true);
+        const bool replaceAllClicked = ui.textButton("replaceall", L"Replace all",
+                                                     Ui::rect(replaceBtn.right + 6, bar.top + 44, 86, 28), 12.0f, true);
+        if (replaceClicked || replaceAllClicked || (m_input.enter && m_ui->isFocused("replace"))) {
+            // Find & replace is pdfcraft's Edit text tool (v0.21.0); the bar mirrors its layout now
+            // and the replacement itself arrives with that tool (M5).
+            toast(L"Replace is part of Edit text, which is not in this build yet.");
+        }
+    }
+}
+
+void Shell::drawToolPalette()
+{
+    Ui& ui = *m_ui;
+    // The palette is a floating card 48 wide; it can be dragged by its top grip.
+    const D2D_RECT_F grip = Ui::rect(m_palette.left, m_palette.top, Ui::width(m_palette), 8);
+    if (ui.inside(grip) || m_paletteDragging) {
+        Colour c = m_theme.textTertiary;
+        c.a = 0.6f;
+        for (int i = 0; i < 3; ++i)
+            ui.fill(Ui::rect(grip.left + 18 + i * 4, grip.top + 3, 2, 2), c, 1.0f);
+    }
+    if (m_input.pressed && ui.interactive(grip)) {         // interactive: not under a dialog's or the palette's gate
+        m_paletteDragging = true;
+        m_paletteDragStart = D2D_RECT_F{ m_input.x - m_paletteX, m_input.y - m_paletteY, 0, 0 };
+        m_input.pressed = false;
+    }
+    if (m_input.released)
+        m_paletteDragging = false;
+    ui.shadow(m_palette, 10.0f);
+    ui.fill(m_palette, m_theme.paletteBg, 10.0f);
+    ui.stroke(m_palette, m_theme.border, 1.0f, 10.0f);
+    float y = m_palette.top + 8.0f;
+    for (size_t i = 0; i < std::size(kQuickTools); ++i) {
+        const QuickToolDef& t = kQuickTools[i];
+        const D2D_RECT_F r = Ui::rect(m_palette.left + 4, y, kPaletteButton, kPaletteButton);
+        const bool active = m_tool == t.tool;
+        const std::string id = std::string("tool:") + t.icon;
+        if (ui.iconButton(id.c_str(), t.icon, r, m_theme.text, active, kIconList, 8.0f)) {
+            m_tool = t.tool;
+            if (t.tool != Tool::Hand)
+                m_toolBeforeHand = t.tool;
+        }
+        // Tooltip label to the right.
+        if (ui.inside(r)) {
+            const float lw = m_graphics.measureText(t.label, m_graphics.textFormat(12.0f, false, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER)) + 16;
+            const D2D_RECT_F tip = Ui::rect(r.right + 8, r.top + 8, lw, 24);
+            ui.fill(tip, m_theme.toastBg, 6.0f);
+            ui.text(t.label, tip, 12.0f, m_theme.toastText, false, DWRITE_TEXT_ALIGNMENT_CENTER);
+        }
+        y += kPaletteButton;
+    }
+}
+
+// ---- right panel --------------------------------------------------------------------------
+
+void Shell::drawRightPanel()
+{
+    Ui& ui = *m_ui;
+    const float w = Ui::width(m_rightPanelRect);
+    ui.fill(m_rightPanelRect, m_theme.panelBg);
+    ui.fill(Ui::rect(m_rightPanelRect.left, m_rightPanelRect.top, 1, Ui::height(m_rightPanelRect)), m_theme.border);
+
+    // Splitter.
+    const D2D_RECT_F splitter = Ui::rect(m_rightPanelRect.left - 3, m_rightPanelRect.top, 7, Ui::height(m_rightPanelRect));
+    if (m_input.pressed && ui.interactive(splitter)) {
+        m_draggingPanelSplit = true;
+        m_input.pressed = false;
+    }
+    if (m_input.released)
+        m_draggingPanelSplit = false;
+    if (m_draggingPanelSplit) {
+        m_rightPanelWidth = std::clamp(m_width - m_input.x, 280.0f, 520.0f);
+        if (m_rightPanelWidth <= 284.0f)
+            m_rightPanelOpen = false;
+    }
+
+    // Header: title + count + close.
+    DocumentTab* tab = activeTab();
+    const int count = m_rightPanel == RightPanelKind::Comments ? static_cast<int>(tab->annotations.size())
+                   : m_rightPanel == RightPanelKind::Bookmarks ? static_cast<int>(tab->outline.size())
+                   : m_rightPanel == RightPanelKind::Fields ? static_cast<int>(tab->fields.size())
+                   : m_rightPanel == RightPanelKind::Layers ? static_cast<int>(tab->layers.size()) : 0;
+    const D2D_RECT_F title = Ui::rect(m_rightPanelRect.left + 16, m_rightPanelRect.top + 12, w - 64, 26);
+    ui.text(panelTitle(m_rightPanel), title, 13.0f, m_theme.text, true);
+    if (count > 0) {
+        const float tw = m_graphics.measureText(panelTitle(m_rightPanel), m_graphics.textFormat(13.0f, true, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER));
+        const D2D_RECT_F badge = Ui::rect(title.left + tw + 8, title.top + 4, 30, 18);
+        ui.fill(badge, m_theme.badgeBg, 9.0f);
+        ui.text(std::to_wstring(count).c_str(), badge, 11.0f, m_theme.textSecondary, false, DWRITE_TEXT_ALIGNMENT_CENTER);
+    }
+    const D2D_RECT_F close = Ui::rect(m_rightPanelRect.right - 36, m_rightPanelRect.top + 10, 26, 26);
+    if (ui.iconButton("panelx", "x", close, m_theme.textSecondary, false, 16.0f, 4.0f))
+        m_rightPanelOpen = false;
+
+    const float bodyTop = title.bottom + 10.0f;
+    const D2D_RECT_F body = Ui::rect(m_rightPanelRect.left, bodyTop, w, m_rightPanelRect.bottom - bodyTop);
+    switch (m_rightPanel) {
+    case RightPanelKind::Comments: {
+        // Grouped by page: "Page 1" header with the page label at the right.
+        float contentH = 0.0f;
+        int lastPage = -1;
+        std::vector<float> rowHeights;
+        for (const AnnotationInfo& a : tab->annotations) {
+            if (a.page != lastPage) {
+                contentH += 32.0f;
+                lastPage = a.page;
+            }
+            const float h = 44.0f + (a.contents.empty() ? 0.0f : std::min(60.0f, std::ceil(static_cast<float>(a.contents.size()) / 42.0f) * 18.0f));
+            rowHeights.push_back(h);
+            contentH += h;
+        }
+        m_rightPanelScroll = std::clamp(m_rightPanelScroll, 0.0f, std::max(0.0f, contentH - Ui::height(body)));
+        m_rightPanelScroll -= ui.wheelOver(body);
+        m_rightPanelScroll = std::clamp(m_rightPanelScroll, 0.0f, std::max(0.0f, contentH - Ui::height(body)));
+        ui.pushClip(body);
+        float y = body.top - m_rightPanelScroll;
+        lastPage = -1;
+        size_t r = 0;
+        for (const AnnotationInfo& a : tab->annotations) {
+            if (a.page != lastPage) {
+                const D2D_RECT_F head = Ui::rect(m_rightPanelRect.left + 16, y, w - 32, 32);
+                ui.text(util::format(L"Page %d", a.page + 1).c_str(), head, 12.0f, m_theme.text, true);
+                ui.text(std::to_wstring(a.page + 1).c_str(), Ui::rect(head.right - 40, y, 40, 32), 11.0f, m_theme.textTertiary, false, DWRITE_TEXT_ALIGNMENT_TRAILING);
+                ui.fill(Ui::rect(head.left, head.bottom - 1, Ui::width(head), 1), m_theme.border);
+                y += 32.0f;
+                lastPage = a.page;
+            }
+            const float h = rowHeights[r++];
+            const D2D_RECT_F row = Ui::rect(m_rightPanelRect.left + 8, y, w - 16, h);
+            const std::string id = "annot:" + std::to_string(a.page) + ":" + std::to_string(r);
+            if (ui.listRow(id.c_str(), row, false))
+                goToPage(a.page);
+            const D2D_RECT_F iconRect = Ui::rect(row.left + 8, row.top + 4, 24, 24);
+            Colour tint = rgb(0xE88A1A);
+            if (a.hasColor) {
+                tint = Colour{ a.color[0], a.color[1], a.color[2], 1.0f };
+                // Keep the glyph readable: tint the tile lightly, icon in the tint.
+                tint = Colour{ a.color[0], a.color[1], a.color[2], 0.18f };
+            }
+            ui.fill(iconRect, tint, 12.0f);
+            ui.icon(annotationIcon(a.type), iconRect, m_theme.textSecondary, 13.0f);
+            const D2D_RECT_F nameRect = Ui::rect(iconRect.right + 8, row.top + 2, Ui::width(row) - 44, 18);
+            ui.text(util::fromUtf8(a.author.empty() ? "Unknown" : a.author).c_str(), nameRect, 12.0f, m_theme.text, true);
+            std::wstring meta = util::fromUtf8(annotationKind(a.type));
+            if (a.modified > 0) {
+                char buf[32] = {};
+                const std::time_t t = a.modified;
+                std::tm tm{};
+                localtime_s(&tm, &t);
+                std::strftime(buf, sizeof buf, " · %Y-%m-%d %H:%M", &tm);
+                meta += util::fromUtf8(buf);
+            }
+            ui.text(meta.c_str(), Ui::rect(nameRect.left, row.top + 19, Ui::width(nameRect), 16), 10.5f, m_theme.textSecondary);
+            if (!a.contents.empty())
+                ui.text(util::fromUtf8(a.contents).c_str(), Ui::rect(nameRect.left, row.top + 36, Ui::width(nameRect), h - 36), 12.0f, m_theme.text,
+                        false, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, true);
+            y += h;
+        }
+        ui.popClip();
+        ui.endScroll(body, contentH, m_rightPanelScroll);
+        break;
+    }
+    case RightPanelKind::Pages:
+        drawThumbnailsPanel(*tab, body, w);
+        break;
+    case RightPanelKind::Bookmarks: {
+        float contentH = 0.0f;
+        contentH = 32.0f * static_cast<float>(tab->outline.size());
+        m_rightPanelScroll = std::clamp(m_rightPanelScroll, 0.0f, std::max(0.0f, contentH - Ui::height(body)));
+        m_rightPanelScroll -= ui.wheelOver(body);
+        m_rightPanelScroll = std::clamp(m_rightPanelScroll, 0.0f, std::max(0.0f, contentH - Ui::height(body)));
+        ui.pushClip(body);
+        float y = body.top - m_rightPanelScroll;
+        int index = 0;
+        for (const OutlineEntry& e : tab->outline) {
+            const D2D_RECT_F row = Ui::rect(m_rightPanelRect.left + 8 + static_cast<float>(e.depth) * 16.0f, y, w - 16 - static_cast<float>(e.depth) * 16.0f, 32);
+            const std::string id = "bm:" + std::to_string(index++);
+            if (ui.listRow(id.c_str(), row, false) && e.page >= 0)
+                goToPage(e.page);
+            ui.icon(e.open ? "chevron-down" : "chevron-right", Ui::rect(row.left + 2, row.top, 20, 32), m_theme.textTertiary, 14.0f);
+            ui.text(util::fromUtf8(e.title).c_str(), Ui::rect(row.left + 26, row.top, Ui::width(row) - 30, 32), 13.0f, m_theme.text, e.bold);
+            y += 32.0f;
+        }
+        ui.popClip();
+        ui.endScroll(body, contentH, m_rightPanelScroll);
+        break;
+    }
+    case RightPanelKind::Fields: {
+        float contentH = 0.0f;
+        contentH = 36.0f * static_cast<float>(tab->fields.size());
+        m_rightPanelScroll = std::clamp(m_rightPanelScroll, 0.0f, std::max(0.0f, contentH - Ui::height(body)));
+        m_rightPanelScroll -= ui.wheelOver(body);
+        m_rightPanelScroll = std::clamp(m_rightPanelScroll, 0.0f, std::max(0.0f, contentH - Ui::height(body)));
+        ui.pushClip(body);
+        float y = body.top - m_rightPanelScroll;
+        int index = 0;
+        for (const FieldInfo& f : tab->fields) {
+            const D2D_RECT_F row = Ui::rect(m_rightPanelRect.left + 8, y, w - 16, 36);
+            const std::string id = "field:" + std::to_string(index++);
+            if (ui.listRow(id.c_str(), row, false) && f.page >= 0)
+                goToPage(f.page);
+            ui.icon(fieldIcon(f.type), Ui::rect(row.left + 6, row.top, 24, 36), hueColor(Hue::Purple), 16.0f);
+            ui.text(util::fromUtf8(f.label.empty() ? f.name : f.label).c_str(), Ui::rect(row.left + 34, row.top, (Ui::width(row) - 40) * 0.55f, 36), 12.5f, m_theme.text);
+            ui.text(util::fromUtf8(f.value).c_str(), Ui::rect(row.left + 34 + (Ui::width(row) - 40) * 0.55f, row.top, (Ui::width(row) - 40) * 0.45f, 36), 12.0f, m_theme.textSecondary, false, DWRITE_TEXT_ALIGNMENT_TRAILING);
+            y += 36.0f;
+        }
+        ui.popClip();
+        ui.endScroll(body, contentH, m_rightPanelScroll);
+        break;
+    }
+    case RightPanelKind::Layers: {
+        float y = body.top;
+        for (size_t i = 0; i < tab->layers.size() && y < body.bottom - 32; ++i) {
+            const D2D_RECT_F row = Ui::rect(m_rightPanelRect.left + 8, y, w - 16, 32);
+            const std::string id = "layer:" + std::to_string(i);
+            const bool checked = tab->layers[i].visible;
+            const D2D_RECT_F box = Ui::rect(row.left + 8, row.top + 8, 16, 16);
+            ui.stroke(box, checked ? m_theme.accent : m_theme.textSecondary, 1.5f, 4.0f);
+            if (checked)
+                ui.icon("check", box, m_theme.accent, 12.0f);
+            ui.text(util::fromUtf8(tab->layers[i].uiName.empty() ? tab->layers[i].name : tab->layers[i].uiName).c_str(), Ui::rect(row.left + 32, row.top, Ui::width(row) - 36, 32), 13.0f, m_theme.text);
+            if (ui.clicked(id.c_str(), row))
+                tab->layers[i].visible = !tab->layers[i].visible;
+            y += 32.0f;
+        }
+        break;
+    }
+    default: {
+        ui.text(L"Nothing to show for this document.", Ui::rect(m_rightPanelRect.left + 16, body.top, w - 32, 24), 12.0f, m_theme.textTertiary);
+        break;
+    }
+    }
+}
+
+// ---- view rail ------------------------------------------------------------------------------
+
+void Shell::drawViewRail()
+{
+    Ui& ui = *m_ui;
+    ui.fill(m_rail, m_theme.panelBg);
+    ui.fill(Ui::rect(m_railOnRight ? m_rail.left : m_rail.right - 1, m_rail.top, 1, Ui::height(m_rail)), m_theme.border);
+    DocumentTab* tab = activeTab();
+    if (!tab)
+        return;
+    const float cx = m_rail.left + kRailWidth * 0.5f;
+    float y = m_rail.top + 12.0f;
+    const float bw = 32.0f;
+
+    // Page field: 40 x 28, then the "label/number" caption below when the label differs.
+    const D2D_RECT_F pageField = Ui::rect(cx - 20, y, 40, 28);
+    m_pageFieldRect = pageField;
+    m_pageInputDirty = ui.isFocused("page");
+    if (m_pageInputDirty)
+        ui.fill(pageField, m_theme.fieldBg, 6.0f), ui.stroke(pageField, m_theme.textSecondary, 1.0f, 6.0f);
+    else
+        ui.fill(pageField, m_theme.fieldBg, 6.0f);
+    const bool submitted = ui.textField("page", pageField, m_pageInput, L"1");
+    if (submitted) {
+        int value = 0;
+        if (swscanf_s(m_pageInput.c_str(), L"%d", &value) == 1 && value >= 1)
+            goToPage(value - 1);
+        else {
+            // Try a page label ("iv", "A-3").
+            for (size_t i = 0; i < tab->labels.size(); ++i)
+                if (tab->labels[i] == util::wideToUtf8(m_pageInput)) {
+                    goToPage(static_cast<int>(i));
+                    break;
+                }
+        }
+        m_pageInputDirty = false;
+        m_ui->blur();
+    }
+    y += 30.0f;
+    // The caption under the field (pdfcraft chrome.rs `page_position`): the page's number and the
+    // count only when the field shows a label of its own; otherwise the count alone.
+    const int pageCount = std::max(0, tab->document->pageCount());
+    const std::string label = tab->document->pageLabel(tab->page);
+    const std::wstring position = (label.empty() || label == std::to_string(tab->page + 1) || tab->page >= pageCount)
+                                      ? std::to_wstring(pageCount)
+                                      : std::to_wstring(tab->page + 1) + L"/" + std::to_wstring(pageCount);
+    ui.text(position.c_str(), Ui::rect(m_rail.left + 4, y, kRailWidth - 8, 16), 11.0f, m_theme.textSecondary, false, DWRITE_TEXT_ALIGNMENT_CENTER);
+    y += 16.0f;
+    y += 4.0f;
+    auto railButton = [&](const char* id, const char* icon, CommandId cmd, bool selected = false) {
+        const D2D_RECT_F r = Ui::rect(cx - bw * 0.5f, y, bw, bw);
+        if (ui.iconButton(id, icon, r, m_theme.text, selected, kIconBar, 6.0f))
+            runCommand(cmd);
+        y += bw + 2.0f;
+    };
+    railButton("railprevview", "chevron-left", CommandId::ViewPreviousView);
+    railButton("railnextview", "chevron-right", CommandId::ViewNextView);
+    railButton("railprevpage", "chevron-up", CommandId::ViewPreviousPage);
+    railButton("railnextpage", "chevron-down", CommandId::ViewNextPage);
+    // Zoom field: "80 %".
+    const D2D_RECT_F zoomField = Ui::rect(cx - 23, y, 46, 28);      // "140%" must fit without an ellipsis
+    m_zoomFieldRect = zoomField;
+    if (!ui.isFocused("zoom"))
+        m_zoomInput = util::format(L"%.0f%%", std::round(m_zoomPercent));
+    ui.fill(zoomField, m_theme.fieldBg, 6.0f);
+    if (ui.textField("zoom", zoomField, m_zoomInput, L"100%")) {
+        float value = 0;
+        if (swscanf_s(m_zoomInput.c_str(), L"%f", &value) == 1 && value > 0)
+            setZoomPercent(value);
+        m_ui->blur();
+    }
+    y += 30.0f;
+    railButton("railzoomin", "zoom-in", CommandId::ViewZoomIn);
+    railButton("railzoomout", "zoom-out", CommandId::ViewZoomOut);
+    // Toggle fit (pdfcraft `view.fit_toggle`): Fit to width / Zoom to page level.
+    railButton("railfit", "maximize-2", CommandId::ViewFitToggle);
+    railButton("railrotate", "rotate-cw", CommandId::ViewRotateCw);
+    // Page display menu.
+    {
+        const D2D_RECT_F r = Ui::rect(cx - bw * 0.5f, y, bw, bw);
+        m_displayButtonRect = r;
+        const bool open = m_popup.has_value() && m_popup->menuIndex == 100;
+        if (open)
+            ui.fill(r, m_theme.pressed, 6.0f);
+        const char* iconName = tab->display == layout::Display::Single ? "file-text" : "columns-2";
+        if (ui.iconButton("raildisplay", iconName, r, m_theme.text, open, kIconBar, 6.0f))
+            openDisplayMenu();
+        y += bw + 2.0f;
+    }
+    // The rail's button names the side it moves the rail to (pdfcraft view_rail.rs); the side is
+    // kept in the settings.
+    if (ui.iconButton("railside", m_railOnRight ? "panel-left" : "panel-right", Ui::rect(cx - bw * 0.5f, y, bw, bw), m_theme.text, false, kIconBar, 6.0f)) {
+        m_railOnRight = !m_railOnRight;
+        m_settings.railOnRight = m_railOnRight;
+        settingsChanged();
+    }
+}
+
+// ---- page geometry helpers ------------------------------------------------------------------
+
+D2D_RECT_F Shell::pageRectOf(const DocumentTab& tab, int page) const
+{
+    // The page's rect of the frame's layout (content points) moved by the scroll offset.
+    const int count = tab.placed.count();
+    if (count == 0)
+        return Ui::rect(m_pageArea.left, m_pageArea.top, 0.0f, 0.0f);
+    page = std::clamp(page, 0, count - 1);
+    const layout::Rect& r = tab.placed.rects[static_cast<size_t>(page)];
+    return Ui::rect(m_pageArea.left - tab.scrollX + static_cast<float>(r.x0), m_pageArea.top - tab.scrollY + static_cast<float>(r.y0),
+                    static_cast<float>(r.width()), static_cast<float>(r.height()));
+}
+
+int Shell::pageUnder(const DocumentTab& tab, float x, float y, D2D_RECT_F& rect) const
+{
+    // The page whose shown part contains the point, content coordinates (layout.rs `page_at`,
+    // through `TextSelectTool::page_at`); the canvas around and between pages is no page.
+    if (x < m_pageArea.left || x >= m_pageArea.right || y < m_pageArea.top || y >= m_pageArea.bottom)
+        return -1;
+    const int page = tab.placed.empty() ? -1
+        : layout::pageAt(tab.placed, static_cast<double>(x) - m_pageArea.left + tab.scrollX, static_cast<double>(y) - m_pageArea.top + tab.scrollY);
+    if (page < 0)
+        return -1;
+    rect = pageRectOf(tab, page);
+    return page;
+}
+
+PageMap Shell::pageMapFor(const DocumentTab& tab, int page, const D2D_RECT_F& screen) const
+{
+    PageMap m;
+    m.screen = screen;
+    const geom::PageRect b = tab.document->pageBounds(page);
+    m.viewW = std::max(1.0f, b.width());
+    m.viewH = std::max(1.0f, b.height());
+    int rotation = tab.rotation % 360;
+    if (rotation < 0)
+        rotation += 360;
+    m.rotation = rotation;
+    const bool quarter = rotation == 90 || rotation == 270;
+    m.scale = Ui::width(screen) / (quarter ? m.viewH : m.viewW);
+    return m;
+}
+
+// ---- Pages panel: thumbnails ----------------------------------------------------------------
+
+void Shell::drawThumbnailsPanel(DocumentTab& tab, const D2D_RECT_F& body, float w)
+{
+    Ui& ui = *m_ui;
+    const int count = tab.document->pageCount();
+    const float tw = std::clamp(w - 48.0f, 80.0f, 200.0f);
+    const float x = m_rightPanelRect.left + (w - tw) * 0.5f;
+    // A thumbnail is `tw` wide and as tall as the page's own proportions make it.
+    const auto thumbHeight = [&](int p) {
+        const geom::PageRect b = tab.document->pageBounds(p);
+        return tw * std::max(1.0f, b.height()) / std::max(1.0f, b.width());
+    };
+    float contentH = 16.0f;
+    for (int p = 0; p < count; ++p)
+        contentH += thumbHeight(p) + 30.0f;
+    const float maxScroll = std::max(0.0f, contentH - Ui::height(body));
+    m_rightPanelScroll = std::clamp(m_rightPanelScroll - ui.wheelOver(body), 0.0f, maxScroll);
+    ui.pushClip(body);
+    float y = body.top + 8.0f - m_rightPanelScroll;
+    for (int p = 0; p < count; ++p) {
+        const float th = thumbHeight(p);
+        const float rowH = th + 30.0f;
+        if (y + rowH >= body.top && y <= body.bottom) {
+            const bool current = p == tab.page;
+            const std::string id = "thumb:" + std::to_string(p);
+            const bool clickedRow = ui.listRow(id.c_str(), Ui::rect(m_rightPanelRect.left + 8, y, w - 16, rowH), current);
+            const D2D_RECT_F r = Ui::rect(x, y + 4, tw, th);
+            ui.shadow(r, 1.0f);
+            ui.fill(r, m_theme.paper);
+            try {
+                const geom::PageRect b = tab.document->pageBounds(p);
+                const double ppp = static_cast<double>(tw) * m_scale / std::max(1.0f, b.width());
+                if (ID2D1Bitmap1* bmp = m_thumbs.get(m_graphics.dc(), *tab.document, p, ppp))
+                    m_graphics.dc()->DrawBitmap(bmp, &r, 1.0f, D2D1_INTERPOLATION_MODE_LINEAR, nullptr, nullptr);
+            } catch (const std::exception&) {
+                // The page box alone stands in for a page that fails to render.
+            }
+            const std::string label = tab.document->pageLabel(p);
+            const std::wstring text = util::fromUtf8(label.empty() ? std::to_string(p + 1) : label);
+            ui.text(text.c_str(), Ui::rect(x, y + th + 6, tw, 18), 11.0f, current ? m_theme.text : m_theme.textSecondary, current);
+            if (clickedRow && !current)
+                goToPage(p);
+        }
+        y += rowH;
+    }
+    ui.popClip();
+    ui.endScroll(body, contentH, m_rightPanelScroll);
+}
+
+} // namespace pdfbin

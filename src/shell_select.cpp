@@ -1,0 +1,526 @@
+// PDFbin - the Select tool's text selection: Shell side (see shell_select.h for the port's
+// sources). The gesture follows craft-libs `TextSelectTool::{press, drag, release}`; the
+// mapping of the text layer to the screen follows pdfcraft's `AppText`.
+#include "shell_select.h"
+#include "shell.h"
+#include "util.h"
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <utility>
+
+namespace pdfbin {
+
+using ui::Ui;
+
+namespace {
+
+// craft-libs `click_unit`: the glyphs `clicks` quick clicks select around `glyph` - 2 the word,
+// 3 the line, 4 or more the page.
+std::optional<text::GlyphRange> clickUnit(const text::PageText& t, int clicks, size_t glyph)
+{
+    if (clicks == 2)
+        return t.wordAt(glyph);
+    if (clicks == 3)
+        return t.lineAt(glyph);
+    if (clicks >= 4 && !t.empty())
+        return text::GlyphRange{ 0, t.size() };
+    return std::nullopt;
+}
+
+TextSelection makeRun(int page, int anchor, int headPage, int head) noexcept
+{
+    TextSelection s;
+    s.page = page;
+    s.anchor = anchor;
+    s.head = head;
+    s.headPage = headPage;
+    return s;
+}
+
+// A run's ends in reading order, first then last: (page, glyph) pairs compare in reading order
+// (craft-libs `reading_order`).
+std::pair<std::pair<int, int>, std::pair<int, int>> readingOrder(const TextSelection& s) noexcept
+{
+    const std::pair<int, int> anchor(s.page, s.anchor), head(s.headPage, s.head);
+    return anchor <= head ? std::pair{ anchor, head } : std::pair{ head, anchor };
+}
+
+// The glyphs of `rows` as the selection's rectangles and copy when the rows, not reading order,
+// give the run (craft-libs `rows_on` over pdfcraft `AppText::rows_between`): only a run on one
+// page whose drag ended past the end of its row has them. `endX` is in the text layer's view
+// space already (the page unturned), so no turn is undone here.
+std::optional<std::vector<size_t>> rowsOn(const text::PageText& layer, const TextSelection& s, int page)
+{
+    if (s.column || !s.hasEndX || s.page != page || s.headPage != page)
+        return std::nullopt;
+    return layer.visualBetween(static_cast<size_t>(s.anchor), static_cast<size_t>(s.head), s.endX);
+}
+
+} // namespace
+
+// ---- PageMap: the text layer's view space and the page as shown ---------------------------------
+
+void screenToView(const PageMap& m, float sx, float sy, float& vx, float& vy) noexcept
+{
+    // Screen DIPs -> shown points, then shown -> view (pdfcraft `AppText::to_view`; (w, h) is the
+    // view size, so for a quarter turn the shown page is h points wide).
+    const float px = (sx - m.screen.left) / m.scale;
+    const float py = (sy - m.screen.top) / m.scale;
+    const float w = m.viewW, h = m.viewH;
+    switch (m.rotation) {
+    case 90:
+        vx = py;
+        vy = h - px;
+        break;
+    case 180:
+        vx = w - px;
+        vy = h - py;
+        break;
+    case 270:
+        vx = w - py;
+        vy = px;
+        break;
+    default:
+        vx = px;
+        vy = py;
+        break;
+    }
+}
+
+void viewToScreen(const PageMap& m, float vx, float vy, float& sx, float& sy) noexcept
+{
+    // View -> shown points (pdfcraft `AppText::to_shown`: 90 turns the top-left to the top-right,
+    // i.e. clockwise, as the page bitmap is drawn), then -> screen DIPs.
+    const float w = m.viewW, h = m.viewH;
+    float px, py;
+    switch (m.rotation) {
+    case 90:
+        px = h - vy;
+        py = vx;
+        break;
+    case 180:
+        px = w - vx;
+        py = h - vy;
+        break;
+    case 270:
+        px = vy;
+        py = w - vx;
+        break;
+    default:
+        px = vx;
+        py = vy;
+        break;
+    }
+    sx = m.screen.left + px * m.scale;
+    sy = m.screen.top + py * m.scale;
+}
+
+D2D_RECT_F viewRectToScreen(const PageMap& m, float x0, float y0, float x1, float y1) noexcept
+{
+    float sx0 = 0, sy0 = 0, sx1 = 0, sy1 = 0;
+    viewToScreen(m, x0, y0, sx0, sy0);
+    viewToScreen(m, x1, y1, sx1, sy1);
+    return Ui::rect(std::min(sx0, sx1), std::min(sy0, sy1), std::fabs(sx1 - sx0), std::fabs(sy1 - sy0));
+}
+
+// ---- Shell: the gesture ------------------------------------------------------------------------------
+
+void Shell::clearSelection(DocumentTab& tab) noexcept
+{
+    tab.selection.reset();
+    tab.selectAll = false;
+    tab.gesture = TextSelectGesture{};
+}
+
+void Shell::noteClick()
+{
+    // Presses in quick succession at one spot count up (egui: 300 ms, 6 points): the second
+    // press selects the word, the third the line, the fourth the page.
+    const ULONGLONG now = GetTickCount64();
+    const bool quick = m_clickCount > 0 && (now - m_lastClickTick) <= 300 &&
+                       std::fabs(m_input.x - m_lastClickX) <= 6.0f && std::fabs(m_input.y - m_lastClickY) <= 6.0f;
+    m_clickCount = quick ? m_clickCount + 1 : 1;
+    m_lastClickTick = now;
+    m_lastClickX = m_input.x;
+    m_lastClickY = m_input.y;
+}
+
+void Shell::selectPress(DocumentTab& tab, int page, const PageMap& map, bool column, bool shift, int clicks)
+{
+    // craft-libs `TextSelectTool::press`. Off every page, or a page without text: nothing selected.
+    if (page < 0) {
+        clearSelection(tab);
+        return;
+    }
+    const std::shared_ptr<const text::PageText> layer = tab.document->textLayer(page);
+    if (!layer || layer->empty()) {
+        clearSelection(tab);
+        return;
+    }
+    float vx = 0, vy = 0;
+    screenToView(map, m_input.x, m_input.y, vx, vy);
+    const std::optional<TextSelection> before = tab.selection;
+    const int count = std::max(clicks, 1);
+    tab.selectAll = false;
+
+    TextSelectGesture gesture;
+    gesture.before = before;
+    gesture.clicks = count;
+    if (column) {
+        // The column is drawn from the pressed corner.
+        TextSelection s;
+        s.page = page;
+        s.column = true;
+        s.fromX = s.toX = vx;
+        s.fromY = s.toY = vy;
+        gesture.active = true;
+        gesture.page = page;
+        tab.gesture = gesture;
+        tab.selection = s;
+        return;
+    }
+    const std::optional<size_t> glyph = layer->glyphAt(vx, vy);
+    if (!glyph) {
+        clearSelection(tab);
+        return;
+    }
+    const int g = static_cast<int>(*glyph);
+    TextSelection start = makeRun(page, g, page, g);        // the run from the pressed glyph to itself
+    TextSelection selection = start;
+    if (count >= 2) {
+        // Two, three, four clicks: the word, the line, the page around the pressed glyph.
+        const std::optional<text::GlyphRange> unit = clickUnit(*layer, count, *glyph);
+        if (!unit || unit->empty()) {
+            clearSelection(tab);
+            return;
+        }
+        selection = makeRun(page, static_cast<int>(unit->first), page, static_cast<int>(unit->end) - 1);
+    } else if (shift && before && !before->column) {
+        // Shift-click extends the previous run from its anchor onto this page.
+        start = makeRun(before->page, before->anchor, page, g);
+        selection = start;
+    }
+    gesture.active = true;
+    gesture.page = start.page;
+    gesture.origin = start.anchor;
+    tab.gesture = gesture;
+    tab.selection = selection;
+}
+
+std::optional<TextSelection> Shell::unitRun(const DocumentTab& tab, const TextSelectGesture& g, int headPage, int hit, std::optional<float> endX) const
+{
+    // craft-libs `unit_run`: the run a 2-, 3- or 4-click drag selects from the unit pressed to
+    // the unit reached, whole units both ways in (page, glyph) order; the page unit stays on its page.
+    if (g.clicks < 2)
+        return std::nullopt;
+    const int page = g.page;
+    const std::shared_ptr<const text::PageText> startText = tab.document->textLayer(page);
+    if (!startText)
+        return std::nullopt;
+    const text::PageText& text = *startText;
+    const std::optional<text::GlyphRange> unit = clickUnit(text, g.clicks, static_cast<size_t>(g.origin));
+    if (!unit || unit->empty())
+        return std::nullopt;
+    if (g.clicks >= 4)
+        return makeRun(page, static_cast<int>(unit->first), page, static_cast<int>(unit->end) - 1);
+    text::GlyphRange reached{ static_cast<size_t>(hit), static_cast<size_t>(hit) + 1 };
+    if (const std::shared_ptr<const text::PageText> headText = tab.document->textLayer(headPage)) {
+        if (const std::optional<text::GlyphRange> r = clickUnit(*headText, g.clicks, static_cast<size_t>(hit)); r && !r->empty())
+            reached = *r;
+    }
+    // Both units on one page and the pointer's place on its row known: when the drag went along
+    // the rows (a table read row by row, `rows_between`), the run is from the left unit's start to
+    // the right one's end - or back - by where the pointer ended, and the rows give its text.
+    if (headPage == page && endX && std::isfinite(*endX)) {
+        // A unit's outer glyphs with their line rectangles, left one first.
+        const auto outer = [&](const text::GlyphRange& range) -> std::optional<std::pair<std::pair<size_t, geom::PageRect>, std::pair<size_t, geom::PageRect>>> {
+            const size_t first = range.first, last = range.end >= 1 ? range.end - 1 : 0;
+            const std::vector<geom::PageRect> a = text.lineRects(first, first + 1);
+            const std::vector<geom::PageRect> b = text.lineRects(last, last + 1);
+            if (a.empty() || b.empty())
+                return std::nullopt;
+            const geom::PageRect& ra = a[0];
+            const geom::PageRect& rb = b[0];
+            if ((ra.x0 + ra.x1) <= (rb.x0 + rb.x1))
+                return std::pair{ std::pair{ first, ra }, std::pair{ last, rb } };
+            return std::pair{ std::pair{ last, rb }, std::pair{ first, ra } };
+        };
+        const auto u = outer(*unit);
+        const auto r = outer(reached);
+        if (u && r) {
+            const auto& [left, right] = *u;
+            const auto& [toLeft, toRight] = *r;
+            const float dy = (toLeft.second.y0 + toLeft.second.y1) - (left.second.y0 + left.second.y1);
+            const float later = std::fabs(dy) > std::min(left.second.y1 - left.second.y0, toLeft.second.y1 - toLeft.second.y0)
+                                    ? dy > 0.0f
+                                    : (toLeft.second.x0 + toLeft.second.x1) >= (left.second.x0 + left.second.x1);
+            const size_t anchor = later ? left.first : right.first;
+            const size_t head = later ? toRight.first : toLeft.first;
+            if (text.visualBetween(anchor, head, endX)) {
+                TextSelection span = makeRun(page, static_cast<int>(anchor), headPage, static_cast<int>(head));
+                span.hasEndX = true;
+                span.endX = *endX;
+                return span;
+            }
+        }
+    }
+    if (std::pair(headPage, static_cast<int>(reached.first)) < std::pair(page, static_cast<int>(unit->first)))
+        return makeRun(page, static_cast<int>(unit->end) - 1, headPage, static_cast<int>(reached.first));     // dragged backward
+    if (headPage == page)
+        return makeRun(page, static_cast<int>(unit->first), page, std::max(static_cast<int>(reached.end) - 1, static_cast<int>(unit->end) - 1));
+    return makeRun(page, static_cast<int>(unit->first), headPage, static_cast<int>(reached.end) - 1);
+}
+
+void Shell::selectDrag(DocumentTab& tab, int page, const PageMap& map)
+{
+    // craft-libs `TextSelectTool::drag`: `page` / `map` are the page the pointer maps on - the
+    // gesture's own page for a column, the page under the pointer for a run.
+    TextSelectGesture& g = tab.gesture;
+    if (!g.active || !tab.selection)
+        return;
+    g.dragged = true;
+    float vx = 0, vy = 0;
+    screenToView(map, m_input.x, m_input.y, vx, vy);
+    if (tab.selection->column) {
+        tab.selection->toX = vx;
+        tab.selection->toY = vy;
+        return;
+    }
+    if (tab.selection->page != g.page)
+        return;
+    // Off every page, or over a page whose text cannot be read: the selection keeps its last value.
+    const std::shared_ptr<const text::PageText> layer = tab.document->textLayer(page);
+    if (!layer)
+        return;
+    const std::optional<size_t> hit = layer->glyphAt(vx, vy);
+    if (!hit)
+        return;
+    const int h = static_cast<int>(*hit);
+    std::optional<TextSelection> span = unitRun(tab, g, page, h, vx);
+    if (!span)
+        span = makeRun(tab.selection->page, tab.selection->anchor, page, h);   // `TextSpan::run(anchor, placed.page, hit)`
+    tab.selection = *span;
+}
+
+void Shell::selectRelease(DocumentTab& tab)
+{
+    if (!tab.gesture.active)
+        return;
+    TextSelectGesture& g = tab.gesture;
+    // craft-libs `release`: a drag ends where the pointer let go, so the last position counts.
+    if (g.dragged) {
+        D2D_RECT_F overRect{};
+        if (tab.selection && tab.selection->column)
+            selectDrag(tab, g.page, pageMapFor(tab, g.page, pageRectOf(tab, g.page)));
+        else if (const int over = pageUnder(tab, m_input.x, m_input.y, overRect); over >= 0)
+            selectDrag(tab, over, pageMapFor(tab, over, overRect));
+    }
+    // A Shift-click that did not drag, after a column, clears it (`column_click`).
+    if (!g.dragged && g.clicks == 1 && g.before && g.before->column && (GetKeyState(VK_SHIFT) & 0x8000) != 0) {
+        tab.selection.reset();
+        tab.gesture = TextSelectGesture{};
+        return;
+    }
+    if (tab.selection && tab.selection->column) {
+        // A column that selected nothing (a click on empty space with Alt) clears.
+        const std::shared_ptr<const text::PageText> layer = tab.document->textLayer(tab.selection->page);
+        if (!layer || layer->glyphsIn(tab.selection->fromX, tab.selection->fromY, tab.selection->toX, tab.selection->toY).empty())
+            tab.selection.reset();
+    } else if (tab.selection && tab.gesture.clicks == 1 && tab.gesture.page == tab.selection->page &&
+               tab.selection->headPage == tab.gesture.page && tab.selection->head != tab.gesture.origin) {
+        // craft-libs `released_past_row`: a plain drag that moved on its page keeps where on its
+        // row the pointer let go, for the rows it went along (`rows_between`).
+        D2D_RECT_F rect{};
+        const int under = pageUnder(tab, m_input.x, m_input.y, rect);
+        if (under == tab.gesture.page) {
+            float vx = 0, vy = 0;
+            screenToView(pageMapFor(tab, under, rect), m_input.x, m_input.y, vx, vy);
+            if (std::isfinite(vx)) {
+                tab.selection->hasEndX = true;
+                tab.selection->endX = vx;
+            }
+        }
+    }
+    tab.gesture = TextSelectGesture{};
+}
+
+// ---- Shell: painting and text ----------------------------------------------------------------------
+
+void Shell::paintSelection(Ui& ui, const DocumentTab& tab, int page, const PageMap& map)
+{
+    // craft-libs `paint_marks`: the selection's rectangles on this page, one fill per line piece;
+    // the column's rectangle outlined while it is dragged.
+    if (!tab.document || !tab.selection)
+        return;
+    const TextSelection& s = *tab.selection;
+    std::vector<geom::PageRect> rects;
+    if (s.column) {
+        if (page != s.page)
+            return;
+        const std::shared_ptr<const text::PageText> layer = tab.document->textLayer(page);
+        if (!layer)
+            return;
+        rects = layer->glyphRects(layer->glyphsIn(s.fromX, s.fromY, s.toX, s.toY));
+    } else {
+        const auto [first, last] = readingOrder(s);
+        // The ends may be stale (a document with fewer pages since): every page is clamped to the
+        // document, as every glyph index below is clamped to its page.
+        const int pageCount = tab.document->pageCount();
+        if (page < 0 || page >= pageCount || page < first.first || page > last.first)
+            return;
+        const std::shared_ptr<const text::PageText> layer = tab.document->textLayer(page);
+        if (!layer)
+            return;
+        // The indices may be stale: every one is clamped to the page.
+        const int count = static_cast<int>(layer->size());
+        if (const std::optional<std::vector<size_t>> rows = rowsOn(*layer, s, page)) {
+            rects = layer->glyphRects(*rows);
+            for (const geom::PageRect& r : rects)
+                ui.fill(viewRectToScreen(map, r.x0, r.y0, r.x1, r.y1), m_theme.selection, 1.0f);
+            return;
+        }
+        const int from = page == first.first ? std::min(first.second, count) : 0;
+        const int to = page == last.first ? std::min(last.second + 1, count) : count;
+        if (from >= to)
+            return;
+        rects = layer->lineRects(static_cast<size_t>(from), static_cast<size_t>(to));
+    }
+    for (const geom::PageRect& r : rects)
+        ui.fill(viewRectToScreen(map, r.x0, r.y0, r.x1, r.y1), m_theme.selection, 1.0f);
+    if (tab.gesture.active && s.column && tab.gesture.page == page)
+        ui.stroke(viewRectToScreen(map, s.fromX, s.fromY, s.toX, s.toY), m_theme.accent, 1.0f, 1.0f);
+}
+
+std::string Shell::selectionText(const DocumentTab& tab, const TextSelection& s) const
+{
+    // craft-libs `TextSelection::text`: the covered pages' parts joined with newlines. A page
+    // whose text cannot be read does not hold the copy back.
+    std::string out;
+    const auto append = [&out](const std::string& part) {
+        if (part.empty())
+            return;
+        if (!out.empty())
+            out += '\n';
+        out += part;
+    };
+    if (s.column) {
+        const std::shared_ptr<const text::PageText> layer = tab.document->textLayer(s.page);
+        if (layer)
+            append(layer->columnText(layer->glyphsIn(s.fromX, s.fromY, s.toX, s.toY)));
+        return out;
+    }
+    const auto [first, last] = readingOrder(s);
+    const int pageCount = tab.document->pageCount();
+    for (int page = std::max(first.first, 0), end = std::min(last.first, pageCount - 1); page <= end; ++page) {
+        const std::shared_ptr<const text::PageText> layer = tab.document->textLayer(page);
+        if (!layer)
+            continue;
+        if (const std::optional<std::vector<size_t>> rows = rowsOn(*layer, s, page)) {
+            append(layer->columnText(*rows));       // a table's rows: tab-separated cells, as a column's
+            continue;
+        }
+        const int count = static_cast<int>(layer->size());
+        const int from = page == first.first ? std::min(first.second, count) : 0;
+        const int to = page == last.first ? std::min(last.second + 1, count) : count;
+        if (from >= to)
+            continue;
+        append(layer->textOf(static_cast<size_t>(from), static_cast<size_t>(to)));
+    }
+    return out;
+}
+
+bool Shell::nudgeSelection(bool forward, bool horizontal)
+{
+    // craft-libs `TextSelectTool::key` (`ToolKey::Nudge` with Shift): the head moves on its own
+    // page and stops at that page's first and last glyph - a line up or down at the same distance
+    // from the line's start, a glyph sideways (a word with Alt). The new run has no `endX`.
+    DocumentTab* tab = activeTab();
+    if (!tab || !tab->document || !tab->selection || tab->selection->column || m_tool != Tool::Select)
+        return false;
+    const std::shared_ptr<const text::PageText> layer = tab->document->textLayer(tab->selection->headPage);
+    if (!layer || layer->empty())
+        return false;
+    const size_t count = layer->size();
+    const size_t head = static_cast<size_t>(std::clamp(tab->selection->head, 0, static_cast<int>(count) - 1));
+    const size_t moved = horizontal ? ((GetKeyState(VK_MENU) & 0x8000) ? layer->wordStep(head, forward) : forward ? head + 1 : head - 1)
+                                   : layer->lineStep(head, forward);
+    tab->selection = makeRun(tab->selection->page, tab->selection->anchor, tab->selection->headPage, static_cast<int>(std::min(moved, count - 1)));
+    return true;
+}
+
+std::string Shell::documentText(const DocumentTab& tab) const
+{
+    // pdfcraft `whole_text`: the document's text in page order, one page after another on new lines.
+    std::string out;
+    const int count = tab.document->pageCount();
+    for (int p = 0; p < count; ++p) {
+        const std::shared_ptr<const text::PageText> layer = tab.document->textLayer(p);
+        if (!layer)
+            continue;
+        const std::string part = layer->plainText();
+        if (part.empty())
+            continue;
+        if (!out.empty())
+            out += '\n';
+        out += part;
+    }
+    return out;
+}
+
+void Shell::selectAllText()
+{
+    // pdfcraft `select_all`: a continuous view of several pages selects the whole document (read
+    // when copied, nothing painted); otherwise the current page, every glyph of it.
+    DocumentTab* tab = activeTab();
+    if (!tab || !tab->document || !tab->document->isOpen() || tab->document->pageCount() == 0)
+        return;
+    const bool continuous = tab->continuous;
+    tab->gesture = TextSelectGesture{};
+    if (continuous && tab->document->pageCount() > 1) {
+        tab->selection.reset();
+        tab->selectAll = true;
+        return;
+    }
+    tab->selectAll = false;
+    const std::shared_ptr<const text::PageText> layer = tab->document->textLayer(tab->page);
+    if (!layer || layer->empty()) {
+        tab->selection.reset();
+        return;
+    }
+    tab->selection = makeRun(tab->page, 0, tab->page, static_cast<int>(layer->size()) - 1);
+}
+
+void Shell::copySelection()
+{
+    // pdfcraft `DocumentCopyJob::of_selection`: the selection's text, or the document's after Select All.
+    DocumentTab* tab = activeTab();
+    if (!tab)
+        return;
+    std::string utf8;
+    if (tab->selectAll)
+        utf8 = documentText(*tab);
+    else if (tab->selection)
+        utf8 = selectionText(*tab, *tab->selection);
+    if (utf8.empty())
+        return;
+    const std::wstring text = util::fromUtf8(utf8);
+    const size_t bytes = (text.size() + 1) * sizeof(wchar_t);
+    HGLOBAL memory = GlobalAlloc(GMEM_MOVEABLE, bytes);
+    if (!memory)
+        return;
+    if (void* p = GlobalLock(memory)) {
+        std::memcpy(p, text.c_str(), bytes);
+        GlobalUnlock(memory);
+    }
+    if (OpenClipboard(m_hwnd)) {
+        EmptyClipboard();
+        SetClipboardData(CF_UNICODETEXT, memory);       // the clipboard owns the memory now
+        CloseClipboard();
+        toast(util::format(L"Copied %d characters to the clipboard.", static_cast<int>(text.size())));
+    } else {
+        GlobalFree(memory);
+    }
+}
+
+} // namespace pdfbin

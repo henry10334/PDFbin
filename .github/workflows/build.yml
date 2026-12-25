@@ -1,0 +1,116 @@
+# Build PDFbin + MuPDF (Release x64) and the Inno Setup installer on GitHub Actions.
+#
+# MuPDF 1.29.0 sources are vendored in third_party\mupdf (with its bundled libraries),
+# so this workflow downloads nothing but the runner tooling. The committed project
+# files target toolset v145 (Visual Studio 2026); the "Align toolsets" step rewrites
+# them to whatever MSVC the runner actually has (v145 on a VS 2026 image, v143 on a
+# VS 2022 image) so the same workflow builds on either.
+#
+# Artifacts: the installer (build\installer\PDFbin-Setup-*.exe) on every run, plus a
+# GitHub Release with the installer attached when a v* tag is pushed.
+
+name: Build PDFbin
+
+on:
+  push:
+    branches: ['**']
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write # only used by the tag-release step
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      CONFIGURATION: Release
+      PLATFORM: x64
+    steps:
+      - name: Check out source (MuPDF is vendored in third_party\mupdf)
+        uses: actions/checkout@v4
+
+      - name: Set up MSBuild (newest Visual Studio on the runner)
+        uses: microsoft/setup-msbuild@v2
+
+      - name: Sanity-check the vendored MuPDF sources
+        shell: pwsh
+        run: |
+          if (-not (Test-Path 'third_party\mupdf\platform\win32\mupdf.sln')) {
+            throw "third_party\mupdf\platform\win32\mupdf.sln is missing. The MuPDF sources bundled with this source snapshot were not pushed - check .gitignore / git status before pushing."
+          }
+          msbuild -version
+
+      - name: Align project toolsets to the runner's MSVC
+        shell: pwsh
+        run: |
+          $roots = @("${env:ProgramFiles(x86)}\Microsoft Visual Studio", "$env:ProgramFiles\Microsoft Visual Studio")
+          $toolset = $null
+          foreach ($root in $roots) {
+            if (Test-Path (Join-Path $root '18')) { $toolset = 'v145'; break }
+            if (Test-Path (Join-Path $root '17')) { $toolset = 'v143' }
+          }
+          if (-not $toolset) { throw "No Visual Studio 2022/2026 installation found on this runner." }
+          Write-Host "Aligning <PlatformToolset> to $toolset in PDFbin + MuPDF project files"
+          $files = @((Resolve-Path 'src\PDFbin.vcxproj').Path)
+          $files += Get-ChildItem 'third_party\mupdf\platform\win32\*.vcxproj','third_party\mupdf\platform\win32\*.props' -File | ForEach-Object FullName
+          foreach ($f in $files) {
+            $t = [IO.File]::ReadAllText($f)
+            $u = [regex]::Replace($t, '<PlatformToolset>v1[0-9][0-9]</PlatformToolset>', "<PlatformToolset>$toolset</PlatformToolset>")
+            if ($u -ne $t) { [IO.File]::WriteAllText($f, $u) }
+          }
+
+      - name: Build MuPDF libraries (libmupdf and friends, Release x64)
+        shell: pwsh
+        run: msbuild third_party\mupdf\platform\win32\mupdf.sln /m /p:Configuration=$env:CONFIGURATION /p:Platform=$env:PLATFORM /t:libmupdf /v:m /nologo
+
+      - name: Build PDFbin (Release x64)
+        shell: pwsh
+        run: msbuild PDFbin.sln /m /p:Configuration=$env:CONFIGURATION /p:Platform=$env:PLATFORM /v:m /nologo
+
+      - name: Install Inno Setup 6
+        shell: pwsh
+        run: choco install innosetup -y --no-progress
+
+      - name: Build the installer
+        shell: pwsh
+        run: |
+          $candidates = @(
+            "$env:LocalAppData\Programs\Inno Setup 6\ISCC.exe",
+            "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+            "$env:ProgramFiles\Inno Setup 6\ISCC.exe"
+          )
+          $iscc = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $iscc) { throw "ISCC.exe (Inno Setup 6) not found after the chocolatey install." }
+          & $iscc installer\PDFbin.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-ChildItem build\installer\*.exe | Select-Object Name, Length
+
+      - name: Upload installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: PDFbin-installer
+          path: build/installer/*.exe
+          if-no-files-found: error
+
+      - name: Upload portable build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: PDFbin-portable-x64
+          path: |
+            build/x64/Release/PDFbin.exe
+            build/x64/Release/*.dll
+          if-no-files-found: warn
+
+      - name: Attach installer to a GitHub Release (tags only)
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: build/installer/*.exe
+          generate_release_notes: true

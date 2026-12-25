@@ -1,0 +1,235 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup Label="ProjectConfigurations">
+    <ProjectConfiguration Include="Debug|x64">
+      <Configuration>Debug</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Release|x64">
+      <Configuration>Release</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+  </ItemGroup>
+  <PropertyGroup Label="Globals">
+    <VCProjectVersion>18.0</VCProjectVersion>
+    <ProjectGuid>{7C2E9A41-6B8D-4F3A-9E21-2D5A8C4B7F90}</ProjectGuid>
+    <RootNamespace>PDFbin</RootNamespace>
+    <ProjectName>PDFbin</ProjectName>
+    <!-- "10.0" = the newest installed Windows SDK. -->
+    <WindowsTargetPlatformVersion>10.0</WindowsTargetPlatformVersion>
+    <Keyword>Win32Proj</Keyword>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'" Label="Configuration">
+    <ConfigurationType>Application</ConfigurationType>
+    <!-- The toolset of Visual Studio 2026. Without this line MSBuild falls back to the
+         legacy default v100 (Visual Studio 2010), which is not installed. -->
+    <PlatformToolset>v145</PlatformToolset>
+    <UseDebugLibraries>true</UseDebugLibraries>
+    <CharacterSet>Unicode</CharacterSet>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'" Label="Configuration">
+    <ConfigurationType>Application</ConfigurationType>
+    <!-- The toolset of Visual Studio 2026. Without this line MSBuild falls back to the
+         legacy default v100 (Visual Studio 2010), which is not installed. -->
+    <PlatformToolset>v145</PlatformToolset>
+    <UseDebugLibraries>false</UseDebugLibraries>
+    <WholeProgramOptimization>true</WholeProgramOptimization>
+    <CharacterSet>Unicode</CharacterSet>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+  <ImportGroup Label="ExtensionSettings">
+  </ImportGroup>
+  <ImportGroup Label="Shared">
+  </ImportGroup>
+  <ImportGroup Label="PropertySheets" Condition="'$(Platform)'=='x64'">
+    <Import Project="$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props" Condition="exists('$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props')" Label="LocalAppDataPlatform" />
+  </ImportGroup>
+  <PropertyGroup Label="UserMacros">
+    <!-- MuPDF lives in third_party\mupdf and is built once with its own solution
+         (docs\MUPDF_INTEGRATION.md). Its libmupdf project is a static library that is
+         linked together with the sibling libraries it references; building libmupdf produces
+         all of them in platform\win32\x64\Release (names verified against MuPDF 1.28.7). -->
+    <MuPdfRoot>$(SolutionDir)third_party\mupdf\</MuPdfRoot>
+    <MuPdfInclude>$(MuPdfRoot)include</MuPdfInclude>
+    <!-- Use the library built for the current configuration; a Debug build of PDFbin falls back
+         to the Release library when no Debug library was built (fine in practice: PDFbin and
+         MuPDF never hand each other memory to free). -->
+    <MuPdfLibDir Condition="Exists('$(MuPdfRoot)platform\win32\$(Platform)\$(Configuration)\libmupdf.lib')">$(MuPdfRoot)platform\win32\$(Platform)\$(Configuration)\</MuPdfLibDir>
+    <MuPdfLibDir Condition="!Exists('$(MuPdfRoot)platform\win32\$(Platform)\$(Configuration)\libmupdf.lib')">$(MuPdfRoot)platform\win32\$(Platform)\Release\</MuPdfLibDir>
+    <MuPdfLib>libmupdf.lib</MuPdfLib>
+    <MuPdfLibs>libmupdf.lib;libthirdparty.lib;libharfbuzz.lib;libextract.lib;libmubarcode.lib;libzxing.lib;libpkcs7.lib;libresources.lib;libtesseract.lib;libleptonica.lib</MuPdfLibs>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
+    <OutDir>$(SolutionDir)build\$(Platform)\$(Configuration)\</OutDir>
+    <IntDir>$(SolutionDir)build\obj\$(ProjectName)\$(Platform)\$(Configuration)\</IntDir>
+    <TargetName>PDFbin</TargetName>
+    <LinkIncremental>true</LinkIncremental>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
+    <OutDir>$(SolutionDir)build\$(Platform)\$(Configuration)\</OutDir>
+    <IntDir>$(SolutionDir)build\obj\$(ProjectName)\$(Platform)\$(Configuration)\</IntDir>
+    <TargetName>PDFbin</TargetName>
+    <LinkIncremental>false</LinkIncremental>
+  </PropertyGroup>
+  <!-- Settings shared by both configurations. -->
+  <ItemDefinitionGroup>
+    <ClCompile>
+      <WarningLevel>Level4</WarningLevel>
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <ConformanceMode>true</ConformanceMode>
+      <LanguageStandard>stdcpp20</LanguageStandard>
+      <LanguageStandard_C>stdc17</LanguageStandard_C>
+      <MultiProcessorCompilation>true</MultiProcessorCompilation>
+      <ExceptionHandling>Sync</ExceptionHandling>
+      <PreprocessorDefinitions>_WIN32_WINNT=0x0A00;WIN32_LEAN_AND_MEAN;NOMINMAX;UNICODE;_UNICODE;_CRT_SECURE_NO_WARNINGS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories>$(ProjectDir);$(MuPdfInclude);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <!-- /wd4611: MuPDF's fz_try uses setjmp; the C++ discipline that keeps it safe is in
+           src/engine/mupdf_raii.h. -->
+      <AdditionalOptions>/utf-8 /wd4611 %(AdditionalOptions)</AdditionalOptions>
+      <DebugInformationFormat>ProgramDatabase</DebugInformationFormat>
+    </ClCompile>
+    <Link>
+      <SubSystem>Windows</SubSystem>
+      <GenerateDebugInformation>true</GenerateDebugInformation>
+      <!-- $(MuPdfLibDir): the libraries built for our configuration (or Release as the
+           fallback, see UserMacros). The Release folder is always searched as well because
+           MuPDF's solution pins its libresources project (embedded fonts/ICC) to Release|x64,
+           so libresources.lib is only ever produced there. -->
+      <AdditionalLibraryDirectories>$(MuPdfLibDir);$(MuPdfRoot)platform\win32\$(Platform)\Release\;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
+      <AdditionalDependencies>$(MuPdfLibs);d2d1.lib;dwrite.lib;d3d11.lib;dxgi.lib;dxguid.lib;dwmapi.lib;comctl32.lib;shell32.lib;ole32.lib;oleaut32.lib;uuid.lib;user32.lib;gdi32.lib;advapi32.lib;shlwapi.lib;windowscodecs.lib;%(AdditionalDependencies)</AdditionalDependencies>
+    </Link>
+    <ResourceCompile>
+      <AdditionalIncludeDirectories>$(ProjectDir);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <PreprocessorDefinitions>_UNICODE;UNICODE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <Culture>0x0409</Culture>
+    </ResourceCompile>
+    <PreBuildEvent>
+      <Message>Checking for the MuPDF static library: $(MuPdfLibDir)$(MuPdfLib)</Message>
+      <Command>if not exist "$(MuPdfLibDir)$(MuPdfLib)" (echo. &amp; echo ERROR: $(MuPdfLibDir)$(MuPdfLib) not found - MuPDF has not been built. &amp; echo Build it once: open third_party\mupdf\platform\win32\mupdf.sln in Visual Studio, accept the retarget prompt, choose Release and x64, right-click libmupdf and Build. &amp; echo Step by step: docs\BUILDING_VS2026.md or docs\MUPDF_INTEGRATION.md. &amp; exit 1)</Command>
+    </PreBuildEvent>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
+    <ClCompile>
+      <Optimization>Disabled</Optimization>
+      <PreprocessorDefinitions>_DEBUG;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <RuntimeLibrary>MultiThreadedDebugDLL</RuntimeLibrary>
+      <WholeProgramOptimization>false</WholeProgramOptimization>
+    </ClCompile>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
+    <ClCompile>
+      <Optimization>MaxSpeed</Optimization>
+      <IntrinsicFunctions>true</IntrinsicFunctions>
+      <FavorSizeOrSpeed>Speed</FavorSizeOrSpeed>
+      <PreprocessorDefinitions>NDEBUG;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <FunctionLevelLinking>true</FunctionLevelLinking>
+      <RuntimeLibrary>MultiThreadedDLL</RuntimeLibrary>
+    </ClCompile>
+    <Link>
+      <EnableCOMDATFolding>true</EnableCOMDATFolding>
+      <OptimizeReferences>true</OptimizeReferences>
+    </Link>
+    <!-- App-local deployment of the Visual C++ runtime: copy the four runtime DLLs next to the
+         exe so the installer (installer\PDFbin.iss) ships a self-contained program folder.
+         $(VCToolsRedistDir) and the Microsoft.VC<toolset>.CRT folder name are defined by the
+         VS build files; the "if exist" keeps the build green on machines without the redist. -->
+    <PostBuildEvent>
+      <Message>Copying the Visual C++ runtime DLLs (app-local deployment)</Message>
+      <Command>if exist "$(VCToolsRedistDir)$(Platform)\Microsoft.VC$(PlatformToolset).CRT\msvcp140.dll" xcopy /y /d "$(VCToolsRedistDir)$(Platform)\Microsoft.VC$(PlatformToolset).CRT\*.dll" "$(OutDir)"</Command>
+    </PostBuildEvent>
+  </ItemDefinitionGroup>
+  <ItemGroup>
+    <ClInclude Include="version.h" />
+    <ClInclude Include="resource.h" />
+    <ClInclude Include="messages.h" />
+    <ClInclude Include="util.h" />
+    <ClInclude Include="shell.h" />
+    <ClInclude Include="shell_select.h" />
+    <ClInclude Include="shell_internal.h" />
+    <ClInclude Include="page_cache.h" />
+    <ClInclude Include="engine\mupdf_raii.h" />
+    <ClInclude Include="engine\impl.h" />
+    <ClInclude Include="engine\organize.h" />
+    <ClInclude Include="engine\pagewrite.h" />
+    <ClInclude Include="engine\icc_profile.h" />
+    <ClInclude Include="engine\document.h" />
+    <ClInclude Include="core\geom\geom.h" />
+    <ClInclude Include="core\geom\place.h" />
+    <ClInclude Include="core\model\page_attributes.h" />
+    <ClInclude Include="core\settings.h" />
+    <ClInclude Include="core\text\text_page.h" />
+    <ClInclude Include="core\text\field_edit.h" />
+    <ClInclude Include="core\app_settings.h" />
+    <ClInclude Include="core\layout\page_layout.h" />
+    <ClInclude Include="core\find\find_matches.h" />
+    <ClInclude Include="ui\ui.h" />
+    <ClInclude Include="ui\graphics.h" />
+    <ClInclude Include="ui\theme.h" />
+    <ClInclude Include="ui\icon.h" />
+    <ClInclude Include="ui\icons_data.h" />
+    <ClInclude Include="ui\svg_shapes.h" />
+    <ClInclude Include="ui\svg_geometry.h" />
+    <ClInclude Include="ui\catalog.h" />
+    <ClInclude Include="ui\menus.h" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="main.cpp" />
+    <ClCompile Include="util.cpp" />
+    <ClCompile Include="shell.cpp" />
+    <ClCompile Include="shell_draw.cpp" />
+    <ClCompile Include="shell_page.cpp" />
+    <ClCompile Include="shell_views.cpp" />
+    <ClCompile Include="shell_cmds.cpp" />
+    <ClCompile Include="shell_select.cpp" />
+    <ClCompile Include="page_cache.cpp" />
+    <ClCompile Include="engine\document.cpp" />
+    <ClCompile Include="engine\save.cpp" />
+    <ClCompile Include="engine\edit.cpp" />
+    <ClCompile Include="engine\create.cpp" />
+    <ClCompile Include="engine\pages_import.cpp" />
+    <ClCompile Include="engine\dedupe.cpp" />
+    <ClCompile Include="engine\labels.cpp" />
+    <ClCompile Include="engine\extract.cpp" />
+    <ClCompile Include="engine\outline_edit.cpp" />
+    <ClCompile Include="engine\xmp.cpp" />
+    <ClCompile Include="engine\attachments.cpp" />
+    <ClCompile Include="engine\review.cpp" />
+    <ClCompile Include="engine\redact_sign.cpp" />
+    <ClCompile Include="engine\edit_content.cpp" />
+    <ClCompile Include="engine\export.cpp" />
+    <ClCompile Include="core\geom\geom.cpp" />
+    <ClCompile Include="core\geom\place.cpp" />
+    <ClCompile Include="core\text\text_page.cpp" />
+    <ClCompile Include="core\text\field_edit.cpp" />
+    <ClCompile Include="core\model\page_attributes.cpp" />
+    <ClCompile Include="core\settings.cpp" />
+    <ClCompile Include="core\app_settings.cpp" />
+    <ClCompile Include="core\layout\page_layout.cpp" />
+    <ClCompile Include="core\find\find_matches.cpp" />
+    <ClCompile Include="ui\ui.cpp" />
+    <ClCompile Include="ui\graphics.cpp" />
+    <ClCompile Include="ui\theme.cpp" />
+    <ClCompile Include="ui\icon.cpp" />
+    <ClCompile Include="ui\svg_shapes.cpp" />
+    <ClCompile Include="ui\svg_geometry.cpp" />
+    <ClCompile Include="ui\catalog.cpp" />
+    <ClCompile Include="ui\menus.cpp" />
+  </ItemGroup>
+  <ItemGroup>
+    <ResourceCompile Include="PDFbin.rc" />
+    <Manifest Include="PDFbin.manifest" />
+    <Image Include="..\assets\pdfbin.ico" />
+    <None Include="..\CHANGELOG.md" />
+    <None Include="..\README.md" />
+    <None Include="..\docs\MUPDF_INTEGRATION.md" />
+    <None Include="..\docs\PORTING_LEDGER.md" />
+    <None Include="..\docs\VERSIONING.md" />
+    <None Include="..\installer\PDFbin.iss" />
+    <None Include="..\tools\make_installer.cmd" />
+    <None Include="..\tools\retarget_mupdf.cmd" />
+    <None Include="..\docs\UI_SPEC.md" />
+    <None Include="..\tools\fetch_icons.py" />
+  </ItemGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+</Project>

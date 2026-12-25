@@ -1,0 +1,267 @@
+#include "ui/menus.h"
+
+namespace pdfbin::ui {
+
+namespace {
+
+MenuItem item(const wchar_t* label, CommandId command, const wchar_t* shortcut = nullptr)
+{
+    MenuItem m;
+    m.label = label;
+    m.command = command;
+    m.shortcut = shortcut;
+    return m;
+}
+
+MenuItem sep()
+{
+    return MenuItem{};
+}
+
+MenuItem menu(const wchar_t* title, std::vector<MenuItem> items)
+{
+    MenuItem m;
+    m.label = title;
+    m.submenu = std::move(items);
+    return m;
+}
+
+} // namespace
+
+const wchar_t* shortcutFor(CommandId command) noexcept
+{
+    switch (command) {
+    case CommandId::FileNewBlank:        return L"Ctrl+N";
+    case CommandId::FileNewFromFile:     return L"Ctrl+Shift+N";
+    case CommandId::FileOpen:            return L"Ctrl+O";
+    case CommandId::FileSave:            return L"Ctrl+S";
+    case CommandId::FileSaveAs:          return L"Ctrl+Shift+S";
+    case CommandId::FileClose:           return L"Ctrl+W";
+    case CommandId::FileCloseAll:        return L"Ctrl+Shift+W";
+    case CommandId::FileExit:            return L"Alt+F4";
+    case CommandId::FileProperties:      return L"Ctrl+D";
+    case CommandId::FilePrint:           return L"Ctrl+P";
+    case CommandId::EditUndo:            return L"Ctrl+Z";
+    case CommandId::EditRedo:            return L"Ctrl+Shift+Z";
+    case CommandId::EditFind:            return L"Ctrl+F";
+    case CommandId::EditReplace:         return L"Ctrl+Shift+H";
+    case CommandId::EditAdvancedSearch:  return L"Ctrl+Shift+F";
+    case CommandId::EditPreferences:     return L"Ctrl+,";
+    case CommandId::PagesBookmarkAdd:    return L"Ctrl+B";
+    case CommandId::ViewRotateCw:        return L"Ctrl+Shift++";
+    case CommandId::ViewRotateCcw:       return L"Ctrl+Shift+-";
+    case CommandId::ViewZoomActualSize:  return L"Ctrl+1";
+    case CommandId::ViewZoomPageLevel:   return L"Ctrl+0";
+    case CommandId::ViewZoomFitWidth:    return L"Ctrl+2";
+    case CommandId::ViewZoomFitVisible:  return L"Ctrl+3";
+    case CommandId::ViewZoomIn:          return L"Ctrl++";
+    case CommandId::ViewZoomOut:         return L"Ctrl+-";
+    case CommandId::ViewFirstPage:       return L"Ctrl+Shift+Up";
+    case CommandId::ViewLastPage:        return L"Ctrl+Shift+Down";
+    case CommandId::ViewNextPage:        return L"Ctrl+Right";
+    case CommandId::ViewPreviousPage:    return L"Ctrl+Left";
+    case CommandId::ViewPreviousView:    return L"Ctrl+[";
+    case CommandId::ViewNextView:        return L"Ctrl+]";
+    case CommandId::ViewFocusPageInput:  return L"Ctrl+Shift+N";
+    case CommandId::ViewFullScreen:      return L"Ctrl+L";
+    case CommandId::ViewReadMode:        return L"Ctrl+H";
+    case CommandId::ViewSplit:           return L"Ctrl+\\";
+    case CommandId::ViewRightPanel:      return L"F4";
+    case CommandId::ViewToolsPane:       return L"Shift+F4";
+    case CommandId::ViewCommentsList:    return L"Ctrl+M";
+    case CommandId::ViewPalette:         return L"Ctrl+K";
+    case CommandId::ToolSelect:          return L"V";
+    case CommandId::ToolHand:            return L"H";
+    case CommandId::WindowNextTab:       return L"Ctrl+Tab";
+    case CommandId::WindowPreviousTab:   return L"Ctrl+Shift+Tab";
+    default:                             return nullptr;
+    }
+}
+
+std::vector<Menu> buildMenus()
+{
+    std::vector<Menu> menus;
+
+    Menu file;
+    file.title = L"File";
+    file.items = {
+        menu(L"New", { item(L"Blank page", CommandId::FileNewBlank), item(L"From file\u2026", CommandId::FileNewFromFile),
+                       item(L"From multiple files\u2026", CommandId::FileNewMultiple),
+                       item(L"From images\u2026", CommandId::FileNewImages),
+                       item(L"From clipboard", CommandId::FileNewClipboard) }),
+        item(L"Open\u2026", CommandId::FileOpen, shortcutFor(CommandId::FileOpen)),
+        menu(L"Open recent", { item(L"Clear recent files", CommandId::FileClearRecent) }),
+        item(L"Pin folder\u2026", CommandId::FilePinFolder),
+        sep(),
+        menu(L"Combine", { item(L"File\u2026", CommandId::CombineFile), item(L"Multiple files\u2026", CommandId::CombineMultiple),
+                          item(L"Separate PDFs\u2026", CommandId::CombineSeparate), item(L"Images\u2026", CommandId::CombineImages),
+                          item(L"Clipboard", CommandId::CombineClipboard) }),
+        sep(),
+        item(L"Save", CommandId::FileSave, shortcutFor(CommandId::FileSave)),
+        item(L"Save as\u2026", CommandId::FileSaveAs, shortcutFor(CommandId::FileSaveAs)),
+        item(L"Revert", CommandId::FileRevert),
+        item(L"Close", CommandId::FileClose, shortcutFor(CommandId::FileClose)),
+        item(L"Close all", CommandId::FileCloseAll, shortcutFor(CommandId::FileCloseAll)),
+        sep(),
+        menu(L"Optimize", { item(L"Reduce file size\u2026", CommandId::OptimizeReduce),
+                           item(L"Advanced optimization\u2026", CommandId::OptimizeAdvanced) }),
+        item(L"Properties\u2026", CommandId::FileProperties, shortcutFor(CommandId::FileProperties)),
+        item(L"Word count\u2026", CommandId::FileWordCount),
+        sep(),
+        item(L"Print\u2026", CommandId::FilePrint, shortcutFor(CommandId::FilePrint)),
+        sep(),
+        item(L"Exit", CommandId::FileExit, shortcutFor(CommandId::FileExit)),
+    };
+    menus.push_back(std::move(file));
+
+    Menu edit;
+    edit.title = L"Edit";
+    edit.items = {
+        item(L"Undo", CommandId::EditUndo, shortcutFor(CommandId::EditUndo)),
+        item(L"Redo", CommandId::EditRedo, shortcutFor(CommandId::EditRedo)),
+        sep(),
+        item(L"Copy", CommandId::EditCopy, shortcutFor(CommandId::EditCopy)),
+        item(L"Copy comment", CommandId::EditCopyComment),
+        item(L"Paste comment", CommandId::EditPasteComment),
+        sep(),
+        item(L"Find\u2026", CommandId::EditFind, shortcutFor(CommandId::EditFind)),
+        item(L"Replace\u2026", CommandId::EditReplace, shortcutFor(CommandId::EditReplace)),
+        item(L"Advanced search\u2026", CommandId::EditAdvancedSearch, shortcutFor(CommandId::EditAdvancedSearch)),
+        item(L"Column select", CommandId::EditColumnSelect),
+        sep(),
+        item(L"Snapshot", CommandId::EditSnapshot),
+        item(L"Attach file\u2026", CommandId::EditAttach),
+        item(L"Clear form", CommandId::EditClearForm),
+        sep(),
+        item(L"Preferences\u2026", CommandId::EditPreferences, shortcutFor(CommandId::EditPreferences)),
+    };
+    menus.push_back(std::move(edit));
+
+    Menu pages;
+    pages.title = L"Pages";
+    pages.items = {
+        item(L"Organize pages", CommandId::PagesOrganize),
+        sep(),
+        item(L"Insert blank page", CommandId::PagesInsertBlank),
+        item(L"Insert\u2026", CommandId::PagesInsert),
+        item(L"Replace\u2026", CommandId::PagesReplace),
+        item(L"Extract\u2026", CommandId::PagesExtract),
+        item(L"Split\u2026", CommandId::PagesSplit),
+        item(L"Duplicate", CommandId::PagesDuplicate),
+        item(L"Delete", CommandId::PagesDelete),
+        sep(),
+        item(L"Rotate", CommandId::PagesRotate),
+        item(L"Rotate back", CommandId::PagesRotateBack),
+        item(L"Rotate\u2026", CommandId::PagesRotateDialog),
+        item(L"Reverse", CommandId::PagesReverse),
+        sep(),
+        item(L"Crop", CommandId::PagesCrop),
+        item(L"Page boxes\u2026", CommandId::PagesBoxes),
+        item(L"Number\u2026", CommandId::PagesNumber),
+        item(L"Page properties\u2026", CommandId::PagesProperties),
+        sep(),
+        item(L"Add bookmark", CommandId::PagesBookmarkAdd),
+        item(L"Bookmarks from structure", CommandId::PagesBookmarkFromStructure),
+        item(L"Bookmarks from text styles", CommandId::PagesBookmarkFromTextStyles),
+    };
+    menus.push_back(std::move(pages));
+
+    // pdfcraft menus.rs: Zoom, Rotate view, Page navigation, Page display, ---, the panes, the
+    // panels' commands, ---, Full screen mode, Read mode, Display theme, ---, Tools, the palette.
+    Menu view;
+    view.title = L"View";
+    view.items = {
+        menu(L"Zoom", { item(L"Actual size", CommandId::ViewZoomActualSize), item(L"Zoom to page level", CommandId::ViewZoomPageLevel),
+                       item(L"Fit to width", CommandId::ViewZoomFitWidth), item(L"Fit to height", CommandId::ViewZoomFitHeight),
+                       item(L"Fit visible", CommandId::ViewZoomFitVisible),
+                       sep(),
+                       item(L"Zoom in", CommandId::ViewZoomIn, shortcutFor(CommandId::ViewZoomIn)),
+                       item(L"Zoom out", CommandId::ViewZoomOut, shortcutFor(CommandId::ViewZoomOut)),
+                       sep(),
+                       item(L"Marquee zoom", CommandId::ViewZoomMarquee) }),
+        menu(L"Rotate view", { item(L"Rotate view clockwise", CommandId::ViewRotateCw, shortcutFor(CommandId::ViewRotateCw)),
+                              item(L"Rotate view counterclockwise", CommandId::ViewRotateCcw, shortcutFor(CommandId::ViewRotateCcw)) }),
+        menu(L"Page navigation", { item(L"Go to page\u2026", CommandId::ViewFocusPageInput, shortcutFor(CommandId::ViewFocusPageInput)),
+                                  sep(),
+                                  item(L"Previous view", CommandId::ViewPreviousView, L"Alt+Left"),
+                                  item(L"Next view", CommandId::ViewNextView, L"Alt+Right"),
+                                  sep(),
+                                  item(L"First page", CommandId::ViewFirstPage),
+                                  item(L"Previous page", CommandId::ViewPreviousPage, shortcutFor(CommandId::ViewPreviousPage)),
+                                  item(L"Next page", CommandId::ViewNextPage, shortcutFor(CommandId::ViewNextPage)),
+                                  item(L"Last page", CommandId::ViewLastPage) }),
+        menu(L"Page display", { item(L"Single page", CommandId::ViewDisplaySingle), item(L"Two-page view", CommandId::ViewDisplayTwoUp),
+                               sep(),
+                               item(L"Continuous scrolling", CommandId::ViewDisplayContinuous),
+                               item(L"Show gaps between pages", CommandId::ViewDisplayGaps),
+                               item(L"Show cover page in two-page view", CommandId::ViewDisplayCover),
+                               sep(),
+                               item(L"Fit to width scrolling", CommandId::ViewFitWidthScrolling),
+                               item(L"Fit one full page", CommandId::ViewFitOnePage) }),
+        sep(),
+        item(L"Side panel", CommandId::ViewRightPanel),
+        item(L"Tools pane", CommandId::ViewToolsPane),
+        item(L"Split", CommandId::ViewSplit),
+        menu(L"Side panels", { item(L"Bookmarks", CommandId::ViewBookmarks), item(L"Pages", CommandId::ViewPageThumbnails),
+                              item(L"Comments", CommandId::ViewCommentsList), item(L"Form fields", CommandId::ViewFormFields) }),
+        item(L"Comments panel", CommandId::ViewCommentsList),
+        item(L"Form fields panel", CommandId::ViewFormFields),
+        item(L"Reset side panels", CommandId::ViewDockReset),
+        sep(),
+        item(L"Full screen mode", CommandId::ViewFullScreen, shortcutFor(CommandId::ViewFullScreen)),
+        item(L"Read mode", CommandId::ViewReadMode),
+        menu(L"Display theme", { item(L"System", CommandId::ViewThemeSystem), item(L"Light", CommandId::ViewThemeLight),
+                                item(L"Dark", CommandId::ViewThemeDark) }),
+        sep(),
+        menu(L"Tools", { item(L"All tools", CommandId::ViewSidePanel) }),
+        item(L"Find tools and commands\u2026", CommandId::ViewPalette, shortcutFor(CommandId::ViewPalette)),
+    };
+    menus.push_back(std::move(view));
+
+    Menu sign;
+    sign.title = L"Sign";
+    sign.items = {
+        item(L"Change signature\u2026", CommandId::SignChangeSignature),
+        item(L"Change initials\u2026", CommandId::SignChangeInitials),
+        item(L"Remove signature", CommandId::SignRemoveSignature),
+        item(L"Remove initials", CommandId::SignRemoveInitials),
+        sep(),
+        item(L"Digitally sign\u2026", CommandId::SignDigital),
+        item(L"Certify\u2026", CommandId::SignCertify),
+        item(L"Certify invisibly", CommandId::SignCertifyInvisible),
+        item(L"Add signature field", CommandId::SignAddField),
+        item(L"Validate all signatures", CommandId::SignValidate),
+        item(L"Panel", CommandId::SignPanel),
+    };
+    menus.push_back(std::move(sign));
+
+    Menu window;
+    window.title = L"Window";
+    window.items = {
+        item(L"Next tab", CommandId::WindowNextTab, shortcutFor(CommandId::WindowNextTab)),
+        item(L"Previous tab", CommandId::WindowPreviousTab, shortcutFor(CommandId::WindowPreviousTab)),
+        sep(),
+        item(L"Minimize", CommandId::WindowMinimize),
+        item(L"Maximize", CommandId::WindowMaximize),
+        item(L"Close window", CommandId::WindowClose, shortcutFor(CommandId::FileExit)),
+    };
+    menus.push_back(std::move(window));
+
+    Menu help;
+    help.title = L"Help";
+    help.items = {
+        item(L"Keyboard shortcuts", CommandId::HelpShortcuts, shortcutFor(CommandId::HelpShortcuts)),
+        item(L"PDFbin page", CommandId::HelpAppPage),
+        item(L"GitHub", CommandId::HelpGitHub),
+        item(L"Website", CommandId::HelpWebsite),
+        item(L"Discord", CommandId::HelpDiscord),
+        item(L"Check for updates\u2026", CommandId::HelpCheckUpdates),
+        sep(),
+        item(L"About PDFbin", CommandId::HelpAbout),
+    };
+    menus.push_back(std::move(help));
+
+    return menus;
+}
+
+} // namespace pdfbin::ui

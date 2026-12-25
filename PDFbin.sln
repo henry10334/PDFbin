@@ -1,0 +1,38 @@
+Microsoft Visual Studio Solution File, Format Version 12.00
+# Visual Studio Version 18
+VisualStudioVersion = 18.0.0.0
+MinimumVisualStudioVersion = 10.0.40219.1
+Project("{BC8A1FFA-BEE3-4634-8014-F334798102B3}") = "PDFbin", "src\PDFbin.vcxproj", "{7C2E9A41-6B8D-4F3A-9E21-2D5A8C4B7F90}"
+EndProject
+Project("{BC8A1FFA-BEE3-4634-8014-F334798102B3}") = "geom_tests", "tests\geom_tests.vcxproj", "{A1D4F6B2-3C7E-4E95-8A16-9B3C2E1D0F77}"
+EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "src", "src", "{B0A1C2D3-E4F5-4A6B-8C7D-9E0F1A2B3C4D}"
+EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "tests", "tests", "{C1B2D3E4-F5A6-4B7C-8D8E-9F0A1B2C3D4E}"
+EndProject
+Global
+	GlobalSection(SolutionConfigurationPlatforms) = preSolution
+		Debug|x64 = Debug|x64
+		Release|x64 = Release|x64
+	EndGlobalSection
+	GlobalSection(ProjectConfigurationPlatforms) = postSolution
+		{7C2E9A41-6B8D-4F3A-9E21-2D5A8C4B7F90}.Debug|x64.ActiveCfg = Debug|x64
+		{7C2E9A41-6B8D-4F3A-9E21-2D5A8C4B7F90}.Debug|x64.Build.0 = Debug|x64
+		{7C2E9A41-6B8D-4F3A-9E21-2D5A8C4B7F90}.Release|x64.ActiveCfg = Release|x64
+		{7C2E9A41-6B8D-4F3A-9E21-2D5A8C4B7F90}.Release|x64.Build.0 = Release|x64
+		{A1D4F6B2-3C7E-4E95-8A16-9B3C2E1D0F77}.Debug|x64.ActiveCfg = Debug|x64
+		{A1D4F6B2-3C7E-4E95-8A16-9B3C2E1D0F77}.Debug|x64.Build.0 = Debug|x64
+		{A1D4F6B2-3C7E-4E95-8A16-9B3C2E1D0F77}.Release|x64.ActiveCfg = Release|x64
+		{A1D4F6B2-3C7E-4E95-8A16-9B3C2E1D0F77}.Release|x64.Build.0 = Release|x64
+	EndGlobalSection
+	GlobalSection(SolutionProperties) = preSolution
+		HideSolutionNode = FALSE
+	EndGlobalSection
+	GlobalSection(NestedProjects) = preSolution
+		{7C2E9A41-6B8D-4F3A-9E21-2D5A8C4B7F90} = {B0A1C2D3-E4F5-4A6B-8C7D-9E0F1A2B3C4D}
+		{A1D4F6B2-3C7E-4E95-8A16-9B3C2E1D0F77} = {C1B2D3E4-F5A6-4B7C-8C7D-9F0A1B2C3D4E}
+	EndGlobalSection
+	GlobalSection(ExtensibilityGlobals) = postSolution
+		SolutionGuid = {D2C3B4A5-F6E7-48D9-9C0B-1A2B3C4D5E6F}
+	EndGlobalSection
+EndGlobal

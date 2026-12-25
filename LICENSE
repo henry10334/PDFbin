@@ -1,0 +1,22 @@
+PDFbin - a PDF reader and editor for Windows 11
+Copyright (C) 2026 PDFbin contributors
+
+This program is free software: you can redistribute it and/or modify it under the terms of
+the GNU Affero General Public License as published by the Free Software Foundation, either
+version 3 of the License, or (at your option) any later version.
+
+This program is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY;
+without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+See the GNU Affero General Public License for more details.
+
+You should have received a copy of the GNU Affero General Public License along with this
+program. If not, see <https://www.gnu.org/licenses/agpl-3.0.html>.
+
+The full license text is available at the address above and in the file
+`third_party/mupdf/COPYING` of any MuPDF checkout. Keep a copy of it next to this file
+before distributing binaries.
+
+Why AGPL: PDFbin links MuPDF, which is licensed under AGPL-3.0 (or a commercial license
+from Artifex). Distributing PDFbin therefore requires its complete source under AGPL-3.0.
+Portions of PDFbin's editor logic are re-implemented from PdfCraft (MIT OR Apache-2.0);
+see NOTICE.md.
