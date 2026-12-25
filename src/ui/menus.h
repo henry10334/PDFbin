@@ -43,7 +43,7 @@ enum class CommandId : uint32_t {
     // Help
     HelpShortcuts, HelpAppPage, HelpGitHub, HelpWebsite, HelpDiscord, HelpCheckUpdates, HelpAbout,
     // Tools
-    ToolGroup, ToolSelect, ToolHand,
+    ToolGroup, ToolSelect, ToolHand, ToolEditText,
     // Title bar / tab strip
     TabOpen, TabClose, TabSelect, HomeOpen, AppearanceCycle, SettingsOpen, CommentsToggle, PagesToggle,
     CommentsClose, BookmarksToggle,

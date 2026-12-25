@@ -60,6 +60,7 @@ void Shell::openDialog(DialogKind kind)
     case DialogKind::UnsavedChanges: m_dialog.rect = Ui::rect((m_width - 440) * 0.5f, (m_height - 214) * 0.5f, 440, 214); break;
     case DialogKind::RevertConfirm:  m_dialog.rect = Ui::rect((m_width - 440) * 0.5f, (m_height - 190) * 0.5f, 440, 190); break;
     case DialogKind::EditTextLine:   m_dialog.rect = Ui::rect((m_width - 460) * 0.5f, (m_height - 180) * 0.5f, 460, 180); break;
+    case DialogKind::AddText:        m_dialog.rect = Ui::rect((m_width - 420) * 0.5f, (m_height - 210) * 0.5f, 420, 210); break;
     case DialogKind::None:        break;
     }
     m_ui->blur();
@@ -96,6 +97,8 @@ void Shell::drawDialogs()
     case DialogKind::GoToPage:     drawPromptDialog(); break;
     case DialogKind::UnsavedChanges: drawUnsavedChangesDialog(); break;
     case DialogKind::RevertConfirm:  drawRevertConfirmDialog(); break;
+    case DialogKind::EditTextLine:   drawEditTextLineDialog(); break;
+    case DialogKind::AddText:        drawAddTextDialog(); break;
     case DialogKind::None:         break;
     }
     if (m_input.escape) {
@@ -331,6 +334,8 @@ void Shell::drawPreferencesDialog()
         const PrefOption speeds[] = { { L"Slow", nullptr }, { L"Normal", nullptr }, { L"Fast", nullptr } };
         m_settings.scrollSpeed = prefSegmented(ui, m_theme, "pref-speed", bx, y, bw, L"Scroll speed (mouse wheel and arrow keys)",
                                                L"Slow scrolls half as far, Fast twice as far.", speeds, 3, m_settings.scrollSpeed);
+        y += rowStep;
+        y             L"Slow scrolls half as far, Fast twice as far.", speeds, 3, m_settings.scrollSpeed);
         y += rowStep;
         y = prefHeading(ui, m_theme, bx, y, bw, L"ZOOM");
         const PrefOption zooms[] = { { L"Fit width", nullptr }, { L"Fit page", nullptr }, { L"100 %", nullptr } };
@@ -593,7 +598,9 @@ void Shell::drawEditTextLineDialog()
     bool closed = false;
     const float y0 = dialogHeader(ui, m_theme, r, L"Edit text", closed);
     if (closed) { closeDialog(); return; }
-    ui.text(L"Replace this line's text (it is re-set in the line's own font and size):",
+    ui.text(m_editLines.size() > 1
+                ? L"Replace the selected lines (re-set wrapped in the same box):"
+                : L"Replace this line's text (it is re-set in the line's own font and size):",
             Ui::rect(r.left + 24, y0, Ui::width(r) - 48, 22), 12.5f, m_theme.text, false, DWRITE_TEXT_ALIGNMENT_LEADING);
     const D2D_RECT_F field = Ui::rect(r.left + 24, y0 + 30, Ui::width(r) - 48, 32);
     if (!m_ui->isFocused("prompt"))
@@ -603,11 +610,64 @@ void Shell::drawEditTextLineDialog()
     if (button == 2) { closeDialog(); return; }
     if (enter || button == 1) {
         DocumentTab* tab = activeTab();
-        if (tab && tab->document && m_editLinePage >= 0) {
-            const int page = m_editLinePage, line = m_editLineIndex;
+        if (tab && tab->document && m_editLinePage >= 0 && !m_editLines.empty()) {
+            const int page = m_editLinePage;
+            const std::vector<int> lines = m_editLines;
+            const std::array<float, 4> rect = m_editRect;
             const std::string newText = util::wideToUtf8(m_dialog.field1);
-            applyPageEdit(*tab, "Edit text", Document::Right::Modify,
-                          [page, line, newText](Document& doc) { doc.replaceTextLine(page, line, newText); });
+            applyPageEdit(*tab, "Edit text", Document::Right::Modify, [page, lines, rect, newText](Document& doc) {
+                if (lines.size() == 1) {
+                    // One line: re-typeset in the line's own font and size (replaceTextLine).
+                    doc.replaceTextLine(page, lines.front(), newText);
+                } else {
+                    // A paragraph: redact every selected line, then set the new text wrapped
+                    // into the lines' union box (pdfcraft `rewrite_block`).
+                    for (const int li : lines)
+                        doc.replaceTextLine(page, li, "");
+                    Document::TextSpec spec;
+                    spec.size = std::max(6.0, (rect[3] - rect[1]) / static_cast<double>(lines.size()) * 0.8);
+                    doc.addTextBox(page, rect, newText, spec);
+                }
+            });
+        }
+        closeDialog();
+    }
+}
+
+// Add text (pdfcraft edit `added.rs`): a click with the Edit-text tool places the text at the
+// clicked point; the dialog takes the string and the size (Base-14 Helvetica, black).
+void Shell::drawAddTextDialog()
+{
+    Ui& ui = *m_ui;
+    const D2D_RECT_F& r = m_dialog.rect;
+    bool closed = false;
+    const float y0 = dialogHeader(ui, m_theme, r, L"Add text", closed);
+    if (closed) { closeDialog(); return; }
+    ui.text(L"Text:", Ui::rect(r.left + 24, y0, 60, 22), 12.5f, m_theme.text, false, DWRITE_TEXT_ALIGNMENT_LEADING);
+    const D2D_RECT_F f1 = Ui::rect(r.left + 84, y0 - 4, Ui::width(r) - 108, 32);
+    if (!m_ui->isFocused("prompt"))
+        m_ui->focus("prompt");
+    const bool enter = ui.textField("prompt", f1, m_dialog.field1, L"Text");
+    ui.text(L"Size:", Ui::rect(r.left + 24, y0 + 36, 60, 22), 12.5f, m_theme.text, false, DWRITE_TEXT_ALIGNMENT_LEADING);
+    const D2D_RECT_F f2 = Ui::rect(r.left + 84, y0 + 32, 90, 32);
+    ui.textField("prompt2", f2, m_dialog.field2, L"12");
+    const int button = dialogButtons(ui, m_theme, r, L"Add", L"Cancel");
+    if (button == 2) { closeDialog(); return; }
+    if (enter || button == 1) {
+        DocumentTab* tab = activeTab();
+        if (tab && tab->document && m_addTextPage >= 0) {
+            const int page = m_addTextPage;
+            const float x = m_addTextX, y = m_addTextY;
+            const std::string text = util::wideToUtf8(m_dialog.field1);
+            double size = 12.0;
+            swscanf_s(m_dialog.field2.c_str(), L"%lf", &size);
+            if (size < 4.0) size = 4.0;
+            if (size > 288.0) size = 288.0;
+            applyPageEdit(*tab, "Add text", Document::Right::Modify, [page, x, y, text, size](Document& doc) {
+                Document::TextSpec spec;               // Helvetica (Base-14), black
+                spec.size = size;
+                doc.addText(page, x, y + static_cast<float>(size) * 0.8f, text, spec);  // y is the baseline
+            });
         }
         closeDialog();
     }
@@ -1136,7 +1196,7 @@ bool Shell::commandNeedsDocument(CommandId id) const noexcept
     case CommandId::SignChangeSignature: case CommandId::SignChangeInitials: case CommandId::SignRemoveSignature: case CommandId::SignRemoveInitials:
     case CommandId::SignDigital: case CommandId::SignCertify: case CommandId::SignCertifyInvisible: case CommandId::SignAddField:
     case CommandId::SignValidate: case CommandId::SignPanel:
-    case CommandId::ToolSelect: case CommandId::ToolHand:
+    case CommandId::ToolSelect: case CommandId::ToolHand: case CommandId::ToolEditText:
         return true;
     default:
         return false;
@@ -1473,6 +1533,9 @@ void Shell::runCommand(CommandId command)
     case CommandId::ToolSelect:
         m_tool = Tool::Select;
         break;
+    case CommandId::ToolEditText:
+        m_tool = Tool::EditText;   // pdfcraft's Edit-text mode: click places text, images select/move/delete
+        break;
     case CommandId::EditCopy:
         copySelection();
         break;
@@ -1735,6 +1798,10 @@ void Shell::printDocument()
     if (printed > 0)
         toast(util::format(L"Sent %d page%s to %s.", printed, printed == 1 ? L"" : L"s",
                            printerName.empty() ? L"the printer" : printerName.c_str()));
+}
+
+} // namespace pdfbin
+)));
 }
 
 } // namespace pdfbin

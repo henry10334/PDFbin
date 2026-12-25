@@ -534,6 +534,8 @@ static CommandId commandForToolItem(const char* groupId, const char* label)
         return CommandId::PagesDuplicate;
     if (l == "Reverse")
         return CommandId::PagesReverse;
+    if (l == "Edit text & images")
+        return CommandId::ToolEditText;
     (void)groupId;
     return CommandId::None;
 }
