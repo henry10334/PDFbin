@@ -536,6 +536,14 @@ static CommandId commandForToolItem(const char* groupId, const char* label)
         return CommandId::PagesReverse;
     if (l == "Edit text & images")
         return CommandId::ToolEditText;
+    if (l == "Header and footer")
+        return CommandId::EditHeaderFooter;
+    if (l == "Watermark")
+        return CommandId::EditWatermark;
+    if (l == "Background")
+        return CommandId::EditBackground;
+    if (l == "Bates numbering")
+        return CommandId::EditBates;
     (void)groupId;
     return CommandId::None;
 }

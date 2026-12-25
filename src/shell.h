@@ -224,6 +224,12 @@ private:
     void drawEditTextLineDialog();
     void openAddTextDialog(int page, float vx, float vy);   // Add text at the clicked point
     void drawAddTextDialog();
+    // Stamp dialogs (pdfcraft edit marks.rs; engine applyHeaderFooter/applyWatermark/
+    // applyBackground/applyBates + remove* in edit_content.cpp).
+    void drawHeaderFooterDialog();
+    void drawWatermarkDialog();
+    void drawBackgroundDialog();
+    void drawBatesDialog();
     bool pickImageAt(DocumentTab& tab, int page, float vx, float vy);  // select the image under the point
     void commitImageMove(DocumentTab& tab);            // finish a dragged image (one undo step)
     void deleteSelectedImage();                        // Delete key with an image selected
@@ -240,6 +246,12 @@ private:
     std::array<float, 4> m_editRect{};                 // their union rect (view points), for a multi-line rewrite
     int m_addTextPage = -1;                            // the Add text dialog's placement
     float m_addTextX = 0, m_addTextY = 0;              // view points (the click), y at the text top
+    // Stamp dialog fields (header/footer, watermark, background, Bates numbering).
+    std::wstring m_hf[6];                              // header L/C/R, then footer L/C/R
+    std::wstring m_hfSize = L"8", m_hfMargin = L"36";  // font size (pt), margin (pt)
+    std::wstring m_wmText, m_wmSize = L"48", m_wmOpacity = L"0.30", m_wmColor = L"BFBFBF";
+    std::wstring m_bgColor = L"FFF3B0", m_bgOpacity = L"1.0";
+    std::wstring m_batesPrefix, m_batesSuffix, m_batesStart = L"1", m_batesDigits = L"6", m_batesSize = L"10";
     int m_selImagePage = -1, m_selImageIndex = -1;     // the selected image (Edit text tool), -1 = none
     bool m_imgDragging = false;
     float m_imgDragX = 0, m_imgDragY = 0;              // view point where the image drag started
@@ -286,7 +298,7 @@ private:
     void showPanel(RightPanelKind kind);
 
     // ---- dialogs ------------------------------------------------------------------
-    enum class DialogKind : uint8_t { None, About, Preferences, Properties, Password, GoToPage, Shortcuts, UnsavedChanges, RevertConfirm, EditTextLine };
+    enum class DialogKind : uint8_t { None, About, Preferences, Properties, Password, GoToPage, Shortcuts, UnsavedChanges, RevertConfirm, EditTextLine, AddText, HeaderFooter, Watermark, Background, Bates };
     struct Dialog {
         DialogKind kind = DialogKind::None;
         D2D_RECT_F rect{};

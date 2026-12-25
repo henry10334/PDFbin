@@ -133,6 +133,11 @@ std::vector<Menu> buildMenus()
         item(L"Attach file\u2026", CommandId::EditAttach),
         item(L"Clear form", CommandId::EditClearForm),
         sep(),
+        item(L"Header & footer\u2026", CommandId::EditHeaderFooter),
+        item(L"Watermark\u2026", CommandId::EditWatermark),
+        item(L"Background\u2026", CommandId::EditBackground),
+        item(L"Bates numbering\u2026", CommandId::EditBates),
+        sep(),
         item(L"Preferences\u2026", CommandId::EditPreferences, shortcutFor(CommandId::EditPreferences)),
     };
     menus.push_back(std::move(edit));

@@ -44,6 +44,8 @@ enum class CommandId : uint32_t {
     HelpShortcuts, HelpAppPage, HelpGitHub, HelpWebsite, HelpDiscord, HelpCheckUpdates, HelpAbout,
     // Tools
     ToolGroup, ToolSelect, ToolHand, ToolEditText,
+    // Stamps (pdfcraft edit marks.rs): header/footer, watermark, background, Bates numbering
+    EditHeaderFooter, EditWatermark, EditBackground, EditBates,
     // Title bar / tab strip
     TabOpen, TabClose, TabSelect, HomeOpen, AppearanceCycle, SettingsOpen, CommentsToggle, PagesToggle,
     CommentsClose, BookmarksToggle,
