@@ -59,6 +59,7 @@ void Shell::openDialog(DialogKind kind)
     case DialogKind::GoToPage:    m_dialog.rect = Ui::rect((m_width - 320) * 0.5f, (m_height - 160) * 0.5f, 320, 160); break;
     case DialogKind::UnsavedChanges: m_dialog.rect = Ui::rect((m_width - 440) * 0.5f, (m_height - 214) * 0.5f, 440, 214); break;
     case DialogKind::RevertConfirm:  m_dialog.rect = Ui::rect((m_width - 440) * 0.5f, (m_height - 190) * 0.5f, 440, 190); break;
+    case DialogKind::EditTextLine:   m_dialog.rect = Ui::rect((m_width - 460) * 0.5f, (m_height - 180) * 0.5f, 460, 180); break;
     case DialogKind::None:        break;
     }
     m_ui->blur();
@@ -580,6 +581,35 @@ void Shell::drawPromptDialog()
                 goToPage(page - 1);
             closeDialog();
         }
+    }
+}
+
+// Edit text (pdfcraft `edit` lib.rs: the line is re-typeset at its own size and font after the
+// old glyphs are redacted - Document::replaceTextLine). The selected line's text is pre-filled.
+void Shell::drawEditTextLineDialog()
+{
+    Ui& ui = *m_ui;
+    const D2D_RECT_F& r = m_dialog.rect;
+    bool closed = false;
+    const float y0 = dialogHeader(ui, m_theme, r, L"Edit text", closed);
+    if (closed) { closeDialog(); return; }
+    ui.text(L"Replace this line's text (it is re-set in the line's own font and size):",
+            Ui::rect(r.left + 24, y0, Ui::width(r) - 48, 22), 12.5f, m_theme.text, false, DWRITE_TEXT_ALIGNMENT_LEADING);
+    const D2D_RECT_F field = Ui::rect(r.left + 24, y0 + 30, Ui::width(r) - 48, 32);
+    if (!m_ui->isFocused("prompt"))
+        m_ui->focus("prompt");
+    const bool enter = ui.textField("prompt", field, m_dialog.field1, L"Text");
+    const int button = dialogButtons(ui, m_theme, r, L"Replace", L"Cancel");
+    if (button == 2) { closeDialog(); return; }
+    if (enter || button == 1) {
+        DocumentTab* tab = activeTab();
+        if (tab && tab->document && m_editLinePage >= 0) {
+            const int page = m_editLinePage, line = m_editLineIndex;
+            const std::string newText = util::wideToUtf8(m_dialog.field1);
+            applyPageEdit(*tab, "Edit text", Document::Right::Modify,
+                          [page, line, newText](Document& doc) { doc.replaceTextLine(page, line, newText); });
+        }
+        closeDialog();
     }
 }
 
@@ -1163,12 +1193,12 @@ void Shell::decorateMenuItem(ui::MenuItem& it)
 // Runs one pdfcraft `organize` page edit (rotate / delete / duplicate / insert blank / reverse)
 // as a single undo step, then refreshes every cached view of the document the way Undo / Redo
 // does. Returns false when the engine refused (the error is toasted).
-bool Shell::applyPageEdit(DocumentTab& tab, const char* label, const std::function<void(Document&)>& fn)
+bool Shell::applyPageEdit(DocumentTab& tab, const char* label, Document::Right right, const std::function<void(Document&)>& fn)
 {
     if (!tab.document)
         return false;
     try {
-        tab.document->runEdit(label, Document::Right::Assemble, [&] { fn(*tab.document); });
+        tab.document->runEdit(label, right, [&] { fn(*tab.document); });
     } catch (const std::exception& e) {
         toast(util::fromUtf8(e.what()));
         return false;
@@ -1529,21 +1559,21 @@ void Shell::runCommand(CommandId command)
         if (DocumentTab* tab = activeTab(); tab && tab->document) {
             const int page = tab->page;
             const bool cw = command == CommandId::PagesRotate;
-            applyPageEdit(*tab, cw ? "Rotate page" : "Rotate page back",
+            applyPageEdit(*tab, cw ? "Rotate page" : "Rotate page back", Document::Right::Assemble,
                           [page, cw](Document& doc) { doc.rotatePages({ page }, cw ? 90 : 270); });
         }
         break;
     case CommandId::PagesDelete:
         if (DocumentTab* tab = activeTab(); tab && tab->document) {
             const int page = tab->page;
-            applyPageEdit(*tab, "Delete page", [page](Document& doc) { doc.deletePages({ page }); });
+            applyPageEdit(*tab, "Delete page", Document::Right::Assemble, [page](Document& doc) { doc.deletePages({ page }); });
         }
         break;
     case CommandId::PagesDuplicate:
         if (DocumentTab* tab = activeTab(); tab && tab->document) {
             const int page = tab->page;
             // at = -1: right after the last of the duplicated pages.
-            applyPageEdit(*tab, "Duplicate page", [page](Document& doc) { doc.duplicatePages({ page }, -1); });
+            applyPageEdit(*tab, "Duplicate page", Document::Right::Assemble, [page](Document& doc) { doc.duplicatePages({ page }, -1); });
         }
         break;
     case CommandId::PagesInsertBlank:
@@ -1551,7 +1581,7 @@ void Shell::runCommand(CommandId command)
             const int at = tab->page + 1;
             const auto b = tab->document->pageBounds(tab->page);
             const double w = b.width(), h = b.height();   // same size as the current page
-            if (applyPageEdit(*tab, "Insert blank page", [at, w, h](Document& doc) { doc.insertBlankPage(at, w, h); }))
+            if (applyPageEdit(*tab, "Insert blank page", Document::Right::Assemble, [at, w, h](Document& doc) { doc.insertBlankPage(at, w, h); }))
                 tab->goTo = at;                          // show the new page from its top
         }
         break;
@@ -1561,7 +1591,7 @@ void Shell::runCommand(CommandId command)
             std::vector<int> all(static_cast<size_t>(n));
             for (int i = 0; i < n; ++i)
                 all[static_cast<size_t>(i)] = i;
-            applyPageEdit(*tab, "Reverse pages", [all = std::move(all)](Document& doc) { doc.reversePages(all); });
+            applyPageEdit(*tab, "Reverse pages", Document::Right::Assemble, [all = std::move(all)](Document& doc) { doc.reversePages(all); });
         }
         break;
     default:

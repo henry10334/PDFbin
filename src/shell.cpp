@@ -713,7 +713,9 @@ LRESULT Shell::handleMessage(UINT msg, WPARAM wParam, LPARAM lParam)
             // over another layer, the canvas tool does not see it).
             const bool covered = m_popup.has_value() || m_dialog.kind != DialogKind::None ||
                                  (m_findOpen && pointIn(findBarRect(), x, y)) ||
-                                 (m_mode != Mode::Read && !m_fullScreen && pointIn(m_palette, x, y));
+                                 (m_mode != Mode::Read && !m_fullScreen && pointIn(m_palette, x, y)) ||
+                                 (m_selMenuVisible && pointIn(m_selMenu, x, y)) ||
+                                 (m_aiPopup && pointIn(m_aiPopupRect, x, y));
             const bool hand = !covered && (m_spaceHeld || m_tool == Tool::Hand || m_overLink) && overPage && hasDocument();
             // Splitter cursors on the pane edges (6 DIP band, like the drag area).
             const bool onSplit = (m_toolsPaneOpen && Ui::width(m_toolsPane) > 0 && std::fabs(x - m_toolsPane.right) < 5) ||
