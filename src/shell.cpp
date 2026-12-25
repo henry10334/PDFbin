@@ -863,6 +863,8 @@ LRESULT Shell::handleMessage(UINT msg, WPARAM wParam, LPARAM lParam)
                 m_toolBeforeHand = m_tool;
                 m_tool = Tool::Hand;
             }
+        } else if (key == VK_DELETE && !m_ui->hasFocus() && m_selImagePage >= 0) {
+            deleteSelectedImage();                     // Delete removes the picked image (Edit-text tool)
         }
         // A focused text field takes the editing keys (craft-libs `EditCommands` and the caret
         // moves, `behavior` `intent.rs`): while a field has the focus they are its keys, not the

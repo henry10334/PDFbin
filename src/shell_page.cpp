@@ -654,6 +654,33 @@ void Shell::drawPageArea()
         noteClick();
         selectPress(*tab, pointerPage, pointerPage >= 0 ? pageMapFor(*tab, pointerPage, pointerRect) : PageMap{},
                     (GetKeyState(VK_MENU) & 0x8000) != 0, (GetKeyState(VK_SHIFT) & 0x8000) != 0, m_clickCount);
+    } else if (!panTool && m_tool == Tool::EditText && ui.pressedOn("pageedit", m_pageArea)) {
+        // Edit-text mode (pdfcraft `edit`): a click on an image picks it for move/delete;
+        // a click on empty page opens the Add-text dialog at the point.
+        if (pointerPage >= 0) {
+            const PageMap map = pageMapFor(*tab, pointerPage, pointerRect);
+            float vx = 0, vy = 0;
+            screenToView(map, m_input.x, m_input.y, vx, vy);
+            if (pickImageAt(*tab, pointerPage, vx, vy)) {
+                m_imgDragging = true;
+                m_imgDragX = m_imgCurX = vx;
+                m_imgDragY = m_imgCurY = vy;
+            } else {
+                openAddTextDialog(pointerPage, vx, vy);
+            }
+        }
+    } else if (m_tool == Tool::EditText && m_imgDragging) {
+        if (m_input.down) {
+            D2D_RECT_F overRect{};
+            const int over = pageUnder(*tab, m_input.x, m_input.y, overRect);
+            if (over >= 0) {
+                const PageMap map = pageMapFor(*tab, over, overRect);
+                screenToView(map, m_input.x, m_input.y, m_imgCurX, m_imgCurY);
+            }
+        } else {
+            m_imgDragging = false;
+            commitImageMove(*tab);                     // dropped: move the image, one undo step
+        }
     } else if (tab->gesture.active) {
         if (m_input.down) {
             if (tab->selection && tab->selection->column)
@@ -733,6 +760,8 @@ void Shell::drawPageArea()
         // The Select tool's text selection on this page (pdfcraft `paint_marks`).
         if (tab->selection)
             paintSelection(ui, *tab, p, pageMapFor(*tab, p, pageRect));
+        if (m_selImagePage == p)                       // the Edit-text tool's selected image
+            drawSelectedImage(ui, *tab, p, pageMapFor(*tab, p, pageRect));
         if (p == tab->page)
             m_pageRect = pageRect;
     }

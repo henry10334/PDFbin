@@ -726,32 +726,123 @@ void Shell::drawAiPopup()
         m_aiPopup = false;
 }
 
-// Edit text on the line the selection's anchor glyph sits in: pre-fill the line's text and let the
-// engine re-typeset the replacement at the line's own size (Document::replaceTextLine).
+// Edit text on the line(s) the selection covers: one line re-typesets in its own font and size
+// (Document::replaceTextLine); several (a paragraph) are redacted and re-set wrapped into their
+// union box (pdfcraft `rewrite_block` over `replace_block`). The dialog is pre-filled with the
+// selected text.
 void Shell::openEditTextLineDialog()
 {
     DocumentTab* tab = activeTab();
     if (!tab || !tab->document || !tab->selection)
         return;
     const TextSelection& s = *tab->selection;
+    if (s.column)
+        return;   // column selections are not edited as text
     const auto layer = tab->document->textLayer(s.page);
     if (!layer || layer->empty())
         return;
-    const size_t g = std::min(static_cast<size_t>(std::max(0, s.anchor)), layer->size() - 1);
-    const std::vector<geom::PageRect> gr = layer->glyphRects({ g });
-    if (gr.empty())
+    const int count = static_cast<int>(layer->size());
+    const auto [first, last] = readingOrder(s);
+    const int from = std::min(first.second, count);
+    const int to = last.first == s.page ? std::min(last.second + 1, count) : count;
+    if (from >= to)
         return;
+    // The selected glyphs' line rectangles on this page = the covered lines' union box.
+    const std::vector<geom::PageRect> rects = layer->lineRects(static_cast<size_t>(from), static_cast<size_t>(to));
+    if (rects.empty())
+        return;
+    geom::PageRect u = rects.front();
+    for (const geom::PageRect& r : rects) {
+        u.x0 = std::min(u.x0, r.x0); u.y0 = std::min(u.y0, r.y0);
+        u.x1 = std::max(u.x1, r.x1); u.y1 = std::max(u.y1, r.y1);
+    }
     const std::vector<TextLine> lines = tab->document->textLines(s.page);
+    std::vector<int> hit;
+    std::string prefill;
     for (size_t i = 0; i < lines.size(); ++i) {
         const TextLine& ln = lines[i];
-        if (gr.front().y0 < ln.y1 && gr.front().y1 > ln.y0 && gr.front().x0 < ln.x1 && gr.front().x1 > ln.x0) {
-            m_editLinePage = s.page;
-            m_editLineIndex = static_cast<int>(i);
-            openDialog(DialogKind::EditTextLine);          // clears field1 …
-            m_dialog.field1 = util::fromUtf8(ln.text);     // … so pre-fill after opening
-            return;
+        if (u.y0 < ln.y1 && u.y1 > ln.y0 && u.x0 < ln.x1 && u.x1 > ln.x0) {
+            hit.push_back(static_cast<int>(i));
+            if (!prefill.empty())
+                prefill += ' ';
+            prefill += ln.text;
         }
     }
+    if (hit.empty())
+        return;
+    m_editLinePage = s.page;
+    m_editLines = std::move(hit);
+    m_editRect = { u.x0, u.y0, u.x1, u.y1 };
+    openDialog(DialogKind::EditTextLine);              // clears field1 …
+    m_dialog.field1 = util::fromUtf8(prefill);         // … so pre-fill after opening
+}
+
+// Add text at a clicked point (the Edit-text tool): the dialog takes the string and size.
+void Shell::openAddTextDialog(int page, float vx, float vy)
+{
+    m_addTextPage = page;
+    m_addTextX = vx;
+    m_addTextY = vy;
+    openDialog(DialogKind::AddText);                   // clears the fields …
+    m_dialog.field2 = L"12";                           // … so pre-fill the size after opening
+}
+
+// The Edit-text tool's image picking: the topmost image whose displayed rect contains the point.
+// Returns true when one was selected (a drag may follow); clears the selection otherwise.
+bool Shell::pickImageAt(DocumentTab& tab, int page, float vx, float vy)
+{
+    m_selImagePage = -1;
+    m_selImageIndex = -1;
+    if (!tab.document)
+        return false;
+    const std::vector<Document::ImagePlacement> imgs = tab.document->imagePlacements(page);
+    for (int i = static_cast<int>(imgs.size()) - 1; i >= 0; --i) {   // last drawn = on top
+        const Document::ImagePlacement& im = imgs[static_cast<size_t>(i)];
+        if (vx >= im.x0 && vx <= im.x1 && vy >= im.y0 && vy <= im.y1) {
+            m_selImagePage = page;
+            m_selImageIndex = i;
+            m_imgOrigRect = { im.x0, im.y0, im.x1, im.y1 };
+            return true;
+        }
+    }
+    return false;
+}
+
+// A dragged image is dropped: move it by the drag's delta in view points, one undo step.
+void Shell::commitImageMove(DocumentTab& tab)
+{
+    if (m_selImagePage < 0 || !tab.document)
+        return;
+    const float dx = m_imgCurX - m_imgDragX, dy = m_imgCurY - m_imgDragY;
+    if (dx == 0.0f && dy == 0.0f)
+        return;
+    const int page = m_selImagePage, index = m_selImageIndex;
+    const std::array<float, 4> from = m_imgOrigRect;
+    const std::array<float, 4> to = { from[0] + dx, from[1] + dy, from[2] + dx, from[3] + dy };
+    applyPageEdit(tab, "Move image", Document::Right::Modify, [page, index, to](Document& doc) { doc.moveImage(page, index, to); });
+}
+
+void Shell::deleteSelectedImage()
+{
+    DocumentTab* tab = activeTab();
+    if (!tab || m_selImagePage < 0 || !tab->document)
+        return;
+    const int page = m_selImagePage, index = m_selImageIndex;
+    m_selImagePage = -1;
+    m_selImageIndex = -1;
+    applyPageEdit(*tab, "Delete image", Document::Right::Modify, [page, index](Document& doc) { doc.deleteImage(page, index); });
+}
+
+// The selected image's outline (while dragging, at the drag's current position).
+void Shell::drawSelectedImage(Ui& ui, const DocumentTab& tab, int page, const PageMap& map)
+{
+    if (m_selImagePage != page || !tab.document)
+        return;
+    const std::array<float, 4>& r = m_imgDragging
+        ? std::array<float, 4>{ m_imgOrigRect[0] + (m_imgCurX - m_imgDragX), m_imgOrigRect[1] + (m_imgCurY - m_imgDragY),
+                                m_imgOrigRect[2] + (m_imgCurX - m_imgDragX), m_imgOrigRect[3] + (m_imgCurY - m_imgDragY) }
+        : m_imgOrigRect;
+    ui.stroke(viewRectToScreen(map, r[0], r[1], r[2], r[3]), m_theme.accent, 1.5f, 0.0f);
 }
 
 } // namespace pdfbin

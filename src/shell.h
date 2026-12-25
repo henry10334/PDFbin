@@ -220,8 +220,14 @@ private:
     void drawAiPopup();                                // the "search the web / AI" popup
     void markupSelection(Document::AnnotKind kind);    // highlight / underline / strikethrough
     void webSearchSelection();                         // sets m_aiPopup + m_aiQuery + m_aiUrl
-    void openEditTextLineDialog();                     // Edit text on the selected line
+    void openEditTextLineDialog();                     // Edit text on the selected line(s)
     void drawEditTextLineDialog();
+    void openAddTextDialog(int page, float vx, float vy);   // Add text at the clicked point
+    void drawAddTextDialog();
+    bool pickImageAt(DocumentTab& tab, int page, float vx, float vy);  // select the image under the point
+    void commitImageMove(DocumentTab& tab);            // finish a dragged image (one undo step)
+    void deleteSelectedImage();                        // Delete key with an image selected
+    void drawSelectedImage(ui::Ui& ui, const DocumentTab& tab, int page, const PageMap& map);
     D2D_RECT_F m_selMenu{};                            // the mini-menu's rect (hit-tested as a floater)
     bool m_selMenuVisible = false;
     bool m_aiPopup = false;                            // the web/AI search popup is showing
@@ -229,7 +235,16 @@ private:
     HWND m_webViewPopup = nullptr;                     // the in-app WebView2 (Chromium) window, if shown
     std::wstring m_aiQuery;                            // "<selected text>" means
     std::wstring m_aiUrl;                              // google.com/ai?q=... encoded
-    int m_editLinePage = -1, m_editLineIndex = -1;     // the Edit text dialog's target line
+    int m_editLinePage = -1;                           // the Edit text dialog's target page
+    std::vector<int> m_editLines;                      // the target line indices on that page (1 = line edit)
+    std::array<float, 4> m_editRect{};                 // their union rect (view points), for a multi-line rewrite
+    int m_addTextPage = -1;                            // the Add text dialog's placement
+    float m_addTextX = 0, m_addTextY = 0;              // view points (the click), y at the text top
+    int m_selImagePage = -1, m_selImageIndex = -1;     // the selected image (Edit text tool), -1 = none
+    bool m_imgDragging = false;
+    float m_imgDragX = 0, m_imgDragY = 0;              // view point where the image drag started
+    float m_imgCurX = 0, m_imgCurY = 0;                // view point the drag has reached
+    std::array<float, 4> m_imgOrigRect{};              // the image's rect in view points when picked
     void drawThumbnailsPanel(DocumentTab& tab, const D2D_RECT_F& body, float w);
     // ---- page view (pdfcraft canvas/PageView port; shell_page.cpp) ------------------------------
     layout::LayoutOptions layoutOptions(const DocumentTab& tab) const noexcept;
