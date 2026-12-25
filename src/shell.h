@@ -262,7 +262,7 @@ private:
     // Pages-menu / tool-pane commands whose engine half is done (pdfcraft `organize`): runs `fn`
     // as one undo step titled `label` and refreshes everything an edit can touch. False (with a
     // toast) when the engine refused the edit.
-    bool applyPageEdit(DocumentTab& tab, const char* label, const std::function<void(Document&)>& fn);
+    bool applyPageEdit(DocumentTab& tab, const char* label, Document::Right right, const std::function<void(Document&)>& fn);
     void applyTheme();
     void setTheme(ThemeChoice choice);
     void cycleTheme() noexcept;
