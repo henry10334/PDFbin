@@ -544,6 +544,26 @@ static CommandId commandForToolItem(const char* groupId, const char* label)
         return CommandId::EditBackground;
     if (l == "Bates numbering")
         return CommandId::EditBates;
+    if (l == "Sticky note")
+        return CommandId::ToolComment;
+    if (l == "Highlight")
+        return CommandId::ToolHighlightMark;
+    if (l == "Underline" || l == "Strikethrough" || l == "Squiggly")
+        return CommandId::ToolHighlightMark;   // selection menu applies the exact kind
+    if (l == "Freehand")
+        return CommandId::ToolDrawInk;
+    if (l == "Rectangle")
+        return CommandId::ToolDrawRect;
+    if (l == "Oval")
+        return CommandId::ToolDrawOval;
+    if (l == "Line")
+        return CommandId::ToolDrawLine;
+    if (l == "Arrow")
+        return CommandId::ToolDrawArrow;
+    if (l == "Text box")
+        return CommandId::ToolFreeText;
+    if (l == "Flatten")
+        return CommandId::AnnotFlatten;
     (void)groupId;
     return CommandId::None;
 }

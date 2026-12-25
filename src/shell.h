@@ -23,7 +23,8 @@ namespace pdfbin {
 enum class Mode { AllTools, Read, Edit, Convert, Sign };
 enum class ThemeChoice : uint8_t { System, Light, Dark };
 enum class RightPanelKind : uint8_t { None, Comments, Bookmarks, Pages, Fields, Layers, Attachments, Signatures };
-enum class Tool : uint8_t { Select, Hand, Comment, Draw, Highlight, EditText };
+enum class Tool : uint8_t { Select, Hand, Comment, Draw, Highlight, EditText,
+                             DrawRect, DrawOval, DrawLine, DrawArrow, DrawInk, FreeText, RedactMark };
 // The Preferences default for a newly opened document (Documents > Default page display), as
 // settings.ini stores it: 0 single page (one page at a time), 1 two-page view (a spread at a
 // time), 2 continuous (single pages scrolling), 3 two-up (spreads scrolling). A document's own
@@ -236,6 +237,13 @@ private:
     void drawWordCountDialog();                            // File > Word count (engine wordCount)
     void drawPageNumberDialog();                           // Pages > Number (engine numberPages)
     void drawBookmarkTitleDialog();                        // add / rename a bookmark (engine addBookmark/renameBookmark)
+    void drawAnnotNoteDialog();                            // add / edit / reply to a comment (engine addAnnotation / setAnnotationContents / addAnnotationReply)
+    void openAnnotNoteDialog(int page, float vx, float vy);          // new sticky note at a point
+    void openAnnotNoteDialog(Document::AnnotRef ref, bool reply);    // edit / reply to an existing comment
+    // Drawing tools (engine addAnnotation): press-drag-release on the page area.
+    void drawToolPress(DocumentTab& tab, int page, float vx, float vy);
+    void drawToolDrag(DocumentTab& tab, int page, float vx, float vy);
+    void drawToolRelease(DocumentTab& tab, int page, float vx, float vy);
     bool pickImageAt(DocumentTab& tab, int page, float vx, float vy);  // select the image under the point
     void commitImageMove(DocumentTab& tab);            // finish a dragged image (one undo step)
     void deleteSelectedImage();                        // Delete key with an image selected
@@ -262,6 +270,14 @@ private:
     std::wstring m_pnFrom, m_pnTo, m_pnPrefix, m_pnFirst = L"1";
     int m_pnStyle = 0;                                     // Document::LabelStyle
     std::vector<int> m_bmPath;                             // bookmark being renamed (empty = add at top level)
+    // Annotation note dialog + drawing-tool drag state.
+    Document::AnnotRef m_annotRef{};                       // comment being edited / replied to
+    bool m_annotReply = false;
+    int m_annotPage = -1; float m_annotX = 0, m_annotY = 0;   // new note's placement (view points)
+    bool m_drawing = false;
+    int m_drawPage = -1;
+    float m_drawSX = 0, m_drawSY = 0, m_drawCX = 0, m_drawCY = 0;
+    std::vector<std::array<float, 2>> m_inkPts;            // freehand stroke points (view)
     int m_selImagePage = -1, m_selImageIndex = -1;     // the selected image (Edit text tool), -1 = none
     bool m_imgDragging = false;
     float m_imgDragX = 0, m_imgDragY = 0;              // view point where the image drag started
@@ -308,7 +324,7 @@ private:
     void showPanel(RightPanelKind kind);
 
     // ---- dialogs ------------------------------------------------------------------
-    enum class DialogKind : uint8_t { None, About, Preferences, Properties, Password, GoToPage, Shortcuts, UnsavedChanges, RevertConfirm, EditTextLine, AddText, HeaderFooter, Watermark, Background, Bates, WordCount, PageNumber, BookmarkTitle };
+    enum class DialogKind : uint8_t { None, About, Preferences, Properties, Password, GoToPage, Shortcuts, UnsavedChanges, RevertConfirm, EditTextLine, AddText, HeaderFooter, Watermark, Background, Bates, WordCount, PageNumber, BookmarkTitle, AnnotNote };
     struct Dialog {
         DialogKind kind = DialogKind::None;
         D2D_RECT_F rect{};

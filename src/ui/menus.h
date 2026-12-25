@@ -46,6 +46,10 @@ enum class CommandId : uint32_t {
     HelpShortcuts, HelpAppPage, HelpGitHub, HelpWebsite, HelpDiscord, HelpCheckUpdates, HelpAbout,
     // Tools
     ToolGroup, ToolSelect, ToolHand, ToolEditText,
+    ToolComment, ToolHighlightMark, ToolDrawRect, ToolDrawOval, ToolDrawLine, ToolDrawArrow, ToolDrawInk, ToolFreeText,
+    // Annotations & redaction (pdfcraft annot / redact)
+    AnnotFlatten, AnnotExportXfdf, AnnotImportXfdf, AnnotSummary,
+    RedactMarkText, RedactApply, RedactClear, RedactSanitize, RedactRemoveHidden, RedactAudit,
     // Stamps (pdfcraft edit marks.rs): header/footer, watermark, background, Bates numbering
     EditHeaderFooter, EditWatermark, EditBackground, EditBates,
     // Title bar / tab strip
