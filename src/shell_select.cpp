@@ -4,6 +4,7 @@
 #include "shell_select.h"
 #include "shell.h"
 #include "util.h"
+#include <shellapi.h>
 #include <algorithm>
 #include <array>
 #include <cctype>
@@ -581,7 +582,7 @@ void Shell::drawSelectionMenu()
     };
     for (size_t i = 0; i < std::size(btns); ++i) {
         const D2D_RECT_F r = Ui::rect(m_selMenu.left + pad + static_cast<float>(i) * bw, m_selMenu.top + (h - bw) * 0.5f, bw, bw);
-        if (ui.iconButton(btns[i].id, btns[i].icon, r, rgb(btns[i].color), false, 16.0f, 6.0f)) {
+        if (ui.iconButton(btns[i].id, btns[i].icon, r, ui::rgb(btns[i].color), false, 16.0f, 6.0f)) {
             const std::string id = btns[i].id;
             if (id == "selmenu:highlight")
                 markupSelection(Document::AnnotKind::Highlight);
@@ -642,7 +643,7 @@ void Shell::markupSelection(Document::AnnotKind kind)
     }
     if (perPage.empty())
         return;
-    applyPageEdit(*tab, label, Document::Right::Annotate, [&perPage](Document& doc) {
+    applyPageEdit(*tab, label, Document::Right::Annotate, [&perPage, kind](Document& doc) {
         for (const PageQuads& pq : perPage) {
             Document::AnnotSpec spec;
             spec.kind = kind;
@@ -691,7 +692,7 @@ void Shell::drawAiPopup()
     const float w = std::min(440.0f, m_width - 40.0f), h = 150.0f;
     m_aiPopupRect = Ui::rect((m_width - w) * 0.5f, (m_height - h) * 0.5f, w, h);
     const D2D_RECT_F& r = m_aiPopupRect;
-    ui.fill(Ui::rect(0, 0, m_width, m_height), rgb(0x000000, m_theme.dark ? 0.55f : 0.35f));
+    ui.fill(Ui::rect(0, 0, m_width, m_height), ui::rgb(0x000000, m_theme.dark ? 0.55f : 0.35f));
     ui.shadow(r, 12.0f);
     ui.fill(r, m_theme.panelBg, 12.0f);
     ui.stroke(r, m_theme.border, 1.0f, 12.0f);
@@ -700,7 +701,7 @@ void Shell::drawAiPopup()
             DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, true);
     const D2D_RECT_F open = Ui::rect(r.right - 24 - 150, r.bottom - 48, 150, 32);
     ui.fill(open, m_theme.accent, 6.0f);
-    ui.text(L"Open in Google AI", open, 13.0f, rgb(0xFFFFFF), true, DWRITE_TEXT_ALIGNMENT_CENTER);
+    ui.text(L"Open in Google AI", open, 13.0f, ui::rgb(0xFFFFFF), true, DWRITE_TEXT_ALIGNMENT_CENTER);
     if (ui.clicked("aipopup:open", open)) {
         ShellExecuteW(m_hwnd, L"open", m_aiUrl.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
         m_aiPopup = false;
@@ -725,9 +726,9 @@ void Shell::openEditTextLineDialog()
     const std::vector<geom::PageRect> gr = layer->glyphRects({ g });
     if (gr.empty())
         return;
-    const std::vector<Document::TextLine> lines = tab->document->textLines(s.page);
+    const std::vector<TextLine> lines = tab->document->textLines(s.page);
     for (size_t i = 0; i < lines.size(); ++i) {
-        const Document::TextLine& ln = lines[i];
+        const TextLine& ln = lines[i];
         if (gr.front().y0 < ln.y1 && gr.front().y1 > ln.y0 && gr.front().x0 < ln.x1 && gr.front().x1 > ln.x0) {
             m_editLinePage = s.page;
             m_editLineIndex = static_cast<int>(i);
