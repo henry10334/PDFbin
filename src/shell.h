@@ -226,6 +226,7 @@ private:
     bool m_selMenuVisible = false;
     bool m_aiPopup = false;                            // the web/AI search popup is showing
     D2D_RECT_F m_aiPopupRect{};
+    HWND m_webViewPopup = nullptr;                     // the in-app WebView2 (Chromium) window, if shown
     std::wstring m_aiQuery;                            // "<selected text>" means
     std::wstring m_aiUrl;                              // google.com/ai?q=... encoded
     int m_editLinePage = -1, m_editLineIndex = -1;     // the Edit text dialog's target line

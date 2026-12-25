@@ -680,6 +680,20 @@ void Shell::webSearchSelection()
         }
     }
     m_aiUrl = L"https://www.google.com/ai?q=" + util::fromUtf8(enc);
+    // Prefer the answer inside PDFbin: an embedded Chromium (WebView2) window over the page area.
+    // Without a WebView2 runtime, fall back to the query popup that opens the external browser.
+    if (wv::available()) {
+        const int w = static_cast<int>(std::min(920.0f, m_width - 60.0f));
+        const int h = static_cast<int>(std::min(660.0f, m_height - 100.0f));
+        POINT c{ static_cast<LONG>(m_pageArea.left + Ui::width(m_pageArea) * 0.5f),
+                  static_cast<LONG>(m_pageArea.top + Ui::height(m_pageArea) * 0.5f) };
+        ClientToScreen(m_hwnd, &c);
+        if (HWND popup = wv::showPopup(m_instance, m_hwnd, c.x - w / 2, c.y - h / 2, w, h, m_aiUrl)) {
+            m_webViewPopup = popup;
+            invalidate();
+            return;
+        }
+    }
     m_aiPopup = true;
     invalidate();
 }
