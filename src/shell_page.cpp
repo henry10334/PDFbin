@@ -737,6 +737,8 @@ void Shell::drawPageArea()
             m_pageRect = pageRect;
     }
     ui.popClip();
+    drawSelectionMenu();   // the selection's floating mini-menu (icon buttons), if any
+    drawAiPopup();         // the web/AI search fallback popup, when shown
     // The current page: continuous, the page showing the most of its height (`shown_most`), ties
     // to the topmost and the current page keeping while it shows as much; not continuous, only a
     // turn or a go-to changes it.
