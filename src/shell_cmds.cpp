@@ -1658,7 +1658,11 @@ void Shell::setDefaultPdfHandler(bool on)
         RegDeleteTreeW(hkcu, L"Software\\Classes\\PDFbin");
         RegDeleteTreeW(hkcu, L"Software\\Classes\\Applications\\PDFbin.exe");
         RegDeleteTreeW(hkcu, L"Software\\PDFbin");
-        RegDeleteValueW(hkcu, L"Software\\RegisteredApplications", L"PDFbin");
+        HKEY ra = nullptr;
+        if (RegOpenKeyExW(hkcu, L"Software\\RegisteredApplications", 0, KEY_SET_VALUE, &ra) == ERROR_SUCCESS) {
+            RegDeleteValueW(ra, L"PDFbin");
+            RegCloseKey(ra);
+        }
         HKEY k = nullptr;
         if (RegOpenKeyExW(hkcu, L"Software\\Classes\\.pdf", 0, KEY_SET_VALUE, &k) == ERROR_SUCCESS) {
             RegDeleteValueW(k, nullptr);   // drop our "PDFbin" default; Windows falls back to its own
