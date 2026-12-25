@@ -1184,7 +1184,7 @@ void Shell::drawRightPanel()
     case RightPanelKind::Bookmarks: {
         // Add / rename / delete go through the engine (addBookmark / renameBookmark / deleteBookmark);
         // paths come from bookmarks(), in the same listing order as tab->outline.
-        const std::vector<Document::Bookmark> bms = tab->document->bookmarks();
+        const std::vector<Bookmark> bms = tab->document->bookmarks();
         const D2D_RECT_F addB = Ui::rect(m_rightPanelRect.right - 64, m_rightPanelRect.top + 10, 26, 26);
         if (ui.iconButton("bmadd", "plus", addB, m_theme.textSecondary, false, 15.0f, 4.0f)) {
             m_bmPath.clear();
@@ -1281,7 +1281,7 @@ void Shell::drawRightPanel()
     }
     case RightPanelKind::Attachments: {
         // The /Names /EmbeddedFiles tree (engine attachments / attachmentContents / deleteAttachment).
-        const std::vector<Document::AttachmentInfo> atts = tab->document->attachments();
+        const std::vector<AttachmentInfo> atts = tab->document->attachments();
         const D2D_RECT_F addB = Ui::rect(m_rightPanelRect.right - 64, m_rightPanelRect.top + 10, 26, 26);
         if (ui.iconButton("attadd", "plus", addB, m_theme.textSecondary, false, 15.0f, 4.0f))
             attachFileFromDisk();
