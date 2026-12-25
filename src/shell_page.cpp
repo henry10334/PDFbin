@@ -4,6 +4,7 @@
 #include "util.h"
 #include <algorithm>
 #include <cmath>
+#include <fstream>
 
 namespace pdfbin {
 
@@ -1006,9 +1007,21 @@ void Shell::drawFindBar()
         const bool replaceAllClicked = ui.textButton("replaceall", L"Replace all",
                                                      Ui::rect(replaceBtn.right + 6, bar.top + 44, 86, 28), 12.0f, true);
         if (replaceClicked || replaceAllClicked || (m_input.enter && m_ui->isFocused("replace"))) {
-            // Find & replace is pdfcraft's Edit text tool (v0.21.0); the bar mirrors its layout now
-            // and the replacement itself arrives with that tool (M5).
-            toast(L"Replace is part of Edit text, which is not in this build yet.");
+            // Find & replace (pdfcraft edit; engine Document::findAndReplace): one undo step.
+            DocumentTab* tab = activeTab();
+            if (tab && tab->document && !m_findText.empty()) {
+                const std::string needle = util::wideToUtf8(m_findText);
+                const std::string replacement = util::wideToUtf8(m_replaceText);
+                const bool cs = m_findCaseSensitive;
+                const bool whole = m_findWholeWords;
+                Document::ReplaceOutcome outcome{};
+                applyPageEdit(*tab, "Replace", Document::Right::Modify,
+                              [&](Document& doc) { outcome = doc.findAndReplace(needle, replacement, cs, whole); });
+                toast(util::format(L"Replaced %d match%s on %d page%s.", outcome.replacements,
+                                   outcome.replacements == 1 ? L"" : L"es", outcome.pagesChanged,
+                                   outcome.pagesChanged == 1 ? L"" : L"s"));
+                findReset();
+            }
         }
     }
 }
@@ -1169,6 +1182,15 @@ void Shell::drawRightPanel()
         drawThumbnailsPanel(*tab, body, w);
         break;
     case RightPanelKind::Bookmarks: {
+        // Add / rename / delete go through the engine (addBookmark / renameBookmark / deleteBookmark);
+        // paths come from bookmarks(), in the same listing order as tab->outline.
+        const std::vector<Bookmark> bms = tab->document->bookmarks();
+        const D2D_RECT_F addB = Ui::rect(m_rightPanelRect.right - 64, m_rightPanelRect.top + 10, 26, 26);
+        if (ui.iconButton("bmadd", "plus", addB, m_theme.textSecondary, false, 15.0f, 4.0f)) {
+            m_bmPath.clear();
+            m_dialog.field1.clear();
+            openDialog(DialogKind::BookmarkTitle);
+        }
         float contentH = 0.0f;
         contentH = 32.0f * static_cast<float>(tab->outline.size());
         m_rightPanelScroll = std::clamp(m_rightPanelScroll, 0.0f, std::max(0.0f, contentH - Ui::height(body)));
@@ -1179,11 +1201,27 @@ void Shell::drawRightPanel()
         int index = 0;
         for (const OutlineEntry& e : tab->outline) {
             const D2D_RECT_F row = Ui::rect(m_rightPanelRect.left + 8 + static_cast<float>(e.depth) * 16.0f, y, w - 16 - static_cast<float>(e.depth) * 16.0f, 32);
-            const std::string id = "bm:" + std::to_string(index++);
+            const std::string id = "bm:" + std::to_string(index);
             if (ui.listRow(id.c_str(), row, false) && e.page >= 0)
                 goToPage(e.page);
             ui.icon(e.open ? "chevron-down" : "chevron-right", Ui::rect(row.left + 2, row.top, 20, 32), m_theme.textTertiary, 14.0f);
-            ui.text(util::fromUtf8(e.title).c_str(), Ui::rect(row.left + 26, row.top, Ui::width(row) - 30, 32), 13.0f, m_theme.text, e.bold);
+            ui.text(util::fromUtf8(e.title).c_str(), Ui::rect(row.left + 26, row.top, Ui::width(row) - 88, 32), 13.0f, m_theme.text, e.bold);
+            if (index < static_cast<int>(bms.size())) {
+                const D2D_RECT_F ren = Ui::rect(row.right - 56, row.top + 3, 24, 26);
+                if (ui.iconButton(("bmren" + std::to_string(index)).c_str(), "pencil", ren, m_theme.textSecondary, false, 13.0f, 3.0f)) {
+                    m_bmPath = bms[static_cast<size_t>(index)].path;
+                    m_dialog.field1 = util::fromUtf8(bms[static_cast<size_t>(index)].title);
+                    openDialog(DialogKind::BookmarkTitle);
+                }
+                const D2D_RECT_F del = Ui::rect(row.right - 30, row.top + 3, 24, 26);
+                if (ui.iconButton(("bmdel" + std::to_string(index)).c_str(), "trash-2", del, m_theme.textSecondary, false, 13.0f, 3.0f)) {
+                    const std::vector<int> path = bms[static_cast<size_t>(index)].path;
+                    applyPageEdit(*tab, "Delete bookmark", Document::Right::Assemble,
+                                  [path](Document& doc) { doc.deleteBookmark(path); });
+                    rebuildTabModel(*tab);
+                }
+            }
+            ++index;
             y += 32.0f;
         }
         ui.popClip();
@@ -1191,13 +1229,19 @@ void Shell::drawRightPanel()
         break;
     }
     case RightPanelKind::Fields: {
+        const D2D_RECT_F detect = Ui::rect(m_rightPanelRect.left + 16, body.top + 4, w - 32, 28);
+        if (ui.textButton("fielddetect", L"Detect form fields", detect, 12.0f, true)) {
+            if (applyPageEdit(*tab, "Detect form fields", Document::Right::Modify,
+                              [](Document& doc) { doc.detectFormFields(); }))
+                rebuildTabModel(*tab);
+        }
         float contentH = 0.0f;
-        contentH = 36.0f * static_cast<float>(tab->fields.size());
+        contentH = 36.0f * static_cast<float>(tab->fields.size()) + 36.0f;
         m_rightPanelScroll = std::clamp(m_rightPanelScroll, 0.0f, std::max(0.0f, contentH - Ui::height(body)));
         m_rightPanelScroll -= ui.wheelOver(body);
         m_rightPanelScroll = std::clamp(m_rightPanelScroll, 0.0f, std::max(0.0f, contentH - Ui::height(body)));
         ui.pushClip(body);
-        float y = body.top - m_rightPanelScroll;
+        float y = body.top + 36.0f - m_rightPanelScroll;
         int index = 0;
         for (const FieldInfo& f : tab->fields) {
             const D2D_RECT_F row = Ui::rect(m_rightPanelRect.left + 8, y, w - 16, 36);
@@ -1224,10 +1268,113 @@ void Shell::drawRightPanel()
             if (checked)
                 ui.icon("check", box, m_theme.accent, 12.0f);
             ui.text(util::fromUtf8(tab->layers[i].uiName.empty() ? tab->layers[i].name : tab->layers[i].uiName).c_str(), Ui::rect(row.left + 32, row.top, Ui::width(row) - 36, 32), 13.0f, m_theme.text);
-            if (ui.clicked(id.c_str(), row))
+            if (ui.clicked(id.c_str(), row)) {
                 tab->layers[i].visible = !tab->layers[i].visible;
+                // A view choice, not an edit (pdfcraft layers.rs): no unsaved mark.
+                if (tab->document)
+                    tab->document->setLayerVisible(static_cast<int>(i), tab->layers[i].visible);
+                invalidate();
+            }
             y += 32.0f;
         }
+        break;
+    }
+    case RightPanelKind::Attachments: {
+        // The /Names /EmbeddedFiles tree (engine attachments / attachmentContents / deleteAttachment).
+        const std::vector<AttachmentInfo> atts = tab->document->attachments();
+        const D2D_RECT_F addB = Ui::rect(m_rightPanelRect.right - 64, m_rightPanelRect.top + 10, 26, 26);
+        if (ui.iconButton("attadd", "plus", addB, m_theme.textSecondary, false, 15.0f, 4.0f))
+            attachFileFromDisk();
+        float contentH = 40.0f * static_cast<float>(atts.size());
+        m_rightPanelScroll = std::clamp(m_rightPanelScroll, 0.0f, std::max(0.0f, contentH - Ui::height(body)));
+        m_rightPanelScroll -= ui.wheelOver(body);
+        m_rightPanelScroll = std::clamp(m_rightPanelScroll, 0.0f, std::max(0.0f, contentH - Ui::height(body)));
+        ui.pushClip(body);
+        float y = body.top - m_rightPanelScroll;
+        int index = 0;
+        for (const AttachmentInfo& a : atts) {
+            const D2D_RECT_F row = Ui::rect(m_rightPanelRect.left + 8, y, w - 16, 40);
+            const std::string id = "att:" + std::to_string(index);
+            ui.icon("paperclip", Ui::rect(row.left + 8, row.top + 4, 22, 32), hueColor(Hue::Blue), 15.0f);
+            ui.text(util::fromUtf8(a.name).c_str(), Ui::rect(row.left + 34, row.top, Ui::width(row) - 100, 20), 12.5f, m_theme.text, true);
+            std::wstring meta = a.size >= 0 ? util::format(L"%d KB", static_cast<int>(a.size / 1024)) : std::wstring(L"");
+            if (!a.mimeType.empty())
+                meta = (meta.empty() ? L"" : meta + L" · ") + util::fromUtf8(a.mimeType);
+            ui.text(meta.c_str(), Ui::rect(row.left + 34, row.top + 19, Ui::width(row) - 100, 16), 10.5f, m_theme.textSecondary);
+            const D2D_RECT_F save = Ui::rect(row.right - 58, row.top + 7, 24, 26);
+            if (ui.iconButton(("attsave" + std::to_string(index)).c_str(), "download", save, m_theme.textSecondary, false, 13.0f, 3.0f)) {
+                const std::string key = a.key;
+                std::wstring dest;
+                if (pickSavePath(dest, L"Save attachment", L"*.*", nullptr)) {
+                    try {
+                        const std::vector<uint8_t> bytes = tab->document->attachmentContents(key);
+                        std::ofstream f(dest, std::ios::binary);
+                        if (f) {
+                            f.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+                            toast(util::format(L"Saved %s", util::fileNamePart(dest).c_str()));
+                        } else
+                            toast(L"Could not write that file.");
+                    } catch (...) {
+                        toast(L"Could not read the attachment.");
+                    }
+                }
+            }
+            const D2D_RECT_F del = Ui::rect(row.right - 30, row.top + 7, 24, 26);
+            if (ui.iconButton(("attdel" + std::to_string(index)).c_str(), "trash-2", del, m_theme.textSecondary, false, 13.0f, 3.0f)) {
+                const std::string key = a.key;
+                applyPageEdit(*tab, "Delete attachment", Document::Right::Assemble,
+                              [key](Document& doc) { doc.deleteAttachment(key); });
+            }
+            ++index;
+            y += 40.0f;
+        }
+        if (atts.empty())
+            ui.text(L"No attachments. Use + to attach a file.", Ui::rect(m_rightPanelRect.left + 16, body.top, w - 32, 24), 12.0f, m_theme.textTertiary);
+        ui.popClip();
+        ui.endScroll(body, contentH, m_rightPanelScroll);
+        break;
+    }
+    case RightPanelKind::Signatures: {
+        // Engine signatures() / validateSignatures().
+        const std::vector<Document::SignatureInfo> sigs = tab->document->signatures();
+        const D2D_RECT_F val = Ui::rect(m_rightPanelRect.left + 16, body.top + 4, w - 32, 28);
+        if (ui.textButton("sigvalidate", L"Validate all signatures", val, 12.0f, true)) {
+            if (tab->document) {
+                const std::vector<std::string> lines = tab->document->validateSignatures();
+                if (lines.empty())
+                    toast(L"No signature fields in this document.");
+                else {
+                    std::wstring msg;
+                    for (const std::string& l : lines) {
+                        if (!msg.empty())
+                            msg += L"\n";
+                        msg += util::fromUtf8(l);
+                    }
+                    toast(msg);
+                }
+            }
+        }
+        float contentH = 40.0f * static_cast<float>(sigs.size()) + 36.0f;
+        m_rightPanelScroll = std::clamp(m_rightPanelScroll, 0.0f, std::max(0.0f, contentH - Ui::height(body)));
+        m_rightPanelScroll -= ui.wheelOver(body);
+        m_rightPanelScroll = std::clamp(m_rightPanelScroll, 0.0f, std::max(0.0f, contentH - Ui::height(body)));
+        ui.pushClip(body);
+        float y = body.top + 36.0f - m_rightPanelScroll;
+        if (sigs.empty())
+            ui.text(L"No signature fields.", Ui::rect(m_rightPanelRect.left + 16, y, w - 32, 24), 12.0f, m_theme.textTertiary);
+        for (const Document::SignatureInfo& s : sigs) {
+            const D2D_RECT_F row = Ui::rect(m_rightPanelRect.left + 8, y, w - 16, 40);
+            ui.icon(s.isSigned ? "badge-check" : "pen-line", Ui::rect(row.left + 8, row.top + 4, 22, 32),
+                    s.isSigned ? hueColor(Hue::Teal) : m_theme.textSecondary, 15.0f);
+            ui.text(util::fromUtf8(s.name).c_str(), Ui::rect(row.left + 34, row.top, Ui::width(row) - 44, 20), 12.5f, m_theme.text, true);
+            std::wstring meta = util::format(L"Page %d · %s", s.page + 1, s.isSigned ? L"signed" : L"unsigned");
+            if (s.isSigned && !s.signer.empty())
+                meta += L" · " + util::fromUtf8(s.signer);
+            ui.text(meta.c_str(), Ui::rect(row.left + 34, row.top + 19, Ui::width(row) - 44, 16), 10.5f, m_theme.textSecondary);
+            y += 40.0f;
+        }
+        ui.popClip();
+        ui.endScroll(body, contentH, m_rightPanelScroll);
         break;
     }
     default: {

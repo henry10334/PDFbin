@@ -186,6 +186,9 @@ private:
     void runCommand(ui::CommandId command);
     void executeMenuCommand(ui::CommandId command, const std::wstring& parameter = {});
     void openFile();
+    bool pickFileAny(std::wstring& out, const wchar_t* title);                    // any file, for attachments
+    bool pickSavePath(std::wstring& out, const wchar_t* title, const wchar_t* filter, const wchar_t* defExt);
+    bool attachFileFromDisk();                                                     // Edit > Attach file: pick + addAttachment
     void openPath(const std::wstring& path);
     void closeTab(size_t index);
     void activateTab(size_t index);
@@ -230,6 +233,9 @@ private:
     void drawWatermarkDialog();
     void drawBackgroundDialog();
     void drawBatesDialog();
+    void drawWordCountDialog();                            // File > Word count (engine wordCount)
+    void drawPageNumberDialog();                           // Pages > Number (engine numberPages)
+    void drawBookmarkTitleDialog();                        // add / rename a bookmark (engine addBookmark/renameBookmark)
     bool pickImageAt(DocumentTab& tab, int page, float vx, float vy);  // select the image under the point
     void commitImageMove(DocumentTab& tab);            // finish a dragged image (one undo step)
     void deleteSelectedImage();                        // Delete key with an image selected
@@ -252,6 +258,10 @@ private:
     std::wstring m_wmText, m_wmSize = L"48", m_wmOpacity = L"0.30", m_wmColor = L"BFBFBF";
     std::wstring m_bgColor = L"FFF3B0", m_bgOpacity = L"1.0";
     std::wstring m_batesPrefix, m_batesSuffix, m_batesStart = L"1", m_batesDigits = L"6", m_batesSize = L"10";
+    // Page-number dialog (Pages > Number) and bookmark add/rename.
+    std::wstring m_pnFrom, m_pnTo, m_pnPrefix, m_pnFirst = L"1";
+    int m_pnStyle = 0;                                     // Document::LabelStyle
+    std::vector<int> m_bmPath;                             // bookmark being renamed (empty = add at top level)
     int m_selImagePage = -1, m_selImageIndex = -1;     // the selected image (Edit text tool), -1 = none
     bool m_imgDragging = false;
     float m_imgDragX = 0, m_imgDragY = 0;              // view point where the image drag started
@@ -298,7 +308,7 @@ private:
     void showPanel(RightPanelKind kind);
 
     // ---- dialogs ------------------------------------------------------------------
-    enum class DialogKind : uint8_t { None, About, Preferences, Properties, Password, GoToPage, Shortcuts, UnsavedChanges, RevertConfirm, EditTextLine, AddText, HeaderFooter, Watermark, Background, Bates };
+    enum class DialogKind : uint8_t { None, About, Preferences, Properties, Password, GoToPage, Shortcuts, UnsavedChanges, RevertConfirm, EditTextLine, AddText, HeaderFooter, Watermark, Background, Bates, WordCount, PageNumber, BookmarkTitle };
     struct Dialog {
         DialogKind kind = DialogKind::None;
         D2D_RECT_F rect{};

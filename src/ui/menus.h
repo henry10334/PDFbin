@@ -18,6 +18,7 @@ enum class CommandId : uint32_t {
     // Edit
     EditUndo, EditRedo, EditCopy, EditCopyComment, EditPasteComment, EditFind, EditReplace, EditAdvancedSearch,
     EditColumnSelect, EditSnapshot, EditAttach, EditClearForm, EditPreferences,
+    EditCreateLinks, EditRemoveLinks,
     // View
     ViewZoomFitVisible, ViewZoomMarquee, ViewRotateCw, ViewRotateCcw,
     ViewZoomActualSize, ViewZoomPageLevel, ViewZoomFitWidth, ViewZoomFitHeight,
@@ -27,6 +28,7 @@ enum class CommandId : uint32_t {
     ViewFitWidthScrolling, ViewFitOnePage,
     ViewThemeSystem, ViewThemeLight, ViewThemeDark,
     ViewSidePanel, ViewPageThumbnails, ViewToolsPane, ViewSplit, ViewCommentsList, ViewFormFields, ViewDockReset,
+    ViewAttachments, ViewLayers, ViewSignatures,
     ViewFullScreen, ViewReadMode,
     ViewNextPage, ViewPreviousPage, ViewZoomIn, ViewZoomOut, ViewFitToggle, ViewRailLeft, ViewRailRight,
     ViewPalette,
