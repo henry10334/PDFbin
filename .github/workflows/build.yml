@@ -97,7 +97,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $log = if (Test-Path wv2-fetch.log) { (Get-Content wv2-fetch.log -Raw) } else { 'no log' }
-          if ($log.Length -gt 3500) { $log = $log.Substring($log.Length - 3500) }
+          if ($log.Length -gt 12000) { $log = $log.Substring($log.Length - 12000) }
           $body = "DEBUG webview2 bundling failed:`n`n``````$log`n``````"
           $num = '${{ github.event.pull_request.number }}'
           if (-not $num) { $num = '16' }

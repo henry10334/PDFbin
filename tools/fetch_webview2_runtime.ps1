@@ -51,10 +51,12 @@ function Save-Runtime($version, [string]$srcDir, [string]$cabPath) {
     } else {
         Copy-Item -Path "$srcDir\*" -Destination $tmp -Recurse -Force
     }
-    $loader = Get-ChildItem $tmp -Recurse -Force -Filter WebView2Loader.dll -ErrorAction SilentlyContinue | Select-Object -First 1
+    Write-Host "Staging $tmp exists=$(Test-Path $tmp); raw dir listing:"
+    cmd /c dir "$tmp" 2>&1 | Select-Object -First 30 | ForEach-Object { Write-Host $_ }
+    $loader = Get-ChildItem $tmp -Recurse -Force -Filter WebView2Loader.dll | Select-Object -First 1
     if (-not $loader) {
-        Write-Host "Staging dir $tmp contents (first 40):"
-        Get-ChildItem $tmp -Recurse -Force -ErrorAction SilentlyContinue | Select-Object -First 40 | ForEach-Object FullName
+        Write-Host "Recursive listing of $tmp (first 60):"
+        Get-ChildItem $tmp -Recurse -Force | Select-Object -First 60 | ForEach-Object FullName | ForEach-Object { Write-Host $_ }
         throw "No WebView2Loader.dll found after staging into $tmp"
     }
     $loaderDir = $loader.DirectoryName
@@ -135,5 +137,6 @@ if (-not $ver) {
     $ver = $candidates | Sort-Object { [version]$_.Name } -Descending | Select-Object -First 1
 }
 if (-not $ver) { throw "No WebView2 runtime folder found (roots checked: $($roots -join ', '))" }
+Write-Host "Chosen runtime folder: $($ver.FullName); file count: $((Get-ChildItem $ver.FullName -Recurse -Force -File | Measure-Object).Count)"
 Save-Runtime $ver.Name -srcDir $ver.FullName | Out-Null
 exit 0
