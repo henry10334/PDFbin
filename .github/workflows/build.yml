@@ -121,6 +121,7 @@ jobs:
           path: |
             build/x64/Release/PDFbin.exe
             build/x64/Release/*.dll
+            build/webview2
           if-no-files-found: warn
 
       - name: Attach installer to a GitHub Release (tags only)
