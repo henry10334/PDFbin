@@ -103,6 +103,9 @@ foreach ($hive in @('HKLM:', 'HKCU:')) {
         }
     }
 }
+# Keep only real version folders (x.y.z.w) - the Application dir also holds
+# non-version folders like PlatformExperiencesHelper, which break [version] casts.
+$candidates = @($candidates | Where-Object { $_.Name -match '^\d+(\.\d+){2,3}$' })
 $ver = $candidates | Sort-Object { [version]$_.Name } -Descending | Select-Object -First 1
 if (-not $ver) { throw "No WebView2 runtime folder found after install (roots checked: $($roots -join ', '))" }
 Save-Runtime $ver.Name -srcDir $ver.FullName | Out-Null
