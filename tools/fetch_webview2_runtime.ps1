@@ -1,68 +1,109 @@
 # Bundles a fixed-version Microsoft Edge WebView2 Runtime with PDFbin.
 #
-# Downloads the latest Evergreen STANDALONE installer (x64) from Microsoft's stable
-# fwlink (https://go.microsoft.com/fwlink/?linkid=2124701), installs it silently, and
-# copies the newest runtime folder into <OutDir>\<version>\ (default build\webview2).
-# The installer script (installer\PDFbin.iss) then ships those files as
-# {app}\WebView2\<version>\ and the app loads WebView2Loader.dll from there
-# (see src/webview2.cpp), so the in-app AI panel works even on machines where no
-# WebView2 runtime is installed.
+# Preferred path: query Microsoft's public WebView2 catalog API for the newest Stable
+# x64 Fixed Version runtime .cab and unpack it with `expand` (no installer, no
+# elevation, no registry - the most reliable option on a CI runner).
+# Fallback: download the Evergreen standalone x64 installer, install silently, and copy
+# the runtime folder out of the install location.
 #
-# This script FAILS HARD (non-zero exit) if no runtime files were produced, so a CI
-# run or installer build can never silently ship without the bundled runtime.
+# Output: <OutDir>\<version>\ containing WebView2Loader.dll + msedgewebview2.exe.
+# installer\PDFbin.iss ships it as {app}\WebView2\<version>\ and src\webview2.cpp loads
+# the loader from there, so the in-app AI panel works even with no WebView2 runtime
+# installed on the machine.
+#
+# This script FAILS HARD (non-zero exit) if no runtime files were produced, so a CI run
+# or installer build can never silently ship without the bundled runtime.
 #
 # Usage:  pwsh -NoProfile -File tools/fetch_webview2_runtime.ps1 [-OutDir build\webview2]
 
 param([string]$OutDir = "build\webview2")
 $ErrorActionPreference = 'Stop'
+$ua = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36'
 
-function Find-NewestRuntimeFolder {
-    param([string[]]$Roots)
-    $candidates = @()
-    foreach ($root in $Roots) {
-        $app = Join-Path $root 'Microsoft\EdgeWebView\Application'
-        if (Test-Path $app) {
-            $candidates += Get-ChildItem $app -Directory
-        }
+function Get-CabUrls($obj) {
+    if ($obj -is [string]) {
+        if ($obj -match '^https://.*\.cab$') { $obj }
+    } elseif ($obj -is [array]) {
+        foreach ($i in $obj) { Get-CabUrls $i }
+    } elseif ($null -ne $obj -and $obj -isnot [string]) {
+        foreach ($p in $obj.PSObject.Properties) { Get-CabUrls $p.Value }
     }
-    if (-not $candidates) { return $null }
-    # Proper version sort (folder names are x.y.z.w), newest first.
-    return ($candidates | Sort-Object { [version]$_.Name } -Descending | Select-Object -First 1)
 }
 
+function Test-RuntimeComplete($dir) {
+    return (Test-Path (Join-Path $dir 'WebView2Loader.dll')) -and (Test-Path (Join-Path $dir 'msedgewebview2.exe'))
+}
+
+function Save-Runtime($version, $srcDir, [switch]$FromCab, $cabPath) {
+    $dest = Join-Path $OutDir $version
+    if (Test-RuntimeComplete $dest) { Write-Host "Already bundled: $dest"; return $dest }
+    Write-Host "Bundling WebView2 runtime $version -> $dest"
+    New-Item -ItemType Directory -Force -Path $dest | Out-Null
+    if ($FromCab) {
+        & expand.exe $cabPath -F:* $dest | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "expand.exe failed with $LASTEXITCODE" }
+    } else {
+        Copy-Item -Path "$srcDir\*" -Destination $dest -Recurse -Force
+    }
+    if (-not (Test-RuntimeComplete $dest)) { throw "Bundled runtime incomplete in $dest (need WebView2Loader.dll + msedgewebview2.exe)" }
+    $files = Get-ChildItem $dest -Recurse -File
+    Write-Host ("Bundled WebView2 runtime ready: {0} ({1} files, {2:N1} MB)" -f $dest, $files.Count, ($files | Measure-Object Length -Sum).Sum / 1MB)
+    return $dest
+}
+
+# --- Path 1: Fixed Version .cab from Microsoft's public catalog (no install needed) ---
+try {
+    Write-Host "Querying Microsoft WebView2 catalog for the newest Stable x64 fixed-version cab..."
+    $catalog = Invoke-RestMethod -Uri 'https://developer.microsoft.com/microsoft-edge/api/webview2' -Headers @{ 'User-Agent' = $ua }
+    $cabs = @(Get-CabUrls $catalog | Where-Object { $_ -match 'x64' -and $_ -match 'FixedVersionRuntime' })
+    if ($cabs.Count -gt 0) {
+        $picked = $cabs | Sort-Object { [version]($_ -replace '.*?(\d+\.\d+\.\d+\.\d+)\.x64\.cab$', '$1') } -Descending | Select-Object -First 1
+        $version = ($picked -replace '.*?(\d+\.\d+\.\d+\.\d+)\.x64\.cab$', '$1')
+        Write-Host "Newest stable x64 cab: $version"
+        $cab = Join-Path ([IO.Path]::GetTempPath()) "Microsoft.WebView2.FixedVersionRuntime.$version.x64.cab"
+        Write-Host "Downloading $picked ..."
+        Invoke-WebRequest -Uri $picked -OutFile $cab -Headers @{ 'User-Agent' = $ua }
+        Write-Host "Downloaded $([math]::Round((Get-Item $cab).Length / 1MB, 1)) MB"
+        Save-Runtime $version -FromCab -cabPath $cab | Out-Null
+        exit 0
+    }
+    Write-Host "No fixed-version x64 cab found in the catalog; falling back to the standalone installer."
+} catch {
+    Write-Host "Catalog/cab path failed: $_"
+    Write-Host "Falling back to the standalone installer."
+}
+
+# --- Path 2: Evergreen standalone x64 installer, installed silently ---
 $installer = Join-Path ([IO.Path]::GetTempPath()) 'MicrosoftEdgeWebView2RuntimeInstallerX64.exe'
 Write-Host "Downloading WebView2 runtime standalone installer (x64) from Microsoft..."
-Invoke-WebRequest -Uri 'https://go.microsoft.com/fwlink/?linkid=2124701' -OutFile $installer
-Write-Host "Downloaded $([math]::Round((Get-Item $installer).Length / 1MB, 1)) MB to $installer"
+Invoke-WebRequest -Uri 'https://go.microsoft.com/fwlink/?linkid=2124701' -OutFile $installer -Headers @{ 'User-Agent' = $ua }
+Write-Host "Downloaded $([math]::Round((Get-Item $installer).Length / 1MB, 1)) MB"
 
 Write-Host "Installing WebView2 runtime silently..."
 & $installer /silent /install | Out-Null
-# 0 = success, 1641/3010 = success-with-reboot-pending variants.
 if ($LASTEXITCODE -ne 0 -and $LASTEXITCODE -ne 1641 -and $LASTEXITCODE -ne 3010) {
     throw "WebView2 runtime installer exited with code $LASTEXITCODE"
 }
 
-# Per-machine installs land under Program Files; per-user under LocalAppData. Check both.
-$roots = @(
-    ${env:ProgramFiles(x86)},
-    $env:ProgramFiles,
-    $env:LocalAppData
-) | Where-Object { $_ }
-$ver = Find-NewestRuntimeFolder -Roots $roots
-if (-not $ver) { throw "No WebView2 runtime folder found after install (checked: $($roots -join ', '))" }
-if (-not (Test-Path (Join-Path $ver.FullName 'WebView2Loader.dll'))) {
-    throw "Runtime folder $($ver.FullName) has no WebView2Loader.dll"
+# Per-machine installs land under Program Files; per-user under LocalAppData. Check both,
+# plus the EdgeUpdate registry version.
+$roots = @(${env:ProgramFiles(x86)}, $env:ProgramFiles, $env:LocalAppData) | Where-Object { $_ }
+$candidates = @()
+foreach ($root in $roots) {
+    $app = Join-Path $root 'Microsoft\EdgeWebView\Application'
+    if (Test-Path $app) { $candidates += Get-ChildItem $app -Directory }
 }
-
-$dest = Join-Path $OutDir $ver.Name
-Write-Host "Copying $($ver.FullName) -> $dest"
-New-Item -ItemType Directory -Force -Path $dest | Out-Null
-Copy-Item -Path "$($ver.FullName)\*" -Destination $dest -Recurse -Force
-
-# Hard verification: the bundled copy must contain the loader and the browser process.
-foreach ($f in @('WebView2Loader.dll', 'msedgewebview2.exe')) {
-    if (-not (Test-Path (Join-Path $dest $f))) { throw "Bundled runtime is incomplete: $f missing in $dest" }
+$key = 'SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
+foreach ($hive in @('HKLM:', 'HKCU:')) {
+    $pv = (Get-ItemProperty -Path "$hive\$key" -Name pv -ErrorAction SilentlyContinue).pv
+    if ($pv) {
+        foreach ($root in $roots) {
+            $p = Join-Path $root "Microsoft\EdgeWebView\Application\$pv"
+            if (Test-Path $p) { $candidates += Get-Item $p }
+        }
+    }
 }
-$count = (Get-ChildItem $dest -Recurse -File | Measure-Object).Count
-$sizeMB = [math]::Round((Get-ChildItem $dest -Recurse -File | Measure-Object Length -Sum).Sum / 1MB, 1)
-Write-Host "Bundled WebView2 runtime ready: $dest ($count files, $sizeMB MB)"
+$ver = $candidates | Sort-Object { [version]$_.Name } -Descending | Select-Object -First 1
+if (-not $ver) { throw "No WebView2 runtime folder found after install (roots checked: $($roots -join ', '))" }
+Save-Runtime $ver.Name -srcDir $ver.FullName | Out-Null
+exit 0
