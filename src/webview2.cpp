@@ -21,40 +21,64 @@ typedef HRESULT(STDAPICALLTYPE* PFNCreateEnvWithOptions)(PCWSTR, PCWSTR, ICoreWe
                                                          ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler*);
 
 HMODULE g_loader = nullptr;
+std::wstring g_browserDir;   // folder with msedgewebview2.exe when a fixed-version runtime is used
 
-// Loads WebView2Loader.dll: first from the app's own folder / PATH, then from the installed
-// Edge WebView2 runtime (registry version, else the newest folder under the Application dir).
+// Directory of the running exe, so a bundled runtime in <exe>\WebView2\ can be found.
+std::wstring exeDir()
+{
+    wchar_t path[MAX_PATH] = {};
+    GetModuleFileNameW(nullptr, path, MAX_PATH);
+    std::wstring p = path;
+    const size_t slash = p.find_last_of(L"\\/");
+    return slash == std::wstring::npos ? std::wstring(L".") : p.substr(0, slash);
+}
+
+// Adds every <base>\<sub> version folder (newest first) to `versions`.
+void addVersionFolders(const std::wstring& base, std::vector<std::wstring>& versions)
+{
+    const std::wstring pattern = base + L"*";
+    WIN32_FIND_DATAW fd{};
+    if (HANDLE f = FindFirstFileW(pattern.c_str(), &fd); f != INVALID_HANDLE_VALUE) {
+        do {
+            if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && fd.cFileName[0] != L'.')
+                versions.push_back(base + fd.cFileName);
+        } while (FindNextFileW(f, &fd));
+        FindClose(f);
+    }
+}
+
+// Loads WebView2Loader.dll: first from the app's own folder / PATH, then from the bundled
+// fixed-version runtime (<exe>\WebView2\...), then from the installed Edge WebView2 runtime
+// (registry version, else the newest folder under the Application dir).
 HMODULE loadLoader()
 {
     if (HMODULE h = LoadLibraryW(L"WebView2Loader.dll"))
-        return h;
+        return h;   // loader next to the exe / on PATH: default (registry) browser lookup
+    std::vector<std::wstring> versions;
+    // Bundled fixed-version runtime shipped inside the PDFbin install folder.
+    addVersionFolders(exeDir() + L"\\WebView2\\", versions);
+    if (const std::wstring direct = exeDir() + L"\\WebView2\\";
+        GetFileAttributesW((direct + L"WebView2Loader.dll").c_str()) != INVALID_FILE_ATTRIBUTES)
+        versions.push_back(direct);
     const wchar_t* kEdgeKey = L"SOFTWARE\\Microsoft\\EdgeUpdate\\Clients\\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}";
     const wchar_t* kBases[] = { L"C:\\Program Files (x86)\\Microsoft\\EdgeWebView\\Application\\",
                                 L"C:\\Program Files\\Microsoft\\EdgeWebView\\Application\\" };
-    std::vector<std::wstring> versions;
     wchar_t pv[64] = {};
     DWORD sz = sizeof(pv);
     for (HKEY root : { HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE }) {
         if (RegGetValueW(root, kEdgeKey, L"pv", RRF_RT_REG_SZ, nullptr, pv, &sz) == ERROR_SUCCESS && pv[0])
             versions.push_back(pv);
     }
-    for (const wchar_t* base : kBases) {
-        const std::wstring pattern = std::wstring(base) + L"*";
-        WIN32_FIND_DATAW fd{};
-        if (HANDLE f = FindFirstFileW(pattern.c_str(), &fd); f != INVALID_HANDLE_VALUE) {
-            do {
-                if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && fd.cFileName[0] != L'.')
-                    versions.push_back(std::wstring(base) + fd.cFileName);
-            } while (FindNextFileW(f, &fd));
-            FindClose(f);
-        }
-    }
+    for (const wchar_t* base : kBases)
+        addVersionFolders(base, versions);
     // Newest first (version folders sort naturally for the common 3-part versions).
     std::sort(versions.rbegin(), versions.rend());
     for (const std::wstring& v : versions) {
         const std::wstring p = v + (v.back() == L'\\' ? L"" : L"\\") + L"WebView2Loader.dll";
-        if (HMODULE h = LoadLibraryW(p.c_str()))
+        if (HMODULE h = LoadLibraryW(p.c_str())) {
+            g_browserDir = v;   // fixed-version runtime: the browser folder must be passed explicitly
             return h;
+        }
     }
     return nullptr;
 }
@@ -212,7 +236,7 @@ HWND showPopup(HINSTANCE inst, HWND owner, int x, int y, int w, int h, const std
     CreateDirectoryW((std::wstring(appData) + L"\\PDFbin").c_str(), nullptr);
     if (!userData.empty())
         CreateDirectoryW(userData.c_str(), nullptr);
-    createEnv(nullptr, userData.empty() ? nullptr : userData.c_str(), nullptr, new EnvHandler(hwnd));
+    createEnv(g_browserDir.empty() ? nullptr : g_browserDir.c_str(), userData.empty() ? nullptr : userData.c_str(), nullptr, new EnvHandler(hwnd));
     return hwnd;
 }
 
@@ -238,7 +262,7 @@ HWND showEmbedded(HINSTANCE inst, HWND parent, int x, int y, int w, int h, const
     CreateDirectoryW((std::wstring(appData) + L"\\PDFbin").c_str(), nullptr);
     if (!userData.empty())
         CreateDirectoryW(userData.c_str(), nullptr);
-    createEnv(nullptr, userData.empty() ? nullptr : userData.c_str(), nullptr, new EnvHandler(hwnd));
+    createEnv(g_browserDir.empty() ? nullptr : g_browserDir.c_str(), userData.empty() ? nullptr : userData.c_str(), nullptr, new EnvHandler(hwnd));
     return hwnd;
 }
 
