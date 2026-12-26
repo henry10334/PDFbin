@@ -86,17 +86,6 @@ jobs:
             Write-Host ("Bundled WebView2 runtime: {0:N1} MB in build\webview2" -f ($_.Sum / 1MB))
           }
 
-      - name: DEBUG - report bundling failure on the PR
-        if: failure() && github.event.pull_request
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          $log = if (Test-Path wv2-fetch.log) { (Get-Content wv2-fetch.log -Raw) } else { 'no log' }
-          if ($log.Length -gt 3500) { $log = $log.Substring($log.Length - 3500) }
-          $body = "DEBUG webview2 bundling failed:`n`n``````$log`n``````"
-          gh pr comment ${{ github.event.pull_request.number }} --body $body
-
       - name: Install Inno Setup 6
         shell: pwsh
         run: choco install innosetup -y --no-progress

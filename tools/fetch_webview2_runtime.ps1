@@ -34,17 +34,29 @@ function Test-RuntimeComplete($dir) {
     return (Test-Path (Join-Path $dir 'WebView2Loader.dll')) -and (Test-Path (Join-Path $dir 'msedgewebview2.exe'))
 }
 
-function Save-Runtime($version, $srcDir, [switch]$FromCab, $cabPath) {
+function Save-Runtime($version, [string]$srcDir, [string]$cabPath) {
     $dest = Join-Path $OutDir $version
     if (Test-RuntimeComplete $dest) { Write-Host "Already bundled: $dest"; return $dest }
-    Write-Host "Bundling WebView2 runtime $version -> $dest"
-    New-Item -ItemType Directory -Force -Path $dest | Out-Null
-    if ($FromCab) {
-        & expand.exe $cabPath -F:* $dest | Out-Null
+    # Stage into a temp dir first: the fixed-version .cab nests everything one folder
+    # deep (Microsoft.WebView2.FixedVersionRuntime.<ver>.x64\), the installed runtime
+    # does not. We locate the folder that actually holds WebView2Loader.dll and flatten
+    # it into <OutDir>\<version>\ so the loader sits at a predictable place.
+    $tmp = Join-Path ([IO.Path]::GetTempPath()) "wv2-$version"
+    Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
+    New-Item -ItemType Directory -Force -Path $tmp | Out-Null
+    if ($cabPath) {
+        Write-Host "Expanding $cabPath ..."
+        & expand.exe $cabPath -F:* $tmp | Out-Null
         if ($LASTEXITCODE -ne 0) { throw "expand.exe failed with $LASTEXITCODE" }
     } else {
-        Copy-Item -Path "$srcDir\*" -Destination $dest -Recurse -Force
+        Copy-Item -Path "$srcDir\*" -Destination $tmp -Recurse -Force
     }
+    $loader = Get-ChildItem $tmp -Recurse -Filter WebView2Loader.dll | Select-Object -First 1
+    if (-not $loader) { throw "No WebView2Loader.dll found after staging into $tmp" }
+    $loaderDir = $loader.DirectoryName
+    Write-Host "Bundling WebView2 runtime $version ($loaderDir) -> $dest"
+    New-Item -ItemType Directory -Force -Path $dest | Out-Null
+    Copy-Item -Path "$loaderDir\*" -Destination $dest -Recurse -Force
     if (-not (Test-RuntimeComplete $dest)) { throw "Bundled runtime incomplete in $dest (need WebView2Loader.dll + msedgewebview2.exe)" }
     $files = Get-ChildItem $dest -Recurse -File
     Write-Host ("Bundled WebView2 runtime ready: {0} ({1} files, {2:N1} MB)" -f $dest, $files.Count, ($files | Measure-Object Length -Sum).Sum / 1MB)
@@ -64,7 +76,7 @@ try {
         Write-Host "Downloading $picked ..."
         Invoke-WebRequest -Uri $picked -OutFile $cab -Headers @{ 'User-Agent' = $ua }
         Write-Host "Downloaded $([math]::Round((Get-Item $cab).Length / 1MB, 1)) MB"
-        Save-Runtime $version -FromCab -cabPath $cab | Out-Null
+        Save-Runtime $version -cabPath $cab | Out-Null
         exit 0
     }
     Write-Host "No fixed-version x64 cab found in the catalog; falling back to the standalone installer."
