@@ -63,7 +63,6 @@ HMODULE loadLoader()
     const wchar_t* kEdgeKey = L"SOFTWARE\\Microsoft\\EdgeUpdate\\Clients\\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}";
     const wchar_t* kBases[] = { L"C:\\Program Files (x86)\\Microsoft\\EdgeWebView\\Application\\",
                                 L"C:\\Program Files\\Microsoft\\EdgeWebView\\Application\\" };
-    std::vector<std::wstring> versions;
     wchar_t pv[64] = {};
     DWORD sz = sizeof(pv);
     for (HKEY root : { HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE }) {
