@@ -820,7 +820,7 @@ void Shell::drawAiPopup()
     ui.text(L"Search the web / AI", Ui::rect(r.left + 24, r.top + 20, Ui::width(r) - 48, 26), 16.0f, m_theme.text, true);
     ui.text(m_aiQuery.c_str(), Ui::rect(r.left + 24, r.top + 56, Ui::width(r) - 48, 60), 13.0f, m_theme.textSecondary, false,
             DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, true);
-    ui.text(L"The answer opens in Google AI Mode. Install the Microsoft Edge WebView2 runtime to see it inside PDFbin.",
+    ui.text(L"The answer opens in Google AI Mode. PDFbin normally bundles the WebView2 runtime in its WebView2 folder; reinstall PDFbin (or install the Microsoft Edge WebView2 runtime) to see results inside the app.",
             Ui::rect(r.left + 24, r.top + 124, Ui::width(r) - 48, 90), 12.0f, m_theme.textTertiary, false,
             DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, true);
     const D2D_RECT_F open = Ui::rect(r.left + 24, r.bottom - 60, Ui::width(r) - 48 - 88, 36);

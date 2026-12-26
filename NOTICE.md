@@ -20,6 +20,15 @@ licenses apply to the parts that derive from them.
 - "PdfCraft" and "ArtCraft" are names and marks of their authors. PDFbin is not affiliated
   with or endorsed by them, and does not use their names or logos.
 
+## Microsoft Edge WebView2 Runtime
+
+- Project: Microsoft Edge WebView2 Runtime, https://developer.microsoft.com/microsoft-edge/webview2
+- Copyright (c) Microsoft Corporation.
+- License: Microsoft Software License Terms for the Microsoft Edge WebView2 Runtime
+  (redistributable - Microsoft explicitly permits distributing the runtime with apps).
+- Use: bundled as a fixed-version runtime under `WebView2\` in the install folder and
+  loaded by `src/webview2.cpp` to render the in-app web/AI panel.
+
 ## Application icon
 
 `assets/pdfbin.ico` was generated from the logo supplied by the project owner

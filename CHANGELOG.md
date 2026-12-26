@@ -3,6 +3,16 @@
 All notable changes to PDFbin, newest first. Every change to the source tree bumps the build
 number in `src/version.h` and adds an entry here (see `docs/VERSIONING.md`).
 
+## 1.0.0 (build 29) - 2026-12-25
+
+- WebView2 support: PDFbin now bundles a fixed-version Microsoft Edge WebView2 runtime
+  (`{app}\WebView2\<version>\`, fetched at build time by `tools/fetch_webview2_runtime.ps1`
+  and included by the installer / portable zip). `src/webview2.cpp` loads
+  `WebView2Loader.dll` from that folder first and passes it as the browser executable
+  folder, so the in-app AI panel (right-side 3:4 view, Google AI Mode) renders on any
+  Windows 10/11 PC - no separate runtime install needed. If no runtime is found at all,
+  the same 3:4 panel falls back to showing the query with an "Open in Google AI" button.
+
 ## 1.0.0 (build 28) - 2026-12-25
 
 - Engine: the full build-28 API surface is implemented - annotations/forms/review,
