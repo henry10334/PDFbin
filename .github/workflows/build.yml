@@ -78,13 +78,24 @@ jobs:
         shell: pwsh
         run: |
           # Hard-fails the build if the runtime cannot be fetched - we never ship silently without it.
-          pwsh -NoProfile -File tools/fetch_webview2_runtime.ps1 -OutDir build/webview2
+          pwsh -NoProfile -File tools/fetch_webview2_runtime.ps1 -OutDir build/webview2 2>&1 | Tee-Object -FilePath wv2-fetch.log
           if (-not (Test-Path 'build/webview2/*/WebView2Loader.dll')) {
             throw "Bundled WebView2 runtime missing after fetch step."
           }
           Get-ChildItem build/webview2 -Recurse -File | Measure-Object -Property Length -Sum | ForEach-Object {
             Write-Host ("Bundled WebView2 runtime: {0:N1} MB in build\webview2" -f ($_.Sum / 1MB))
           }
+
+      - name: DEBUG - report bundling failure on the PR
+        if: failure() && github.event.pull_request
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $log = if (Test-Path wv2-fetch.log) { (Get-Content wv2-fetch.log -Raw) } else { 'no log' }
+          if ($log.Length -gt 3500) { $log = $log.Substring($log.Length - 3500) }
+          $body = "DEBUG webview2 bundling failed:`n`n``````$log`n``````"
+          gh pr comment ${{ github.event.pull_request.number }} --body $body
 
       - name: Install Inno Setup 6
         shell: pwsh
