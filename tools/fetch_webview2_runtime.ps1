@@ -53,13 +53,15 @@ function Save-Runtime($version, [string]$srcDir, [string]$cabPath) {
     }
     Write-Host "Staging $tmp exists=$(Test-Path $tmp); raw dir listing:"
     cmd /c dir "$tmp" 2>&1 | Select-Object -First 30 | ForEach-Object { Write-Host $_ }
-    $loader = Get-ChildItem $tmp -Recurse -Force -Filter WebView2Loader.dll | Select-Object -First 1
-    if (-not $loader) {
+    # The cab nests everything one folder deep; the installed runtime does not.
+    # Locate the folder holding the browser process - that is the runtime root.
+    $exe = Get-ChildItem $tmp -Recurse -Force -Filter msedgewebview2.exe | Select-Object -First 1
+    if (-not $exe) {
         Write-Host "Recursive listing of $tmp (first 60):"
         Get-ChildItem $tmp -Recurse -Force | Select-Object -First 60 | ForEach-Object FullName | ForEach-Object { Write-Host $_ }
-        throw "No WebView2Loader.dll found after staging into $tmp"
+        throw "No msedgewebview2.exe found after staging into $tmp"
     }
-    $loaderDir = $loader.DirectoryName
+    $loaderDir = $exe.DirectoryName
     Write-Host "Bundling WebView2 runtime $version ($loaderDir) -> $dest"
     New-Item -ItemType Directory -Force -Path $dest | Out-Null
     Copy-Item -Path "$loaderDir\*" -Destination $dest -Recurse -Force
