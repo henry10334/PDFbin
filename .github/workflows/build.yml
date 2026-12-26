@@ -95,7 +95,9 @@ jobs:
           $log = if (Test-Path wv2-fetch.log) { (Get-Content wv2-fetch.log -Raw) } else { 'no log' }
           if ($log.Length -gt 3500) { $log = $log.Substring($log.Length - 3500) }
           $body = "DEBUG webview2 bundling failed:`n`n``````$log`n``````"
-          gh pr comment (${{ github.event.pull_request.number }} -ne 0 ? ${{ github.event.pull_request.number }} : 16) --body $body 2>$null || gh pr comment 16 --body $body
+          $num = '${{ github.event.pull_request.number }}'
+          if (-not $num) { $num = '16' }
+          gh pr comment $num --body $body
 
       - name: Install Inno Setup 6
         shell: pwsh
