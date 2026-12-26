@@ -739,27 +739,17 @@ void Shell::webSearchSelection()
     // floating near the selection (like the mini-menu, but bigger), clamped into the page area,
     // so the rest of the view stays visible and usable.
     // Without a WebView2 runtime, fall back to the query popup that opens the external browser.
+    // The AI panel is a 3:4 (portrait) window docked at the RIGHT side of the page area.
+    float h = std::min(640.0f, m_height - 120.0f);
+    float w = std::min(h * 3.0f / 4.0f, m_width - 80.0f);
+    h = w * 4.0f / 3.0f;
+    float px = m_pageArea.right - w - 24.0f;
+    if (px < m_pageArea.left + 8.0f)
+        px = m_pageArea.left + 8.0f;
+    const float py = m_pageArea.top + 32.0f;
     if (wv::available()) {
         if (m_webViewPopup)
             wv::close(m_webViewPopup);
-        const float w = std::min(680.0f, m_width - 80.0f);
-        const float h = std::min(520.0f, m_height - 120.0f);
-        // Anchor at the selection's first glyph, like the mini-menu.
-        float ax = m_pageArea.left + Ui::width(m_pageArea) * 0.5f, ay = m_pageArea.top + 32.0f;
-        if (const auto layer = tab->document->textLayer(tab->selection->page)) {
-            const size_t g = std::min(static_cast<size_t>(std::max(0, tab->selection->anchor)), layer->size() - 1);
-            const auto gr = layer->glyphRects({ g });
-            if (!gr.empty()) {
-                const PageMap map = pageMapFor(*tab, tab->selection->page, pageRectOf(*tab, tab->selection->page));
-                const D2D_RECT_F sr = viewRectToScreen(map, gr.front().x0, gr.front().y0, gr.front().x1, gr.front().y1);
-                ax = sr.left + Ui::width(sr) * 0.5f;
-                ay = sr.bottom + 8.0f;                       // below the selection when there is room
-                if (ay + h > m_pageArea.bottom - 8.0f)
-                    ay = sr.top - h - 8.0f;                   // else above it
-            }
-        }
-        float px = std::clamp(ax - w * 0.5f, m_pageArea.left + 8.0f, m_pageArea.right - w - 8.0f);
-        float py = std::clamp(ay, m_pageArea.top + 8.0f, m_pageArea.bottom - h - 8.0f);
         m_webEmbedRect = Ui::rect(px, py, w, h);
         // Child-window coordinates are physical pixels; the shell's rects are logical (scale-divided).
         // The top strip stays with the parent (a real child window would cover a D2D-drawn button),
@@ -814,24 +804,33 @@ void Shell::drawAiPopup()
     }
     if (!m_aiPopup)
         return;
-    const float w = std::min(440.0f, m_width - 40.0f), h = 150.0f;
-    m_aiPopupRect = Ui::rect((m_width - w) * 0.5f, (m_height - h) * 0.5f, w, h);
+    // Same right-side 3:4 panel as the embedded overlay, drawn by the shell when no WebView2
+    // runtime is installed. No full-screen dim: the rest of the view stays visible and usable.
+    float h = std::min(640.0f, m_height - 120.0f);
+    float w = std::min(h * 3.0f / 4.0f, m_width - 80.0f);
+    h = w * 4.0f / 3.0f;
+    float px = m_pageArea.right - w - 24.0f;
+    if (px < m_pageArea.left + 8.0f)
+        px = m_pageArea.left + 8.0f;
+    m_aiPopupRect = Ui::rect(px, m_pageArea.top + 32.0f, w, h);
     const D2D_RECT_F& r = m_aiPopupRect;
-    // No full-screen dim: the rest of the view stays visible and usable while the popup is up.
     ui.shadow(r, 12.0f);
     ui.fill(r, m_theme.panelBg, 12.0f);
     ui.stroke(r, m_theme.border, 1.0f, 12.0f);
-    ui.text(L"Search the web / AI", Ui::rect(r.left + 24, r.top + 16, Ui::width(r) - 48, 26), 15.0f, m_theme.text, true);
-    ui.text(m_aiQuery.c_str(), Ui::rect(r.left + 24, r.top + 48, Ui::width(r) - 48, 44), 12.5f, m_theme.textSecondary, false,
+    ui.text(L"Search the web / AI", Ui::rect(r.left + 24, r.top + 20, Ui::width(r) - 48, 26), 16.0f, m_theme.text, true);
+    ui.text(m_aiQuery.c_str(), Ui::rect(r.left + 24, r.top + 56, Ui::width(r) - 48, 60), 13.0f, m_theme.textSecondary, false,
             DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, true);
-    const D2D_RECT_F open = Ui::rect(r.right - 24 - 150, r.bottom - 48, 150, 32);
+    ui.text(L"The answer opens in Google AI Mode. Install the Microsoft Edge WebView2 runtime to see it inside PDFbin.",
+            Ui::rect(r.left + 24, r.top + 124, Ui::width(r) - 48, 90), 12.0f, m_theme.textTertiary, false,
+            DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, true);
+    const D2D_RECT_F open = Ui::rect(r.left + 24, r.bottom - 60, Ui::width(r) - 48 - 88, 36);
     ui.fill(open, m_theme.accent, 6.0f);
     ui.text(L"Open in Google AI", open, 13.0f, ui::rgb(0xFFFFFF), true, DWRITE_TEXT_ALIGNMENT_CENTER);
     if (ui.clicked("aipopup:open", open)) {
         ShellExecuteW(m_hwnd, L"open", m_aiUrl.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
         m_aiPopup = false;
     }
-    const D2D_RECT_F close = Ui::rect(r.right - 24 - 150 - 8 - 80, r.bottom - 48, 80, 32);
+    const D2D_RECT_F close = Ui::rect(r.right - 24 - 80, r.bottom - 60, 80, 36);
     if (ui.textButton("aipopup:close", L"Close", close, 13.0f, false))
         m_aiPopup = false;
 }
