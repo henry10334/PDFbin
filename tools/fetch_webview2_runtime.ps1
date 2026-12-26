@@ -51,8 +51,12 @@ function Save-Runtime($version, [string]$srcDir, [string]$cabPath) {
     } else {
         Copy-Item -Path "$srcDir\*" -Destination $tmp -Recurse -Force
     }
-    $loader = Get-ChildItem $tmp -Recurse -Filter WebView2Loader.dll | Select-Object -First 1
-    if (-not $loader) { throw "No WebView2Loader.dll found after staging into $tmp" }
+    $loader = Get-ChildItem $tmp -Recurse -Filter WebView2Loader.dll -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $loader) {
+        Write-Host "Staging dir $tmp contents (first 40):"
+        Get-ChildItem $tmp -Recurse -ErrorAction SilentlyContinue | Select-Object -First 40 | ForEach-Object FullName
+        throw "No WebView2Loader.dll found after staging into $tmp"
+    }
     $loaderDir = $loader.DirectoryName
     Write-Host "Bundling WebView2 runtime $version ($loaderDir) -> $dest"
     New-Item -ItemType Directory -Force -Path $dest | Out-Null
@@ -119,6 +123,17 @@ foreach ($hive in @('HKLM:', 'HKCU:')) {
 # non-version folders like PlatformExperiencesHelper, which break [version] casts.
 $candidates = @($candidates | Where-Object { $_.Name -match '^\d+(\.\d+){2,3}$' })
 $ver = $candidates | Sort-Object { [version]$_.Name } -Descending | Select-Object -First 1
-if (-not $ver) { throw "No WebView2 runtime folder found after install (roots checked: $($roots -join ', '))" }
+if (-not $ver) {
+    Write-Host "No runtime folder found after silent install; trying choco webview2-runtime..."
+    choco install webview2-runtime -y --no-progress | Out-Null
+    $candidates = @()
+    foreach ($root in $roots) {
+        $app = Join-Path $root 'Microsoft\EdgeWebView\Application'
+        if (Test-Path $app) { $candidates += Get-ChildItem $app -Directory }
+    }
+    $candidates = @($candidates | Where-Object { $_.Name -match '^\d+(\.\d+){2,3}$' })
+    $ver = $candidates | Sort-Object { [version]$_.Name } -Descending | Select-Object -First 1
+}
+if (-not $ver) { throw "No WebView2 runtime folder found (roots checked: $($roots -join ', '))" }
 Save-Runtime $ver.Name -srcDir $ver.FullName | Out-Null
 exit 0
