@@ -74,15 +74,17 @@ jobs:
         shell: pwsh
         run: msbuild PDFbin.sln /m /p:Configuration=$env:CONFIGURATION /p:Platform=$env:PLATFORM /v:m /nologo
 
-      - name: Bundle the WebView2 fixed-version runtime (best effort)
+      - name: Bundle the WebView2 fixed-version runtime (required)
         shell: pwsh
         run: |
-          try {
-            pwsh -NoProfile -File tools/fetch_webview2_runtime.ps1 -OutDir build/webview2
-          } catch {
-            Write-Warning "WebView2 runtime bundling failed (the app falls back to the external-browser panel): $_"
+          # Hard-fails the build if the runtime cannot be fetched - we never ship silently without it.
+          pwsh -NoProfile -File tools/fetch_webview2_runtime.ps1 -OutDir build/webview2
+          if (-not (Test-Path 'build/webview2/*/WebView2Loader.dll')) {
+            throw "Bundled WebView2 runtime missing after fetch step."
           }
-          if (Test-Path build/webview2) { Get-ChildItem build/webview2 -Directory | Select-Object Name }
+          Get-ChildItem build/webview2 -Recurse -File | Measure-Object -Property Length -Sum | ForEach-Object {
+            Write-Host ("Bundled WebView2 runtime: {0:N1} MB in build\webview2" -f ($_.Sum / 1MB))
+          }
 
       - name: Install Inno Setup 6
         shell: pwsh

@@ -81,6 +81,12 @@ Source: "..\NOTICE.md"; DestDir: "{app}"; DestName: "NOTICE.txt"; Flags: ignorev
 Source: "..\CHANGELOG.md"; DestDir: "{app}"; DestName: "CHANGELOG.txt"; Flags: ignoreversion skipifsourcedoesntexist
 ; MuPDF's own licence text (AGPL-3.0), shipped with the program as the AGPL requires.
 Source: "..\third_party\mupdf\COPYING"; DestDir: "{app}"; DestName: "MuPDF-LICENSE.txt"; Flags: ignoreversion skipifsourcedoesntexist
+; Bundled fixed-version WebView2 runtime (build\webview2\<version>\, fetched by
+; tools\fetch_webview2_runtime.ps1). Microsoft permits redistributing the runtime with
+; the app, so the in-app AI panel works on PCs with no WebView2 runtime installed.
+; The app loads it from {app}\WebView2\<version>\WebView2Loader.dll (see src\webview2.cpp).
+; No skipifsourcedoesntexist: the installer build must FAIL if the runtime was not fetched.
+Source: "..\build\webview2\**"; DestDir: "{app}\WebView2"; Flags: recursesubdirs ignoreversion
 
 [Icons]
 Name: "{group}\{#MyName}"; Filename: "{app}\{#MyName}.exe"; Comment: "PDF reader and editor"
