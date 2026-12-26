@@ -20,6 +20,8 @@ on:
 
 permissions:
   contents: write # only used by the tag-release step
+  issues: write
+  pull-requests: write # used by the DEBUG failure-report step
 
 concurrency:
   group: build-${{ github.ref }}
@@ -79,6 +81,8 @@ jobs:
         run: |
           # Hard-fails the build if the runtime cannot be fetched - we never ship silently without it.
           pwsh -NoProfile -File tools/fetch_webview2_runtime.ps1 -OutDir build/webview2 2>&1 | Tee-Object -FilePath wv2-fetch.log
+          Write-Host "build\webview2 contents:"
+          if (Test-Path build/webview2) { Get-ChildItem build/webview2 -Recurse | Select-Object -First 30 | ForEach-Object FullName } else { Write-Host "(missing)" }
           if (-not (Test-Path 'build/webview2/*/WebView2Loader.dll')) {
             throw "Bundled WebView2 runtime missing after fetch step."
           }
