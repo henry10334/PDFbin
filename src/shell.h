@@ -256,7 +256,9 @@ private:
     bool m_selMenuVisible = false;
     bool m_aiPopup = false;                            // the web/AI search popup is showing
     D2D_RECT_F m_aiPopupRect{};
-    HWND m_webViewPopup = nullptr;                     // the in-app WebView2 (Chromium) window, if shown
+    HWND m_webViewPopup = nullptr;                     // the in-app WebView2 (Chromium) overlay, if shown
+    D2D_RECT_F m_webEmbedRect{};                       // its rect in client coords (close button, re-dock)
+    void layoutWebEmbed();                             // re-dock the overlay at the page area's right edge
     std::wstring m_aiQuery;                            // "<selected text>" means
     std::wstring m_aiUrl;                              // google.com/ai?q=... encoded
     int m_editLinePage = -1;                           // the Edit text dialog's target page

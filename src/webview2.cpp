@@ -216,4 +216,42 @@ HWND showPopup(HINSTANCE inst, HWND owner, int x, int y, int w, int h, const std
     return hwnd;
 }
 
+HWND showEmbedded(HINSTANCE inst, HWND parent, int x, int y, int w, int h, const std::wstring& url)
+{
+    PFNCreateEnvWithOptions createEnv = loaderCreateEnv();
+    if (!createEnv || !parent || !registerClass(inst))
+        return nullptr;
+    Popup* p = new Popup();
+    p->url = url;
+    // A child window: the view renders inside the app's own client area as an overlay.
+    HWND hwnd = CreateWindowExW(0, L"PDFbinAiView", L"", WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS,
+                                x, y, w, h, parent, nullptr, inst, p);
+    if (!hwnd) {
+        delete p;
+        return nullptr;
+    }
+    UpdateWindow(hwnd);
+    wchar_t appData[MAX_PATH] = {};
+    std::wstring userData;
+    if (GetEnvironmentVariableW(L"APPDATA", appData, MAX_PATH))
+        userData = std::wstring(appData) + L"\\PDFbin\\WebView2";
+    CreateDirectoryW((std::wstring(appData) + L"\\PDFbin").c_str(), nullptr);
+    if (!userData.empty())
+        CreateDirectoryW(userData.c_str(), nullptr);
+    createEnv(nullptr, userData.empty() ? nullptr : userData.c_str(), nullptr, new EnvHandler(hwnd));
+    return hwnd;
+}
+
+void move(HWND view, int x, int y, int w, int h)
+{
+    if (view)
+        SetWindowPos(view, nullptr, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+}
+
+void close(HWND view)
+{
+    if (view)
+        DestroyWindow(view);
+}
+
 } // namespace pdfbin::wv
