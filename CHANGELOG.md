@@ -3,6 +3,30 @@
 All notable changes to PDFbin, newest first. Every change to the source tree bumps the build
 number in `src/version.h` and adds an entry here (see `docs/VERSIONING.md`).
 
+## 1.0.0 (build 31) - 2026-12-26
+
+- Portable WebView2 detection: runtime discovery now walks up from the exe folder through
+  every ancestor (up to the drive root), so the portable VS layout
+  (`<root>\x64\Release\PDFbin.exe` with `<root>\webview2\<version>\` beside it) is found,
+  not just `<exe>\WebView2\<version>\` (installer) and a runtime beside the exe folder.
+- Fixed a crash when using the in-app web/AI search (title bar shown, then the app died,
+  especially on repeated clicks / the overlay's close button). WebView2 environment/controller
+  completion callbacks could act on an HWND that had already been destroyed (view closed or
+  recreated while creation was in flight), teardown ran synchronously inside Chromium
+  callbacks and inside WM_PAINT, and repeated AI-button clicks created a second environment
+  against the same user-data folder while the first was still starting. Callbacks now bail
+  out on dead windows, failures post a deferred destroy instead of DestroyWindow, the close
+  button defers destruction out of paint, a live overlay is reused via navigate() instead of
+  being recreated, QueryInterface answers the handlers' real IIDs, WM_DESTROY detaches the
+  view state before releasing the controller, and the main window is created with
+  WS_CLIPCHILDREN|WS_CLIPSIBLINGS so the WebView2 child composites correctly.
+- Fixed the overlay's close (x) button being unclickable: presses on the title strip were
+  consumed by page selection handling because the embedded overlay rect was not treated as
+  a floating layer.
+- Failures are now diagnosable: the selected runtime folder and any environment/controller
+  creation HRESULT are logged to OutputDebugString as `[PDFbin] ...` (visible in a debugger
+  or DebugView).
+
 ## 1.0.0 (build 30) - 2026-12-26
 
 - Fixed the in-app web/AI search (select text -> AI/internet button -> Google results

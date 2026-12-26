@@ -747,11 +747,19 @@ void Shell::webSearchSelection()
     if (px < m_pageArea.left + 8.0f)
         px = m_pageArea.left + 8.0f;
     const float py = m_pageArea.top + 32.0f;
+    // A live overlay is reused: navigate it to the new query instead of tearing it down and
+    // creating a second WebView2 environment (same user-data folder) while the first is still
+    // starting up - that race left blank views and could crash the app.
+    if (m_webViewPopup && IsWindow(m_webViewPopup)) {
+        m_webEmbedRect = Ui::rect(px, py, w, h);
+        m_aiPopup = false;
+        wv::navigate(m_webViewPopup, m_aiUrl);
+        layoutWebEmbed();
+        invalidate();
+        return;
+    }
+    m_webViewPopup = nullptr;   // stale handle (the view died): drop it before recreating
     if (wv::available()) {
-        if (m_webViewPopup) {
-            wv::close(m_webViewPopup);
-            m_webViewPopup = nullptr;   // showEmbedded below assigns the new view (or fails cleanly)
-        }
         m_webEmbedRect = Ui::rect(px, py, w, h);
         // Child-window coordinates are physical pixels; the shell's rects are logical (scale-divided).
         // The top strip stays with the parent (a real child window would cover a D2D-drawn button),
@@ -761,6 +769,7 @@ void Shell::webSearchSelection()
                                         static_cast<int>(px * m_scale), static_cast<int>((py + kEmbedBar) * m_scale),
                                         static_cast<int>(w * m_scale), static_cast<int>((h - kEmbedBar) * m_scale), m_aiUrl)) {
             m_webViewPopup = view;
+            m_aiPopup = false;
             invalidate();
             return;
         }
@@ -811,8 +820,11 @@ void Shell::drawAiPopup()
                 12.0f, m_theme.textSecondary);
         const D2D_RECT_F cb = Ui::rect(bar.right - 28, bar.top + 3, 24, 24);
         if (ui.iconButton("webembed:close", "x", cb, m_theme.textSecondary, false, 14.0f, 4.0f)) {
-            wv::close(m_webViewPopup);
+            // Deferred: this runs inside WM_PAINT rendering, where destroying the child
+            // window (and closing its Chromium controller) synchronously is unsafe.
+            wv::closeDeferred(m_webViewPopup);
             m_webViewPopup = nullptr;
+            m_aiPopup = false;
         }
         return;
     }
@@ -834,7 +846,7 @@ void Shell::drawAiPopup()
     ui.text(L"Search the web / AI", Ui::rect(r.left + 24, r.top + 20, Ui::width(r) - 48, 26), 16.0f, m_theme.text, true);
     ui.text(m_aiQuery.c_str(), Ui::rect(r.left + 24, r.top + 56, Ui::width(r) - 48, 60), 13.0f, m_theme.textSecondary, false,
             DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, true);
-    ui.text(L"The answer opens in Google AI Mode. PDFbin normally bundles the WebView2 runtime in its WebView2 folder (in the portable layout it may also sit beside the PDFbin folder); reinstall PDFbin (or install the Microsoft Edge WebView2 runtime) to see results inside the app.",
+    ui.text(L"The answer opens in Google AI Mode. PDFbin normally bundles the WebView2 runtime in its WebView2 folder (the portable layout may keep it beside or above the PDFbin folder); reinstall PDFbin (or install the Microsoft Edge WebView2 runtime) to see results inside the app.",
             Ui::rect(r.left + 24, r.top + 124, Ui::width(r) - 48, 90), 12.0f, m_theme.textTertiary, false,
             DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, true);
     const D2D_RECT_F open = Ui::rect(r.left + 24, r.bottom - 60, Ui::width(r) - 48 - 88, 36);

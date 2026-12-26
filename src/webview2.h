@@ -8,7 +8,8 @@
 // present, available() is false and the caller falls back to the external browser.
 // The COM interface declarations come from third_party/webview2/WebView2.h (the official SDK
 // header). No WebView2 IIDs are needed: every interface is obtained through the completion
-// handlers' Invoke parameters, and QueryInterface only ever answers IID_IUnknown.
+// handlers' Invoke parameters (QueryInterface answers IUnknown and the handler's own IID,
+// hardcoded from the SDK header's MIDL_INTERFACE uuids, since no import lib is linked).
 #pragma once
 #include <windows.h>
 #include <string>
@@ -32,5 +33,13 @@ void move(HWND view, int x, int y, int w, int h);   // popup: screen coords; chi
 
 // Closes and destroys a view window created by showPopup / showEmbedded (safe on nullptr).
 void close(HWND view);
+
+// Destroys a view window via a posted message instead of immediately - safe to call from paint
+// code and from WebView2 callbacks, where a synchronous DestroyWindow can crash the app.
+void closeDeferred(HWND view);
+
+// Points a live view at a new URL (reusing its environment/controller). If the controller is
+// still being created, the URL is picked up when it arrives. No-op when the view is gone.
+void navigate(HWND view, const std::wstring& url);
 
 } // namespace pdfbin::wv

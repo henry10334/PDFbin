@@ -3,6 +3,8 @@
 
 #include <objbase.h>   // `interface` macro, IID/IUnknown types - before the WebView2 SDK header
 #include <algorithm>
+#include <cstdio>
+#include <cwchar>
 #include <string>
 #include <vector>
 
@@ -16,6 +18,31 @@ namespace {
 
 // IID_IUnknown without pulling in uuid.lib/INITGUID: {00000000-0000-0000-C000-000000000046}.
 const GUID kIUnknown = { 0x00000000, 0x0000, 0x0000, { 0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46 } };
+// The handlers' own IIDs, hardcoded from their MIDL_INTERFACE uuids in third_party/webview2/WebView2.h:
+//   ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler  4e8a3389-c9d8-4bd2-b6b5-124fee6cc14d
+//   ICoreWebView2CreateCoreWebView2ControllerCompletedHandler   6c4819f3-c9b7-4260-8127-c9f5bde7f68c
+// (Referencing the SDK's IID_ variables would need an import library; the app loads the loader
+// dynamically instead. Answering QI for the real IIDs matters: a runtime that QIs the handler for
+// its interface and gets E_NOINTERFACE can fail the creation outright.)
+const GUID kIidEnvHandler = { 0x4e8a3389, 0xc9d8, 0x4bd2, { 0xb6, 0xb5, 0x12, 0x4f, 0xee, 0x6c, 0xc1, 0x4d } };
+const GUID kIidControllerHandler = { 0x6c4819f3, 0xc9b7, 0x4260, { 0x81, 0x27, 0xc9, 0xf5, 0xbd, 0xe7, 0xf6, 0x8c } };
+
+// Posted to a view window to destroy it *later*, from the message loop. WebView2 completion
+// callbacks and paint-time button handling must never DestroyWindow synchronously: destroying
+// the window re-enters window destruction (and controller Close()) inside Chromium's callback
+// frame or inside WM_PAINT rendering, which is how the app used to crash.
+constexpr UINT kMsgDestroyView = WM_APP + 0x2A1;
+
+void debugLog(const std::wstring& msg)
+{
+    OutputDebugStringW((L"[PDFbin] " + msg + L"\n").c_str());
+}
+
+void postDestroyView(HWND hwnd)
+{
+    if (hwnd && IsWindow(hwnd))
+        PostMessageW(hwnd, kMsgDestroyView, 0, 0);
+}
 
 typedef HRESULT(STDAPICALLTYPE* PFNCreateEnvWithOptions)(PCWSTR, PCWSTR, ICoreWebView2EnvironmentOptions*,
                                                          ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler*);
@@ -74,8 +101,11 @@ bool isRuntimeFolder(const std::wstring& dir)
 
 void addIfRuntime(std::vector<std::wstring>& out, const std::wstring& dir)
 {
-    if (isRuntimeFolder(dir))
-        out.push_back(withSep(dir));
+    if (!isRuntimeFolder(dir))
+        return;
+    const std::wstring d = withSep(dir);
+    if (std::find(out.begin(), out.end(), d) == out.end())
+        out.push_back(d);
 }
 
 // Adds every complete runtime in a <base><version> subfolder, newest version first.
@@ -120,38 +150,39 @@ void addDirectRuntimes(const std::wstring& base, std::vector<std::wstring>& out)
 }
 
 // Loads WebView2Loader.dll from the first complete runtime found, in this order:
-//   1. bundled in the app folder:      <exe>\WebView2\<version>\   (installer layout),
-//      a loose <exe>\WebView2\, the exe's own folder, or any complete runtime folder
-//      inside <exe>\;
-//   2. portable layout - BESIDE the main folder (a sibling of it):
-//      <parent>\WebView2\<version>\, <parent>\WebView2\, or any complete runtime folder
-//      directly under <parent>\, so a portable copy shows results in-app without a
-//      system-wide runtime install;
-//   3. the installed Evergreen runtime (registry version, else the newest folder under
+//   1. the exe's own folder and each ancestor folder up to the drive root, nearest first.
+//      At every level it tries <level>\WebView2\<version>\ (the installer layout
+//      {app}\WebView2\<version>\, and the portable VS layout where PDFbin.exe sits in
+//      <root>\x64\Release\ beside <root>\webview2\<version>\), a loose <level>\WebView2\,
+//      the level folder itself, and any complete runtime folder directly under it;
+//   2. the installed Evergreen runtime (registry version, else the newest folder under
 //      the Application dir);
-//   4. last resort: a loader DLL next to the exe / on PATH with the default (registry)
+//   3. last resort: a loader DLL next to the exe / on PATH with the default (registry)
 //      browser lookup. Tried last so a loader-only copy beside the exe cannot shadow a
 //      bundled/sibling fixed-version runtime.
 HMODULE loadLoader()
 {
     if (g_loader)
         return g_loader;
-    const std::wstring exe = exeDir();
-    const std::wstring exeRoot = withSep(exe);
     std::vector<std::wstring> candidates;
-    // 1. Bundled / loose runtime inside the app folder.
-    addVersionRuntimes(exeRoot + L"WebView2\\", candidates);
-    addIfRuntime(candidates, exeRoot + L"WebView2");
-    addDirectRuntimes(exeRoot, candidates);
-    addIfRuntime(candidates, exe);
-    // 2. Portable: a fixed-version runtime placed beside (a sibling of) the main folder.
-    if (const size_t sl = exe.find_last_of(L"\\/"); sl != std::wstring::npos && sl > 0) {
-        const std::wstring parentRoot = withSep(exe.substr(0, sl));
-        addVersionRuntimes(parentRoot + L"WebView2\\", candidates);
-        addIfRuntime(candidates, parentRoot + L"WebView2");
-        addDirectRuntimes(parentRoot, candidates);
+    // 1. Bundled / portable layouts: walk from the exe's folder up through its ancestors
+    //    (exe folder, then parent, grandparent, ... up to the drive root). The installer
+    //    puts the runtime in <exe>\WebView2\<version>\; a portable VS build puts the exe
+    //    in <root>\x64\Release\ with the runtime in <root>\webview2\<version>\ (two levels
+    //    up), and a hand-packed portable copy may keep it beside the main folder. Windows
+    //    paths are case-insensitive, so a lowercase `webview2` folder matches `WebView2`.
+    for (std::wstring dir = exeDir(); !dir.empty();) {
+        const std::wstring root = withSep(dir);
+        addVersionRuntimes(root + L"WebView2\\", candidates);
+        addIfRuntime(candidates, root + L"WebView2");
+        addIfRuntime(candidates, dir);
+        addDirectRuntimes(root, candidates);
+        if (const size_t sl = dir.find_last_of(L"\\/"); sl != std::wstring::npos && sl > 0)
+            dir = dir.substr(0, sl);
+        else
+            break;
     }
-    // 3. Installed Evergreen runtime.
+    // 2. Installed Evergreen runtime.
     const wchar_t* kEdgeKey = L"SOFTWARE\\Microsoft\\EdgeUpdate\\Clients\\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}";
     const wchar_t* kBases[] = { L"C:\\Program Files (x86)\\Microsoft\\EdgeWebView\\Application\\",
                                 L"C:\\Program Files\\Microsoft\\EdgeWebView\\Application\\" };
@@ -170,6 +201,7 @@ HMODULE loadLoader()
     for (const std::wstring& v : candidates) {
         if (HMODULE h = LoadLibraryW((v + L"WebView2Loader.dll").c_str())) {
             g_browserDir = v;   // fixed-version runtime: the browser folder must be passed explicitly
+            debugLog(L"WebView2 runtime folder: " + v);
             g_loader = h;
             return h;
         }
@@ -194,42 +226,65 @@ struct Popup {
     ICoreWebView2Controller* controller = nullptr;
     ICoreWebView2* web = nullptr;
     std::wstring url;
+    bool dead = false;   // set by WM_DESTROY before anything is released
 };
 
-// Minimal COM handlers. Only Invoke is ever called by WebView2; QueryInterface answers IUnknown.
+// The Popup for a live view window, or nullptr when the window is gone (closed while a
+// WebView2 environment/controller creation was still in flight). Every callback must go
+// through this: touching Chromium APIs with a dead HWND used to crash the whole app.
+Popup* popupFor(HWND hwnd)
+{
+    if (!hwnd || !IsWindow(hwnd))
+        return nullptr;
+    return reinterpret_cast<Popup*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+}
+
+// Minimal COM handlers. QueryInterface answers IUnknown and the handler's own IID (see
+// kIidEnvHandler/kIidControllerHandler above). Release never deletes `this`: the exact
+// refcount transfer in the loader's async callbacks is not relied upon (freeing here risks
+// a use-after-free if the runtime Releases again after Invoke returns), and one small leaked
+// handler per view attempt is harmless - the shell reuses a live view via navigate().
 class ControllerHandler : public ICoreWebView2CreateCoreWebView2ControllerCompletedHandler {
 public:
     explicit ControllerHandler(HWND hwnd) : m_hwnd(hwnd) {}
     ULONG STDMETHODCALLTYPE AddRef() override { return ++m_ref; }
-    ULONG STDMETHODCALLTYPE Release() override { return --m_ref; }
+    ULONG STDMETHODCALLTYPE Release() override { return m_ref > 0 ? --m_ref : 0; }   // never deletes (see above)
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override
     {
         if (!ppv)
             return E_POINTER;
-        if (IsEqualGUID(riid, kIUnknown)) {
-            *ppv = static_cast<IUnknown*>(this);
+        *ppv = nullptr;
+        if (IsEqualGUID(riid, kIUnknown) || IsEqualGUID(riid, kIidControllerHandler)) {
+            *ppv = static_cast<ICoreWebView2CreateCoreWebView2ControllerCompletedHandler*>(this);
             AddRef();
             return S_OK;
         }
-        *ppv = nullptr;
         return E_NOINTERFACE;
     }
     HRESULT STDMETHODCALLTYPE Invoke(HRESULT error, ICoreWebView2Controller* controller) override
     {
         if (FAILED(error) || !controller) {
-            DestroyWindow(m_hwnd);   // drop the blank view; the shell shows its fallback panel
+            wchar_t buf[128] = {};
+            swprintf_s(buf, L"WebView2 controller creation failed: 0x%08lX", static_cast<unsigned long>(error));
+            debugLog(buf);
+            if (controller)
+                controller->Release();   // creation failed: hand the initial reference straight back
+            postDestroyView(m_hwnd);     // deferred: destroying the window inside this callback is unsafe
             return S_OK;
         }
-        Popup* p = reinterpret_cast<Popup*>(GetWindowLongPtrW(m_hwnd, GWLP_USERDATA));
-        if (!p)
+        Popup* p = popupFor(m_hwnd);
+        if (!p) {   // the view window is gone (closed while creation was in flight)
+            controller->Release();
             return S_OK;
+        }
         p->controller = controller;   // the controller's initial reference is ours
         RECT rc{};
         GetClientRect(m_hwnd, &rc);
         controller->put_Bounds(rc);
         controller->put_IsVisible(TRUE);
         if (FAILED(controller->get_CoreWebView2(&p->web)) || !p->web) {
-            DestroyWindow(m_hwnd);   // WM_DESTROY releases controller/web and deletes the Popup
+            debugLog(L"WebView2 controller has no CoreWebView2 instance");
+            postDestroyView(m_hwnd);   // WM_DESTROY (later, from the message loop) releases controller/web
             return S_OK;
         }
         if (!p->url.empty())
@@ -245,30 +300,36 @@ class EnvHandler : public ICoreWebView2CreateCoreWebView2EnvironmentCompletedHan
 public:
     explicit EnvHandler(HWND hwnd) : m_hwnd(hwnd) {}
     ULONG STDMETHODCALLTYPE AddRef() override { return ++m_ref; }
-    ULONG STDMETHODCALLTYPE Release() override { return --m_ref; }
+    ULONG STDMETHODCALLTYPE Release() override { return m_ref > 0 ? --m_ref : 0; }   // never deletes (see above)
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override
     {
         if (!ppv)
             return E_POINTER;
-        if (IsEqualGUID(riid, kIUnknown)) {
-            *ppv = static_cast<IUnknown*>(this);
+        *ppv = nullptr;
+        if (IsEqualGUID(riid, kIUnknown) || IsEqualGUID(riid, kIidEnvHandler)) {
+            *ppv = static_cast<ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler*>(this);
             AddRef();
             return S_OK;
         }
-        *ppv = nullptr;
         return E_NOINTERFACE;
     }
     HRESULT STDMETHODCALLTYPE Invoke(HRESULT error, ICoreWebView2Environment* env) override
     {
-        if (SUCCEEDED(error) && env) {
-            env->CreateCoreWebView2Controller(m_hwnd, new ControllerHandler(m_hwnd));
+        if (FAILED(error) || !env) {
+            wchar_t buf[128] = {};
+            swprintf_s(buf, L"WebView2 environment creation failed: 0x%08lX", static_cast<unsigned long>(error));
+            debugLog(buf);
+            // Deferred destroy instead of a blank overlay forever; the shell detects the
+            // dead HWND and falls back to its "open in browser" panel.
+            postDestroyView(m_hwnd);
             return S_OK;
         }
-        // Environment creation failed (e.g. the selected runtime folder has no usable
-        // browser executable): destroy the just-created view window instead of leaving a
-        // blank overlay up forever. WM_DESTROY deletes the Popup; the shell detects the
-        // dead HWND and falls back to its "open in browser" panel.
-        DestroyWindow(m_hwnd);
+        // The view may have been closed while the environment was starting up: never call
+        // CreateCoreWebView2Controller for a dead HWND (that used to crash the whole app).
+        if (!popupFor(m_hwnd))
+            return S_OK;
+        if (FAILED(env->CreateCoreWebView2Controller(m_hwnd, new ControllerHandler(m_hwnd))))
+            postDestroyView(m_hwnd);
         return S_OK;
     }
 private:
@@ -283,20 +344,33 @@ LRESULT CALLBACK popupProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(cs->lpCreateParams));
         return 0;
     }
+    if (msg == kMsgDestroyView) {   // deferred destroy posted by a WebView2 callback or the shell
+        DestroyWindow(hwnd);
+        return 0;
+    }
     Popup* p = reinterpret_cast<Popup*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
     switch (msg) {
     case WM_SIZE:
-        if (p && p->controller) {
+        if (p && !p->dead && p->controller) {
             RECT rc{ 0, 0, LOWORD(lParam), HIWORD(lParam) };
             p->controller->put_Bounds(rc);
         }
         return 0;
     case WM_DESTROY:
         if (p) {
-            if (p->web) { p->web->Release(); p->web = nullptr; }
-            if (p->controller) { p->controller->Close(); p->controller->Release(); p->controller = nullptr; }
-            delete p;
+            // Detach first: any WebView2 callback re-entered from Close()/Release() below
+            // (or fired later for this dead HWND) must find no Popup and bail out, instead
+            // of dereferencing a deleted one.
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+            p->dead = true;
+            if (p->web) { p->web->Release(); p->web = nullptr; }
+            if (p->controller) {
+                ICoreWebView2Controller* c = p->controller;
+                p->controller = nullptr;
+                c->Close();
+                c->Release();
+            }
+            delete p;
         }
         return 0;
     default:
@@ -327,10 +401,41 @@ bool available()
     return loaderCreateEnv() != nullptr;
 }
 
-HWND showPopup(HINSTANCE inst, HWND owner, int x, int y, int w, int h, const std::wstring& url)
+// The webview's own user-data folder, so a signed-in Google session is kept between runs.
+// APPDATA normally; temp when APPDATA is missing (so a Program Files install stays writable).
+std::wstring webViewUserDataFolder()
+{
+    wchar_t buf[MAX_PATH] = {};
+    std::wstring base;
+    if (GetEnvironmentVariableW(L"APPDATA", buf, MAX_PATH) && buf[0])
+        base = buf;
+    else if (GetTempPathW(MAX_PATH, buf) && buf[0])
+        base = buf;
+    if (base.empty())
+        return {};
+    CreateDirectoryW((withSep(base) + L"PDFbin").c_str(), nullptr);
+    const std::wstring dir = withSep(base) + L"PDFbin\\WebView2";
+    CreateDirectoryW(dir.c_str(), nullptr);
+    return dir;
+}
+
+// Starts environment creation for a fresh view window. Note creation is async: S_OK here only
+// means the request was accepted - real failures (bad runtime folder, user-data folder locked
+// by another WebView2) arrive later in EnvHandler::Invoke, which posts a deferred destroy.
+bool startEnvironment(HWND hwnd)
 {
     PFNCreateEnvWithOptions createEnv = loaderCreateEnv();
-    if (!createEnv || !registerClass(inst))
+    if (!createEnv)
+        return false;
+    const std::wstring userData = webViewUserDataFolder();
+    return SUCCEEDED(createEnv(g_browserDir.empty() ? nullptr : g_browserDir.c_str(),
+                               userData.empty() ? nullptr : userData.c_str(),
+                               nullptr, new EnvHandler(hwnd)));
+}
+
+HWND showPopup(HINSTANCE inst, HWND owner, int x, int y, int w, int h, const std::wstring& url)
+{
+    if (!loaderCreateEnv() || !registerClass(inst))
         return nullptr;
     Popup* p = new Popup();
     p->url = url;
@@ -342,16 +447,7 @@ HWND showPopup(HINSTANCE inst, HWND owner, int x, int y, int w, int h, const std
     }
     ShowWindow(hwnd, SW_SHOW);
     UpdateWindow(hwnd);
-    // The webview's own user-data folder, so a signed-in Google session is kept between runs.
-    wchar_t appData[MAX_PATH] = {};
-    std::wstring userData;
-    if (GetEnvironmentVariableW(L"APPDATA", appData, MAX_PATH))
-        userData = std::wstring(appData) + L"\\PDFbin\\WebView2";
-    CreateDirectoryW((std::wstring(appData) + L"\\PDFbin").c_str(), nullptr);
-    if (!userData.empty())
-        CreateDirectoryW(userData.c_str(), nullptr);
-    if (FAILED(createEnv(g_browserDir.empty() ? nullptr : g_browserDir.c_str(),
-                         userData.empty() ? nullptr : userData.c_str(), nullptr, new EnvHandler(hwnd)))) {
+    if (!startEnvironment(hwnd)) {
         DestroyWindow(hwnd);   // deletes the Popup via WM_DESTROY
         return nullptr;        // caller falls back to the external-browser panel
     }
@@ -360,8 +456,7 @@ HWND showPopup(HINSTANCE inst, HWND owner, int x, int y, int w, int h, const std
 
 HWND showEmbedded(HINSTANCE inst, HWND parent, int x, int y, int w, int h, const std::wstring& url)
 {
-    PFNCreateEnvWithOptions createEnv = loaderCreateEnv();
-    if (!createEnv || !parent || !registerClass(inst))
+    if (!loaderCreateEnv() || !parent || !registerClass(inst))
         return nullptr;
     Popup* p = new Popup();
     p->url = url;
@@ -373,15 +468,7 @@ HWND showEmbedded(HINSTANCE inst, HWND parent, int x, int y, int w, int h, const
         return nullptr;
     }
     UpdateWindow(hwnd);
-    wchar_t appData[MAX_PATH] = {};
-    std::wstring userData;
-    if (GetEnvironmentVariableW(L"APPDATA", appData, MAX_PATH))
-        userData = std::wstring(appData) + L"\\PDFbin\\WebView2";
-    CreateDirectoryW((std::wstring(appData) + L"\\PDFbin").c_str(), nullptr);
-    if (!userData.empty())
-        CreateDirectoryW(userData.c_str(), nullptr);
-    if (FAILED(createEnv(g_browserDir.empty() ? nullptr : g_browserDir.c_str(),
-                         userData.empty() ? nullptr : userData.c_str(), nullptr, new EnvHandler(hwnd)))) {
+    if (!startEnvironment(hwnd)) {
         DestroyWindow(hwnd);   // deletes the Popup via WM_DESTROY
         return nullptr;        // caller falls back to the external-browser panel
     }
@@ -390,14 +477,29 @@ HWND showEmbedded(HINSTANCE inst, HWND parent, int x, int y, int w, int h, const
 
 void move(HWND view, int x, int y, int w, int h)
 {
-    if (view)
+    if (view && IsWindow(view))
         SetWindowPos(view, nullptr, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
 }
 
 void close(HWND view)
 {
-    if (view)
+    if (view && IsWindow(view))
         DestroyWindow(view);
+}
+
+void closeDeferred(HWND view)
+{
+    postDestroyView(view);   // safe from paint code and WebView2 callbacks; close() is for command contexts
+}
+
+void navigate(HWND view, const std::wstring& url)
+{
+    Popup* p = popupFor(view);
+    if (!p || p->dead)
+        return;
+    p->url = url;   // picked up by ControllerHandler::Invoke if the controller is still being created
+    if (p->web)
+        p->web->Navigate(url.c_str());
 }
 
 } // namespace pdfbin::wv

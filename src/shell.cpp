@@ -192,7 +192,9 @@ void Shell::createWindow(int showCommand)
             height = saved.bottom - saved.top;
         }
     }
-    const DWORD style = WS_OVERLAPPEDWINDOW;
+    // WS_CLIPCHILDREN/WS_CLIPSIBLINGS: required so an embedded WebView2 child window (the
+    // web/AI search overlay) composites above our own D2D painting and stays visible.
+    const DWORD style = WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN | WS_CLIPSIBLINGS;
     m_hwnd = CreateWindowExW(0, kWindowClass, kAppName, style, x, y, width, height,
                              nullptr, nullptr, m_instance, this);
     if (!m_hwnd)
@@ -721,7 +723,7 @@ LRESULT Shell::handleMessage(UINT msg, WPARAM wParam, LPARAM lParam)
                                  (m_findOpen && pointIn(findBarRect(), x, y)) ||
                                  (m_mode != Mode::Read && !m_fullScreen && pointIn(m_palette, x, y)) ||
                                  (m_selMenuVisible && pointIn(m_selMenu, x, y)) ||
-                                 (m_aiPopup && pointIn(m_aiPopupRect, x, y));
+                                 (m_aiPopup && pointIn(m_aiPopupRect, x, y)) || (m_webViewPopup && pointIn(m_webEmbedRect, x, y));
             const bool hand = !covered && (m_spaceHeld || m_tool == Tool::Hand || m_overLink) && overPage && hasDocument();
             // Splitter cursors on the pane edges (6 DIP band, like the drag area).
             const bool onSplit = (m_toolsPaneOpen && Ui::width(m_toolsPane) > 0 && std::fabs(x - m_toolsPane.right) < 5) ||

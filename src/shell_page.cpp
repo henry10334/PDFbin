@@ -630,7 +630,8 @@ void Shell::drawPageArea()
     // tool palette, the find bar), which are drawn after the pages and take their own input.
     const bool paletteShown = m_mode != Mode::Read && !m_fullScreen;
     const bool overFloater = (paletteShown && ui.inside(m_palette)) || (m_findOpen && ui.inside(findBarRect()))
-                             || (m_selMenuVisible && ui.inside(m_selMenu)) || (m_aiPopup && ui.inside(m_aiPopupRect));
+                             || (m_selMenuVisible && ui.inside(m_selMenu)) || (m_aiPopup && ui.inside(m_aiPopupRect))
+                             || (m_webViewPopup && ui.inside(m_webEmbedRect));
     D2D_RECT_F pointerRect{};
     const int pointerPage = overFloater ? -1 : pageUnder(*tab, m_input.x, m_input.y, pointerRect);
     m_overLink = false;
