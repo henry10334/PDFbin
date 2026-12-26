@@ -21,7 +21,6 @@ on:
 permissions:
   contents: write # only used by the tag-release step
   issues: write
-  pull-requests: write # used by the DEBUG failure-report step
 
 concurrency:
   group: build-${{ github.ref }}
@@ -89,19 +88,6 @@ jobs:
           Get-ChildItem build/webview2 -Recurse -File | Measure-Object -Property Length -Sum | ForEach-Object {
             Write-Host ("Bundled WebView2 runtime: {0:N1} MB in build\webview2" -f ($_.Sum / 1MB))
           }
-
-      - name: DEBUG - report bundling failure on the PR
-        if: failure()
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          $log = if (Test-Path wv2-fetch.log) { (Get-Content wv2-fetch.log -Raw) } else { 'no log' }
-          if ($log.Length -gt 12000) { $log = $log.Substring($log.Length - 12000) }
-          $body = "DEBUG webview2 bundling failed:`n`n``````$log`n``````"
-          $num = '${{ github.event.pull_request.number }}'
-          if (-not $num) { $num = '16' }
-          gh pr comment $num --body $body
 
       - name: Install Inno Setup 6
         shell: pwsh
