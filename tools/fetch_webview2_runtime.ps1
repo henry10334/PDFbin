@@ -51,10 +51,10 @@ function Save-Runtime($version, [string]$srcDir, [string]$cabPath) {
     } else {
         Copy-Item -Path "$srcDir\*" -Destination $tmp -Recurse -Force
     }
-    $loader = Get-ChildItem $tmp -Recurse -Filter WebView2Loader.dll -ErrorAction SilentlyContinue | Select-Object -First 1
+    $loader = Get-ChildItem $tmp -Recurse -Force -Filter WebView2Loader.dll -ErrorAction SilentlyContinue | Select-Object -First 1
     if (-not $loader) {
         Write-Host "Staging dir $tmp contents (first 40):"
-        Get-ChildItem $tmp -Recurse -ErrorAction SilentlyContinue | Select-Object -First 40 | ForEach-Object FullName
+        Get-ChildItem $tmp -Recurse -Force -ErrorAction SilentlyContinue | Select-Object -First 40 | ForEach-Object FullName
         throw "No WebView2Loader.dll found after staging into $tmp"
     }
     $loaderDir = $loader.DirectoryName
@@ -62,7 +62,7 @@ function Save-Runtime($version, [string]$srcDir, [string]$cabPath) {
     New-Item -ItemType Directory -Force -Path $dest | Out-Null
     Copy-Item -Path "$loaderDir\*" -Destination $dest -Recurse -Force
     if (-not (Test-RuntimeComplete $dest)) { throw "Bundled runtime incomplete in $dest (need WebView2Loader.dll + msedgewebview2.exe)" }
-    $files = Get-ChildItem $dest -Recurse -File
+    $files = Get-ChildItem $dest -Recurse -Force -File
     Write-Host ("Bundled WebView2 runtime ready: {0} ({1} files, {2:N1} MB)" -f $dest, $files.Count, ($files | Measure-Object Length -Sum).Sum / 1MB)
     return $dest
 }
