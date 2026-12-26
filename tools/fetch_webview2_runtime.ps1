@@ -63,6 +63,22 @@ function Save-Runtime($version, [string]$srcDir, [string]$cabPath) {
     Write-Host "Bundling WebView2 runtime $version ($loaderDir) -> $dest"
     New-Item -ItemType Directory -Force -Path $dest | Out-Null
     Copy-Item -Path "$loaderDir\*" -Destination $dest -Recurse -Force
+    # The runtime cab/install does NOT contain WebView2Loader.dll - it ships in the
+    # WebView2 SDK nuget package. Fetch it from there and place it next to the runtime.
+    if (-not (Test-Path (Join-Path $dest 'WebView2Loader.dll'))) {
+        Write-Host "Fetching WebView2Loader.dll from the Microsoft.Web.WebView2 nuget package..."
+        $nupkg = Join-Path ([IO.Path]::GetTempPath()) 'webview2-sdk.nupkg'
+        Invoke-WebRequest -Uri 'https://www.nuget.org/api/v2/package/Microsoft.Web.WebView2' -OutFile $nupkg -Headers @{ 'User-Agent' = $ua }
+        $sdkDir = Join-Path ([IO.Path]::GetTempPath()) 'wv2-sdk'
+        Remove-Item $sdkDir -Recurse -Force -ErrorAction SilentlyContinue
+        Add-Type -AssemblyName System.IO.Compression.FileSystem
+        [IO.Compression.ZipFile]::ExtractToDirectory($nupkg, $sdkDir)
+        $dll = Get-ChildItem $sdkDir -Recurse -Force -Filter WebView2Loader.dll | Where-Object { $_.FullName -match 'x64' } | Select-Object -First 1
+        if (-not $dll) { $dll = Get-ChildItem $sdkDir -Recurse -Force -Filter WebView2Loader.dll | Select-Object -First 1 }
+        if (-not $dll) { throw 'WebView2Loader.dll not found in the WebView2 SDK nuget package' }
+        Copy-Item $dll.FullName (Join-Path $dest 'WebView2Loader.dll') -Force
+        Write-Host "Copied WebView2Loader.dll from $($dll.FullName)"
+    }
     if (-not (Test-RuntimeComplete $dest)) { throw "Bundled runtime incomplete in $dest (need WebView2Loader.dll + msedgewebview2.exe)" }
     $files = Get-ChildItem $dest -Recurse -Force -File
     Write-Host ("Bundled WebView2 runtime ready: {0} ({1} files, {2:N1} MB)" -f $dest, $files.Count, ($files | Measure-Object Length -Sum).Sum / 1MB)
