@@ -735,19 +735,27 @@ void Shell::webSearchSelection()
         }
     }
     m_aiUrl = L"https://www.google.com/search?udm=50&q=" + util::fromUtf8(enc);   // AI Mode
-    // Prefer the answer inside PDFbin: an embedded Chromium (WebView2) as a small window docked
-    // at the right edge of the page area, so the rest of the view stays visible and usable.
+    // Prefer the answer inside PDFbin: an embedded Chromium (WebView2) as a CHILD overlay window
+    // docked at the right edge of the page area, so the rest of the view stays visible and usable.
     // Without a WebView2 runtime, fall back to the query popup that opens the external browser.
     if (wv::available()) {
-        const int w = static_cast<int>(std::min(560.0f, m_width - 80.0f));
-        const int h = static_cast<int>(std::min(680.0f, m_height - 120.0f));
-        LONG px = static_cast<LONG>(m_pageArea.right - w - 24.0f);
+        if (m_webViewPopup)
+            wv::close(m_webViewPopup);
+        const float w = std::min(560.0f, m_width - 80.0f);
+        const float h = std::min(680.0f, m_height - 120.0f);
+        float px = m_pageArea.right - w - 24.0f;
         if (px < m_pageArea.left + 8.0f)
-            px = static_cast<LONG>(m_pageArea.left + (Ui::width(m_pageArea) - w) * 0.5f);
-        POINT c{ px, static_cast<LONG>(m_pageArea.top + 32.0f) };
-        ClientToScreen(m_hwnd, &c);
-        if (HWND popup = wv::showPopup(m_instance, m_hwnd, c.x, c.y, w, h, m_aiUrl)) {
-            m_webViewPopup = popup;
+            px = m_pageArea.left + (Ui::width(m_pageArea) - w) * 0.5f;
+        const float py = m_pageArea.top + 32.0f;
+        m_webEmbedRect = Ui::rect(px, py, w, h);
+        // Child-window coordinates are physical pixels; the shell's rects are logical (scale-divided).
+        // The top strip stays with the parent (a real child window would cover a D2D-drawn button),
+        // so the overlay's own title bar + close button remain clickable.
+        constexpr float kEmbedBar = 30.0f;
+        if (HWND view = wv::showEmbedded(m_instance, m_hwnd,
+                                        static_cast<int>(px * m_scale), static_cast<int>((py + kEmbedBar) * m_scale),
+                                        static_cast<int>(w * m_scale), static_cast<int>((h - kEmbedBar) * m_scale), m_aiUrl)) {
+            m_webViewPopup = view;
             invalidate();
             return;
         }
@@ -756,9 +764,42 @@ void Shell::webSearchSelection()
     invalidate();
 }
 
+// Re-dock the in-app web/AI overlay at the page area's right edge (window resized / moved).
+void Shell::layoutWebEmbed()
+{
+    if (!m_webViewPopup)
+        return;
+    const float w = Ui::width(m_webEmbedRect);
+    const float h = Ui::height(m_webEmbedRect);
+    float px = m_pageArea.right - w - 24.0f;
+    if (px < m_pageArea.left + 8.0f)
+        px = m_pageArea.left + (Ui::width(m_pageArea) - w) * 0.5f;
+    const float py = m_pageArea.top + 32.0f;
+    m_webEmbedRect = Ui::rect(px, py, w, h);
+    constexpr float kEmbedBar = 30.0f;   // the overlay's title strip stays with the parent window
+    wv::move(m_webViewPopup, static_cast<int>(px * m_scale), static_cast<int>((py + kEmbedBar) * m_scale),
+             static_cast<int>(w * m_scale), static_cast<int>((h - kEmbedBar) * m_scale));   // child: physical pixels
+}
+
 void Shell::drawAiPopup()
 {
     Ui& ui = *m_ui;
+    // The in-app web/AI overlay (a child WebView2 window docked at the page area's right edge):
+    // its top strip belongs to the parent, so draw the title and a close button there.
+    if (m_webViewPopup) {
+        const D2D_RECT_F bar = Ui::rect(m_webEmbedRect.left, m_webEmbedRect.top,
+                                        Ui::width(m_webEmbedRect), 30.0f);
+        ui.fill(bar, m_theme.panelBg, 4.0f);
+        ui.stroke(bar, m_theme.border, 1.0f, 4.0f);
+        ui.text(L"Web / AI search", Ui::rect(bar.left + 10, bar.top + 5, Ui::width(bar) - 44, 20),
+                12.0f, m_theme.textSecondary);
+        const D2D_RECT_F cb = Ui::rect(bar.right - 28, bar.top + 3, 24, 24);
+        if (ui.iconButton("webembed:close", "x", cb, m_theme.textSecondary, false, 14.0f, 4.0f)) {
+            wv::close(m_webViewPopup);
+            m_webViewPopup = nullptr;
+        }
+        return;
+    }
     if (!m_aiPopup)
         return;
     const float w = std::min(440.0f, m_width - 40.0f), h = 150.0f;

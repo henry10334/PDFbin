@@ -491,6 +491,7 @@ void Shell::onSize()
     m_height = static_cast<float>(rc.bottom - rc.top) / m_scale;
     m_graphics.resize(static_cast<UINT>(rc.right), static_cast<UINT>(rc.bottom));
     layout();
+    layoutWebEmbed();   // keep the in-app web/AI overlay docked at the page area's right edge
 }
 
 void Shell::applyTheme()
@@ -759,6 +760,14 @@ LRESULT Shell::handleMessage(UINT msg, WPARAM wParam, LPARAM lParam)
     case WM_LBUTTONDBLCLK: {
         const float x = static_cast<float>(GET_X_LPARAM(lParam)) / m_scale;
         const float y = static_cast<float>(GET_Y_LPARAM(lParam)) / m_scale;
+        // The second click of a double-click arrives here (CS_DBLCLKS), not as WM_LBUTTONDOWN:
+        // feed it to the input as a press too, or the double-click never reaches the page
+        // (selectPress counts it, and the selection's mini-menu would never appear).
+        m_input.x = x;
+        m_input.y = y;
+        m_input.down = m_input.pressed = true;
+        SetFocus(m_hwnd);
+        SetCapture(m_hwnd);
         // Only the empty stretch of the title bar toggles maximise (not the tabs / buttons).
         float tabsEnd = 44.0f;
         for (const DocumentTab& t : m_tabs)
