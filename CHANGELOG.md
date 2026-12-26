@@ -3,6 +3,26 @@
 All notable changes to PDFbin, newest first. Every change to the source tree bumps the build
 number in `src/version.h` and adds an entry here (see `docs/VERSIONING.md`).
 
+## 1.0.0 (build 30) - 2026-12-26
+
+- Fixed the in-app web/AI search (select text -> AI/internet button -> Google results
+  overlay) never appearing. Root cause: `wv::available()` in `src/webview2.cpp` called
+  `loadLoader()` and then queried `GetProcAddress` on `g_loader`, which only
+  `loaderCreateEnv()` assigns - so on the first call it queried a null module handle,
+  always returned false, and the shell always fell back to the "Open in Google AI" panel
+  regardless of any installed/bundled runtime. `available()` now goes through
+  `loaderCreateEnv()` (which caches the loader), and `loadLoader()` caches its result.
+- WebView2 runtime discovery also looks BESIDE the main folder now (portable layout):
+  in priority order it tries `{app}\WebView2\<version>\`, a loose runtime inside `{app}\`,
+  then a sibling of the main folder (`<parent>\WebView2\<version>\`, `<parent>\WebView2\`,
+  or any complete runtime folder directly under `<parent>\`, e.g. `WebView2Runtime\<version>\`
+  or a version-named folder), then the installed Evergreen runtime. Only complete folders
+  (WebView2Loader.dll + msedgewebview2.exe) are accepted, and a bare loader DLL next to the
+  exe is tried last so it cannot shadow a bundled/sibling fixed-version runtime.
+- If WebView2 environment/controller creation fails, the blank view window is now destroyed
+  and the shell falls back to the "Open in Google AI" panel instead of leaving an empty
+  overlay up (stale HWNDs are detected via IsWindow in `layoutWebEmbed`/`drawAiPopup`).
+
 ## 1.0.0 (build 29) - 2026-12-25
 
 - WebView2 support: PDFbin now bundles a fixed-version Microsoft Edge WebView2 runtime

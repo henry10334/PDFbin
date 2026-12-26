@@ -47,38 +47,136 @@ void addVersionFolders(const std::wstring& base, std::vector<std::wstring>& vers
     }
 }
 
-// Loads WebView2Loader.dll: first from the app's own folder / PATH, then from the bundled
-// fixed-version runtime (<exe>\WebView2\...), then from the installed Edge WebView2 runtime
-// (registry version, else the newest folder under the Application dir).
+// ---- runtime folder discovery -------------------------------------------------
+// A folder counts as a usable fixed-version runtime only when it holds BOTH
+// WebView2Loader.dll and msedgewebview2.exe (the completeness check also used by
+// tools/fetch_webview2_runtime.ps1). Accepting a loader-only folder would pin
+// g_browserDir to a folder with no browser executable, environment creation would
+// then fail silently, and the user would be left with a blank overlay.
+
+bool fileExists(const std::wstring& path)
+{
+    return GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES;
+}
+
+std::wstring withSep(std::wstring dir)
+{
+    if (!dir.empty() && dir.back() != L'\\' && dir.back() != L'/')
+        dir += L'\\';
+    return dir;
+}
+
+bool isRuntimeFolder(const std::wstring& dir)
+{
+    const std::wstring d = withSep(dir);
+    return fileExists(d + L"WebView2Loader.dll") && fileExists(d + L"msedgewebview2.exe");
+}
+
+void addIfRuntime(std::vector<std::wstring>& out, const std::wstring& dir)
+{
+    if (isRuntimeFolder(dir))
+        out.push_back(withSep(dir));
+}
+
+// Adds every complete runtime in a <base><version> subfolder, newest version first.
+void addVersionRuntimes(const std::wstring& base, std::vector<std::wstring>& out)
+{
+    std::vector<std::wstring> subs;
+    addVersionFolders(base, subs);
+    std::sort(subs.rbegin(), subs.rend());
+    for (const std::wstring& s : subs)
+        addIfRuntime(out, s);
+}
+
+// Case-insensitive "does this folder name mention WebView2 / FixedVersion".
+bool nameMentionsRuntime(const std::wstring& name)
+{
+    std::wstring n = name;
+    for (wchar_t& c : n)
+        if (c >= L'A' && c <= L'Z')
+            c = static_cast<wchar_t>(c + (L'a' - L'A'));
+    return n.find(L"webview2") != std::wstring::npos || n.find(L"fixedversion") != std::wstring::npos;
+}
+
+// Scans the direct subfolders of `base` (must end with a separator):
+//   - any complete runtime folder, whatever its name (a loose fixed-version runtime
+//     dropped beside the app, e.g. in a folder named only by its version), and
+//   - <version> subfolders of a WebView2/FixedVersion-named folder
+//     (e.g. WebView2Runtime\<version>\, Microsoft.WebView2.FixedVersionRuntime.*\).
+void addDirectRuntimes(const std::wstring& base, std::vector<std::wstring>& out)
+{
+    WIN32_FIND_DATAW fd{};
+    if (HANDLE f = FindFirstFileW((base + L"*").c_str(), &fd); f != INVALID_HANDLE_VALUE) {
+        do {
+            if ((fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && fd.cFileName[0] != L'.') {
+                const std::wstring sub = base + fd.cFileName;
+                addIfRuntime(out, sub);
+                if (nameMentionsRuntime(fd.cFileName))
+                    addVersionRuntimes(withSep(sub), out);
+            }
+        } while (FindNextFileW(f, &fd));
+        FindClose(f);
+    }
+}
+
+// Loads WebView2Loader.dll from the first complete runtime found, in this order:
+//   1. bundled in the app folder:      <exe>\WebView2\<version>\   (installer layout),
+//      a loose <exe>\WebView2\, the exe's own folder, or any complete runtime folder
+//      inside <exe>\;
+//   2. portable layout - BESIDE the main folder (a sibling of it):
+//      <parent>\WebView2\<version>\, <parent>\WebView2\, or any complete runtime folder
+//      directly under <parent>\, so a portable copy shows results in-app without a
+//      system-wide runtime install;
+//   3. the installed Evergreen runtime (registry version, else the newest folder under
+//      the Application dir);
+//   4. last resort: a loader DLL next to the exe / on PATH with the default (registry)
+//      browser lookup. Tried last so a loader-only copy beside the exe cannot shadow a
+//      bundled/sibling fixed-version runtime.
 HMODULE loadLoader()
 {
-    if (HMODULE h = LoadLibraryW(L"WebView2Loader.dll"))
-        return h;   // loader next to the exe / on PATH: default (registry) browser lookup
-    std::vector<std::wstring> versions;
-    // Bundled fixed-version runtime shipped inside the PDFbin install folder.
-    addVersionFolders(exeDir() + L"\\WebView2\\", versions);
-    if (const std::wstring direct = exeDir() + L"\\WebView2\\";
-        GetFileAttributesW((direct + L"WebView2Loader.dll").c_str()) != INVALID_FILE_ATTRIBUTES)
-        versions.push_back(direct);
+    if (g_loader)
+        return g_loader;
+    const std::wstring exe = exeDir();
+    const std::wstring exeRoot = withSep(exe);
+    std::vector<std::wstring> candidates;
+    // 1. Bundled / loose runtime inside the app folder.
+    addVersionRuntimes(exeRoot + L"WebView2\\", candidates);
+    addIfRuntime(candidates, exeRoot + L"WebView2");
+    addDirectRuntimes(exeRoot, candidates);
+    addIfRuntime(candidates, exe);
+    // 2. Portable: a fixed-version runtime placed beside (a sibling of) the main folder.
+    if (const size_t sl = exe.find_last_of(L"\\/"); sl != std::wstring::npos && sl > 0) {
+        const std::wstring parentRoot = withSep(exe.substr(0, sl));
+        addVersionRuntimes(parentRoot + L"WebView2\\", candidates);
+        addIfRuntime(candidates, parentRoot + L"WebView2");
+        addDirectRuntimes(parentRoot, candidates);
+    }
+    // 3. Installed Evergreen runtime.
     const wchar_t* kEdgeKey = L"SOFTWARE\\Microsoft\\EdgeUpdate\\Clients\\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}";
     const wchar_t* kBases[] = { L"C:\\Program Files (x86)\\Microsoft\\EdgeWebView\\Application\\",
                                 L"C:\\Program Files\\Microsoft\\EdgeWebView\\Application\\" };
-    wchar_t pv[64] = {};
-    DWORD sz = sizeof(pv);
-    for (HKEY root : { HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE }) {
-        if (RegGetValueW(root, kEdgeKey, L"pv", RRF_RT_REG_SZ, nullptr, pv, &sz) == ERROR_SUCCESS && pv[0])
-            versions.push_back(pv);
+    for (const wchar_t* base : kBases) {
+        wchar_t pv[64] = {};
+        DWORD sz = sizeof(pv);
+        for (HKEY root : { HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE }) {
+            sz = sizeof(pv);
+            if (RegGetValueW(root, kEdgeKey, L"pv", RRF_RT_REG_SZ, nullptr, pv, &sz) == ERROR_SUCCESS && pv[0]) {
+                addIfRuntime(candidates, std::wstring(base) + pv);
+                break;
+            }
+        }
+        addVersionRuntimes(base, candidates);
     }
-    for (const wchar_t* base : kBases)
-        addVersionFolders(base, versions);
-    // Newest first (version folders sort naturally for the common 3-part versions).
-    std::sort(versions.rbegin(), versions.rend());
-    for (const std::wstring& v : versions) {
-        const std::wstring p = v + (v.back() == L'\\' ? L"" : L"\\") + L"WebView2Loader.dll";
-        if (HMODULE h = LoadLibraryW(p.c_str())) {
+    for (const std::wstring& v : candidates) {
+        if (HMODULE h = LoadLibraryW((v + L"WebView2Loader.dll").c_str())) {
             g_browserDir = v;   // fixed-version runtime: the browser folder must be passed explicitly
+            g_loader = h;
             return h;
         }
+    }
+    if (HMODULE h = LoadLibraryW(L"WebView2Loader.dll")) {
+        g_loader = h;           // default (registry) browser lookup
+        return h;
     }
     return nullptr;
 }
@@ -118,8 +216,10 @@ public:
     }
     HRESULT STDMETHODCALLTYPE Invoke(HRESULT error, ICoreWebView2Controller* controller) override
     {
-        if (FAILED(error) || !controller)
+        if (FAILED(error) || !controller) {
+            DestroyWindow(m_hwnd);   // drop the blank view; the shell shows its fallback panel
             return S_OK;
+        }
         Popup* p = reinterpret_cast<Popup*>(GetWindowLongPtrW(m_hwnd, GWLP_USERDATA));
         if (!p)
             return S_OK;
@@ -128,7 +228,11 @@ public:
         GetClientRect(m_hwnd, &rc);
         controller->put_Bounds(rc);
         controller->put_IsVisible(TRUE);
-        if (SUCCEEDED(controller->get_CoreWebView2(&p->web)) && p->web && !p->url.empty())
+        if (FAILED(controller->get_CoreWebView2(&p->web)) || !p->web) {
+            DestroyWindow(m_hwnd);   // WM_DESTROY releases controller/web and deletes the Popup
+            return S_OK;
+        }
+        if (!p->url.empty())
             p->web->Navigate(p->url.c_str());
         return S_OK;
     }
@@ -156,8 +260,15 @@ public:
     }
     HRESULT STDMETHODCALLTYPE Invoke(HRESULT error, ICoreWebView2Environment* env) override
     {
-        if (SUCCEEDED(error) && env)
+        if (SUCCEEDED(error) && env) {
             env->CreateCoreWebView2Controller(m_hwnd, new ControllerHandler(m_hwnd));
+            return S_OK;
+        }
+        // Environment creation failed (e.g. the selected runtime folder has no usable
+        // browser executable): destroy the just-created view window instead of leaving a
+        // blank overlay up forever. WM_DESTROY deletes the Popup; the shell detects the
+        // dead HWND and falls back to its "open in browser" panel.
+        DestroyWindow(m_hwnd);
         return S_OK;
     }
 private:
@@ -210,7 +321,10 @@ bool registerClass(HINSTANCE inst)
 
 bool available()
 {
-    return loadLoader() != nullptr && GetProcAddress(g_loader, "CreateCoreWebView2EnvironmentWithOptions") != nullptr;
+    // Go through loaderCreateEnv(), which caches g_loader. (Reading g_loader here after a
+    // bare loadLoader() call returned false forever: loadLoader() assigned it only via
+    // loaderCreateEnv(), so this GetProcAddress ran on a null module handle.)
+    return loaderCreateEnv() != nullptr;
 }
 
 HWND showPopup(HINSTANCE inst, HWND owner, int x, int y, int w, int h, const std::wstring& url)
@@ -236,7 +350,11 @@ HWND showPopup(HINSTANCE inst, HWND owner, int x, int y, int w, int h, const std
     CreateDirectoryW((std::wstring(appData) + L"\\PDFbin").c_str(), nullptr);
     if (!userData.empty())
         CreateDirectoryW(userData.c_str(), nullptr);
-    createEnv(g_browserDir.empty() ? nullptr : g_browserDir.c_str(), userData.empty() ? nullptr : userData.c_str(), nullptr, new EnvHandler(hwnd));
+    if (FAILED(createEnv(g_browserDir.empty() ? nullptr : g_browserDir.c_str(),
+                         userData.empty() ? nullptr : userData.c_str(), nullptr, new EnvHandler(hwnd)))) {
+        DestroyWindow(hwnd);   // deletes the Popup via WM_DESTROY
+        return nullptr;        // caller falls back to the external-browser panel
+    }
     return hwnd;
 }
 
@@ -262,7 +380,11 @@ HWND showEmbedded(HINSTANCE inst, HWND parent, int x, int y, int w, int h, const
     CreateDirectoryW((std::wstring(appData) + L"\\PDFbin").c_str(), nullptr);
     if (!userData.empty())
         CreateDirectoryW(userData.c_str(), nullptr);
-    createEnv(g_browserDir.empty() ? nullptr : g_browserDir.c_str(), userData.empty() ? nullptr : userData.c_str(), nullptr, new EnvHandler(hwnd));
+    if (FAILED(createEnv(g_browserDir.empty() ? nullptr : g_browserDir.c_str(),
+                         userData.empty() ? nullptr : userData.c_str(), nullptr, new EnvHandler(hwnd)))) {
+        DestroyWindow(hwnd);   // deletes the Popup via WM_DESTROY
+        return nullptr;        // caller falls back to the external-browser panel
+    }
     return hwnd;
 }
 

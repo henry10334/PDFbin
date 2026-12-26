@@ -748,8 +748,10 @@ void Shell::webSearchSelection()
         px = m_pageArea.left + 8.0f;
     const float py = m_pageArea.top + 32.0f;
     if (wv::available()) {
-        if (m_webViewPopup)
+        if (m_webViewPopup) {
             wv::close(m_webViewPopup);
+            m_webViewPopup = nullptr;   // showEmbedded below assigns the new view (or fails cleanly)
+        }
         m_webEmbedRect = Ui::rect(px, py, w, h);
         // Child-window coordinates are physical pixels; the shell's rects are logical (scale-divided).
         // The top strip stays with the parent (a real child window would cover a D2D-drawn button),
@@ -773,6 +775,11 @@ void Shell::layoutWebEmbed()
 {
     if (!m_webViewPopup)
         return;
+    if (!IsWindow(m_webViewPopup)) {   // the view died (runtime failed to start): drawAiPopup shows the fallback
+        m_webViewPopup = nullptr;
+        m_aiPopup = true;
+        return;
+    }
     float w = std::min(Ui::width(m_webEmbedRect), Ui::width(m_pageArea) - 16.0f);
     float h = std::min(Ui::height(m_webEmbedRect), Ui::height(m_pageArea) - 16.0f);
     float px = std::clamp(m_webEmbedRect.left, m_pageArea.left + 8.0f, m_pageArea.right - w - 8.0f);
@@ -786,6 +793,13 @@ void Shell::layoutWebEmbed()
 void Shell::drawAiPopup()
 {
     Ui& ui = *m_ui;
+    // If the WebView2 view destroyed itself (environment/controller creation failed), drop the
+    // stale handle and fall through to the "open in browser" panel below instead of drawing
+    // the overlay title bar over a dead window.
+    if (m_webViewPopup && !IsWindow(m_webViewPopup)) {
+        m_webViewPopup = nullptr;
+        m_aiPopup = true;
+    }
     // The in-app web/AI overlay (a child WebView2 window docked at the page area's right edge):
     // its top strip belongs to the parent, so draw the title and a close button there.
     if (m_webViewPopup) {
@@ -820,7 +834,7 @@ void Shell::drawAiPopup()
     ui.text(L"Search the web / AI", Ui::rect(r.left + 24, r.top + 20, Ui::width(r) - 48, 26), 16.0f, m_theme.text, true);
     ui.text(m_aiQuery.c_str(), Ui::rect(r.left + 24, r.top + 56, Ui::width(r) - 48, 60), 13.0f, m_theme.textSecondary, false,
             DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, true);
-    ui.text(L"The answer opens in Google AI Mode. PDFbin normally bundles the WebView2 runtime in its WebView2 folder; reinstall PDFbin (or install the Microsoft Edge WebView2 runtime) to see results inside the app.",
+    ui.text(L"The answer opens in Google AI Mode. PDFbin normally bundles the WebView2 runtime in its WebView2 folder (in the portable layout it may also sit beside the PDFbin folder); reinstall PDFbin (or install the Microsoft Edge WebView2 runtime) to see results inside the app.",
             Ui::rect(r.left + 24, r.top + 124, Ui::width(r) - 48, 90), 12.0f, m_theme.textTertiary, false,
             DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, true);
     const D2D_RECT_F open = Ui::rect(r.left + 24, r.bottom - 60, Ui::width(r) - 48 - 88, 36);
