@@ -736,17 +736,30 @@ void Shell::webSearchSelection()
     }
     m_aiUrl = L"https://www.google.com/search?udm=50&q=" + util::fromUtf8(enc);   // AI Mode
     // Prefer the answer inside PDFbin: an embedded Chromium (WebView2) as a CHILD overlay window
-    // docked at the right edge of the page area, so the rest of the view stays visible and usable.
+    // floating near the selection (like the mini-menu, but bigger), clamped into the page area,
+    // so the rest of the view stays visible and usable.
     // Without a WebView2 runtime, fall back to the query popup that opens the external browser.
     if (wv::available()) {
         if (m_webViewPopup)
             wv::close(m_webViewPopup);
-        const float w = std::min(560.0f, m_width - 80.0f);
-        const float h = std::min(680.0f, m_height - 120.0f);
-        float px = m_pageArea.right - w - 24.0f;
-        if (px < m_pageArea.left + 8.0f)
-            px = m_pageArea.left + (Ui::width(m_pageArea) - w) * 0.5f;
-        const float py = m_pageArea.top + 32.0f;
+        const float w = std::min(680.0f, m_width - 80.0f);
+        const float h = std::min(520.0f, m_height - 120.0f);
+        // Anchor at the selection's first glyph, like the mini-menu.
+        float ax = m_pageArea.left + Ui::width(m_pageArea) * 0.5f, ay = m_pageArea.top + 32.0f;
+        if (const auto layer = tab->document->textLayer(tab->selection->page)) {
+            const size_t g = std::min(static_cast<size_t>(std::max(0, tab->selection->anchor)), layer->size() - 1);
+            const auto gr = layer->glyphRects({ g });
+            if (!gr.empty()) {
+                const PageMap map = pageMapFor(*tab, tab->selection->page, pageRectOf(*tab, tab->selection->page));
+                const D2D_RECT_F sr = viewRectToScreen(map, gr.front().x0, gr.front().y0, gr.front().x1, gr.front().y1);
+                ax = sr.left + Ui::width(sr) * 0.5f;
+                ay = sr.bottom + 8.0f;                       // below the selection when there is room
+                if (ay + h > m_pageArea.bottom - 8.0f)
+                    ay = sr.top - h - 8.0f;                   // else above it
+            }
+        }
+        float px = std::clamp(ax - w * 0.5f, m_pageArea.left + 8.0f, m_pageArea.right - w - 8.0f);
+        float py = std::clamp(ay, m_pageArea.top + 8.0f, m_pageArea.bottom - h - 8.0f);
         m_webEmbedRect = Ui::rect(px, py, w, h);
         // Child-window coordinates are physical pixels; the shell's rects are logical (scale-divided).
         // The top strip stays with the parent (a real child window would cover a D2D-drawn button),
@@ -764,17 +777,16 @@ void Shell::webSearchSelection()
     invalidate();
 }
 
-// Re-dock the in-app web/AI overlay at the page area's right edge (window resized / moved).
+// Keep the in-app web/AI overlay inside the page area (window resized / moved): its anchor near
+// the selection is kept, just clamped so the whole overlay stays visible.
 void Shell::layoutWebEmbed()
 {
     if (!m_webViewPopup)
         return;
-    const float w = Ui::width(m_webEmbedRect);
-    const float h = Ui::height(m_webEmbedRect);
-    float px = m_pageArea.right - w - 24.0f;
-    if (px < m_pageArea.left + 8.0f)
-        px = m_pageArea.left + (Ui::width(m_pageArea) - w) * 0.5f;
-    const float py = m_pageArea.top + 32.0f;
+    float w = std::min(Ui::width(m_webEmbedRect), Ui::width(m_pageArea) - 16.0f);
+    float h = std::min(Ui::height(m_webEmbedRect), Ui::height(m_pageArea) - 16.0f);
+    float px = std::clamp(m_webEmbedRect.left, m_pageArea.left + 8.0f, m_pageArea.right - w - 8.0f);
+    float py = std::clamp(m_webEmbedRect.top, m_pageArea.top + 8.0f, m_pageArea.bottom - h - 8.0f);
     m_webEmbedRect = Ui::rect(px, py, w, h);
     constexpr float kEmbedBar = 30.0f;   // the overlay's title strip stays with the parent window
     wv::move(m_webViewPopup, static_cast<int>(px * m_scale), static_cast<int>((py + kEmbedBar) * m_scale),
