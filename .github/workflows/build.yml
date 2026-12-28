@@ -67,9 +67,37 @@ jobs:
             if ($u -ne $t) { [IO.File]::WriteAllText($f, $u) }
           }
 
+      # Cache the built MuPDF libraries. Building libmupdf + friends from source compiles
+      # ~2,700 files and dominates every run; when the vendored MuPDF sources are unchanged
+      # the exact-hash hit below skips that step entirely. The hash is taken after toolset
+      # alignment, so a runner VS change (v143 <-> v145) also changes the key and rebuilds.
+      - name: Cache MuPDF libraries
+        id: mupdf-cache
+        uses: actions/cache@v4
+        with:
+          path: third_party/mupdf/platform/win32/x64/Release
+          key: mupdf-${{ env.PLATFORM }}-${{ env.CONFIGURATION }}-${{ hashFiles('third_party/mupdf/**') }}
+
       - name: Build MuPDF libraries (libmupdf and friends, Release x64)
+        if: steps.mupdf-cache.outputs.cache-hit != 'true'
         shell: pwsh
         run: msbuild third_party\mupdf\platform\win32\mupdf.sln /m /p:Configuration=$env:CONFIGURATION /p:Platform=$env:PLATFORM /t:libmupdf /v:m /nologo
+
+      # Fail loudly here rather than with a wall of unresolved externals at link time if a
+      # cache restore was ever incomplete. (Keep in sync with $(MuPdfLibs) in src/PDFbin.vcxproj.)
+      - name: Verify MuPDF libraries
+        shell: pwsh
+        run: |
+          $dir = "third_party\mupdf\platform\win32\$env:PLATFORM\$env:CONFIGURATION"
+          $libs = @('libmupdf.lib', 'libthirdparty.lib', 'libharfbuzz.lib', 'libextract.lib',
+                    'libmubarcode.lib', 'libzxing.lib', 'libpkcs7.lib', 'libresources.lib',
+                    'libtesseract.lib', 'libleptonica.lib')
+          foreach ($l in $libs) {
+            if (-not (Test-Path (Join-Path $dir $l))) {
+              throw "MuPDF library $l missing in $dir (incomplete cache restore, or the MuPDF build failed)."
+            }
+          }
+          Write-Host "MuPDF libraries present in $dir"
 
       - name: Build PDFbin (Release x64)
         shell: pwsh

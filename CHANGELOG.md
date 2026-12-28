@@ -38,7 +38,9 @@ number in `src/version.h` and adds an entry here (see `docs/VERSIONING.md`).
   first install).
 - CI (`.github/workflows/build.yml`) and `tools/make_installer.cmd` now fetch the
   Evergreen pieces; the portable artifact gets the loader beside the exe. Total WebView2
-  payload in the installer: ~2 MB instead of ~250 MB.
+  payload in the installer: ~2 MB instead of ~250 MB. CI also caches the built MuPDF
+  libraries between runs (keyed on the vendored MuPDF sources after toolset alignment),
+  so runs that don't touch MuPDF skip its ~2,700-file rebuild.
 
 ### Verification
 - Hostcheck + portable tests as in build 30 (`src/shell_select.cpp` text compiles
