@@ -42,8 +42,11 @@ if ((Test-Path $loaderDest) -and (Get-Item $loaderDest).Length -gt 50KB) {
     Invoke-WebRequest -Uri 'https://www.nuget.org/api/v2/package/Microsoft.Web.WebView2' -OutFile $nupkg -Headers @{ 'User-Agent' = $ua }
     $sdkDir = Join-Path ([IO.Path]::GetTempPath()) 'wv2-sdk'
     Remove-Item $sdkDir -Recurse -Force -ErrorAction SilentlyContinue
-    Add-Type -AssemblyName System.IO.Compression.FileSystem
-    [IO.Compression.ZipFile]::ExtractToDirectory($nupkg, $sdkDir)
+    # Expand-Archive (inbox since PS 5.1) instead of Add-Type + ZipFile: the latter's
+    # assembly load is unreliable under pwsh 7. It only accepts .zip names, hence the copy.
+    $zip = Join-Path ([IO.Path]::GetTempPath()) 'webview2-sdk.zip'
+    Copy-Item $nupkg $zip -Force
+    Expand-Archive -Path $zip -DestinationPath $sdkDir -Force
     $dll = Get-ChildItem $sdkDir -Recurse -Force -Filter WebView2Loader.dll | Where-Object { $_.FullName -match 'x64' } | Select-Object -First 1
     if (-not $dll) { throw 'WebView2Loader.dll (x64) not found in the Microsoft.Web.WebView2 package' }
     Copy-Item $dll.FullName $loaderDest -Force
@@ -59,8 +62,16 @@ $bootDest = Join-Path $OutDir 'MicrosoftEdgeWebview2Setup.exe'
 function Test-Bootstrapper($path) {
     $f = Get-Item $path -ErrorAction SilentlyContinue
     if (-not $f -or $f.Length -le 0.5MB -or $f.Length -gt 20MB) { return $false }
-    $head = Get-Content $path -Encoding Byte -TotalCount 2 -ErrorAction SilentlyContinue
-    return ($head -and $head[0] -eq 0x4D -and $head[1] -eq 0x5A)   # 'MZ'
+    # Raw .NET byte reads: Get-Content -Encoding Byte does not exist in pwsh 7 (it is
+    # -AsByteStream there), which must never take down this best-effort check - any
+    # doubt simply means "not usable" and the caller warns and moves on.
+    try {
+        $fs = [IO.File]::OpenRead($path)
+        try { $b0 = $fs.ReadByte(); $b1 = $fs.ReadByte() } finally { $fs.Dispose() }
+        return ($b0 -eq 0x4D -and $b1 -eq 0x5A)   # 'MZ'
+    } catch {
+        return $false
+    }
 }
 if (Test-Bootstrapper $bootDest) {
     Write-Host "Already fetched: $bootDest ($([math]::Round((Get-Item $bootDest).Length / 1MB, 1)) MB)"
