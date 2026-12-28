@@ -132,6 +132,12 @@ Filename: "{app}\WebView2Bootstrapper.exe"; Parameters: "/silent /install"; Flag
 Filename: "{cmd}"; Parameters: "/C del /F /Q ""{app}\WebView2Bootstrapper.exe"""; Flags: runhidden; Check: BootstrapperPresent
 Filename: "{app}\{#MyName}.exe"; Description: "{cm:LaunchProgram,{#StringChange(MyName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent
 
+[InstallDelete]
+; Pre-build-31 installs carried a >250 MB fixed-version WebView2 runtime in
+; {app}\WebView2\. Evergreen installs use the system runtime instead, so reclaim
+; the space on upgrade: Inno Setup does not remove unknown files by itself.
+Type: filesandordirs; Name: "{app}\WebView2"
+
 [UninstallDelete]
 Type: files; Name: "{app}\WebView2Bootstrapper.exe"
 

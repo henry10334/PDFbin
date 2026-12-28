@@ -16,7 +16,9 @@ number in `src/version.h` and adds an entry here (see `docs/VERSIONING.md`).
   Windows 10 PCs have it via Windows Update. To keep the old "works on a PC with no
   runtime" guarantee, the installer also carries Microsoft's ~2 MB Evergreen
   Bootstrapper and runs it silently post-install only when no runtime is registered
-  (HKLM/HKCU EdgeUpdate `pv` check in `installer/PDFbin.iss`), deleting it afterwards.
+  (HKLM/HKCU EdgeUpdate `pv` check in `installer/PDFbin.iss`), deleting it afterwards. Setup also removes
+  a leftover fixed-runtime `{app}\WebView2\` folder from pre-31 installs
+  (`[InstallDelete]`), so an in-place upgrade reclaims the ~250 MB.
   That path needs internet at install time; without it (or without the bootstrapper)
   `wv::available()` is false and search falls back to the external browser, as before.
   `tools/fetch_webview2_runtime.ps1` is kept for fixed-version bundles, and
