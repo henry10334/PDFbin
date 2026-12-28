@@ -101,7 +101,20 @@ jobs:
 
       - name: Build PDFbin (Release x64)
         shell: pwsh
-        run: msbuild PDFbin.sln /m /p:Configuration=$env:CONFIGURATION /p:Platform=$env:PLATFORM /v:m /nologo
+        run: |
+          msbuild PDFbin.sln /m /p:Configuration=$env:CONFIGURATION /p:Platform=$env:PLATFORM /v:m /nologo 2>&1 | Tee-Object -FilePath msbuild.log
+          $code = $LASTEXITCODE
+          if ($code -ne 0) {
+            # Surface compiler/linker errors as annotations (job logs are not always readable).
+            Get-Content msbuild.log | ForEach-Object {
+              if ($_ -match '^(.*)\((\d+)(?:,\d+)?\):\s*(error.*)$') {
+                Write-Output "::error file=$($matches[1].Trim()),line=$($matches[2])::$($matches[3].Trim())"
+              } elseif ($_ -match 'error (?:C|MSB|LNK)\d+') {
+                Write-Output "::error::$($_)"
+              }
+            }
+            exit $code
+          }
 
       - name: Fetch the WebView2 loader + Evergreen bootstrapper (loader required)
         shell: pwsh
