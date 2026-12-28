@@ -747,9 +747,19 @@ void Shell::webSearchSelection()
     if (px < m_pageArea.left + 8.0f)
         px = m_pageArea.left + 8.0f;
     const float py = m_pageArea.top + 32.0f;
+    // A live overlay is reused: navigate it to the new query instead of tearing it down and
+    // creating a second WebView2 environment (same user-data folder) while the first is still
+    // starting up - that race left blank views and could crash the app.
+    if (m_webViewPopup && IsWindow(m_webViewPopup)) {
+        m_webEmbedRect = Ui::rect(px, py, w, h);
+        m_aiPopup = false;
+        wv::navigate(m_webViewPopup, m_aiUrl);
+        layoutWebEmbed();
+        invalidate();
+        return;
+    }
+    m_webViewPopup = nullptr;   // stale handle (the view died): drop it before recreating
     if (wv::available()) {
-        if (m_webViewPopup)
-            wv::close(m_webViewPopup);
         m_webEmbedRect = Ui::rect(px, py, w, h);
         // Child-window coordinates are physical pixels; the shell's rects are logical (scale-divided).
         // The top strip stays with the parent (a real child window would cover a D2D-drawn button),
@@ -759,6 +769,7 @@ void Shell::webSearchSelection()
                                         static_cast<int>(px * m_scale), static_cast<int>((py + kEmbedBar) * m_scale),
                                         static_cast<int>(w * m_scale), static_cast<int>((h - kEmbedBar) * m_scale), m_aiUrl)) {
             m_webViewPopup = view;
+            m_aiPopup = false;
             invalidate();
             return;
         }
@@ -773,6 +784,11 @@ void Shell::layoutWebEmbed()
 {
     if (!m_webViewPopup)
         return;
+    if (!IsWindow(m_webViewPopup)) {   // the view died (runtime failed to start): drawAiPopup shows the fallback
+        m_webViewPopup = nullptr;
+        m_aiPopup = true;
+        return;
+    }
     float w = std::min(Ui::width(m_webEmbedRect), Ui::width(m_pageArea) - 16.0f);
     float h = std::min(Ui::height(m_webEmbedRect), Ui::height(m_pageArea) - 16.0f);
     float px = std::clamp(m_webEmbedRect.left, m_pageArea.left + 8.0f, m_pageArea.right - w - 8.0f);
@@ -786,6 +802,13 @@ void Shell::layoutWebEmbed()
 void Shell::drawAiPopup()
 {
     Ui& ui = *m_ui;
+    // If the WebView2 view destroyed itself (environment/controller creation failed), drop the
+    // stale handle and fall through to the "open in browser" panel below instead of drawing
+    // the overlay title bar over a dead window.
+    if (m_webViewPopup && !IsWindow(m_webViewPopup)) {
+        m_webViewPopup = nullptr;
+        m_aiPopup = true;
+    }
     // The in-app web/AI overlay (a child WebView2 window docked at the page area's right edge):
     // its top strip belongs to the parent, so draw the title and a close button there.
     if (m_webViewPopup) {
@@ -797,8 +820,11 @@ void Shell::drawAiPopup()
                 12.0f, m_theme.textSecondary);
         const D2D_RECT_F cb = Ui::rect(bar.right - 28, bar.top + 3, 24, 24);
         if (ui.iconButton("webembed:close", "x", cb, m_theme.textSecondary, false, 14.0f, 4.0f)) {
-            wv::close(m_webViewPopup);
+            // Deferred: this runs inside WM_PAINT rendering, where destroying the child
+            // window (and closing its Chromium controller) synchronously is unsafe.
+            wv::closeDeferred(m_webViewPopup);
             m_webViewPopup = nullptr;
+            m_aiPopup = false;
         }
         return;
     }

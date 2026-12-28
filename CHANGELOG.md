@@ -3,6 +3,41 @@
 All notable changes to PDFbin, newest first. Every change to the source tree bumps the build
 number in `src/version.h` and adds an entry here (see `docs/VERSIONING.md`).
 
+## 1.0.0 (build 32) - 2026-12-28
+
+### Fixed - in-app web/AI overlay: crash hardening, view reuse, working close button
+Hand-ported from a parallel branch's WebView2 fixes (its runtime-discovery rewrite and
+build numbers were not taken; packaging stays with build 31's Evergreen model):
+
+- **Crash hardening** (`src/webview2.cpp`): WebView2 callbacks now bail out on destroyed
+  view windows (`popupFor()`/`IsWindow`) instead of calling Chromium APIs with dead
+  handles while environment/controller creation is still in flight; `WM_DESTROY` detaches
+  state before releasing the controller; destroys issued from callbacks and paint code are
+  deferred via a posted message (`closeDeferred`); `QueryInterface` answers the handlers'
+  real IIDs (hardcoded from the SDK header, like Microsoft's samples), and handler
+  `Release()` never frees `this` or underflows.
+- **Failed-start fallback:** environment/controller creation failures log the HRESULT and
+  destroy the view (deferred) instead of leaving a blank overlay forever;
+  `showPopup`/`showEmbedded` return nullptr when creation can't even start, and the shell
+  drops dead view handles (`IsWindow` checks in `webSearchSelection`/`layoutWebEmbed`/
+  `drawAiPopup`) and falls back to the "open in browser" panel.
+- **View reuse:** a live overlay is re-navigated (`wv::navigate`) for a new query instead
+  of tearing down and recreating the WebView2 environment while the previous one may
+  still be starting up (the blank-view/crash race).
+- **Close button:** the embedded overlay rect now counts as a floater in page input
+  (`shell_page.cpp`) and in the cursor gate (`shell.cpp`), so its title-strip × is
+  clickable (the same dead-click class as the notice banner); the main window gains
+  `WS_CLIPCHILDREN|WS_CLIPSIBLINGS` so the child view composites above D2D painting.
+- **Robustness/diagnostics:** the chosen runtime folder and creation HRESULTs go to
+  `OutputDebugString` as `[PDFbin] …`; `move()`/`close()` guard with `IsWindow`; the
+  user-data folder falls back to `%TEMP%` when APPDATA is unavailable.
+
+### Verification
+- Hostcheck: 26/26 app + 15/15 engine TUs compile clean, 0 warnings, 0 strong duplicate
+  symbols. Unresolved non-engine refs are the five `wv::` helpers in `webview2.cpp` (that
+  TU is not in the hostcheck - the real `WebView2.h` needs `rpc.h`); the ported hunks are
+  verbatim from the parallel branch where they were in use on Windows.
+
 ## 1.0.0 (build 31) - 2026-12-28
 
 ### Changed - WebView2 ships Evergreen, not a bundled 250 MB runtime

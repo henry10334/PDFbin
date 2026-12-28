@@ -664,7 +664,7 @@ void Shell::drawPageArea()
     // banner shows, and inside({}) is never true.
     const D2D_RECT_F banner = bannerRect();
     const bool overFloater = (paletteShown && ui.inside(m_palette)) || (m_findOpen && ui.inside(findBarRect()))
-                             || ui.inside(banner)
+                             || ui.inside(banner) || (m_webViewPopup && ui.inside(m_webEmbedRect))
                              || (m_selMenuVisible && ui.inside(m_selMenu)) || (m_aiPopup && ui.inside(m_aiPopupRect));
     D2D_RECT_F pointerRect{};
     const int pointerPage = overFloater ? -1 : pageUnder(*tab, m_input.x, m_input.y, pointerRect);
