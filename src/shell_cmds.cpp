@@ -4981,8 +4981,7 @@ void Shell::runCommand(CommandId command)
             break;
         try {
             const int page = tab->page;
-            const auto rect = tab->document->pageBounds(page);
-            const PageBitmap bmp = tab->document->renderRegion(page, rect, 2.0);
+            const PageBitmap bmp = tab->document->renderPage(page, 2.0);
             if (clipboardSetBitmap(bmp))
                 toast(L"Snapshot copied as an image.");
             else
@@ -5050,19 +5049,22 @@ void Shell::runCommand(CommandId command)
         if (!tab || !tab->document)
             break;
         try {
-            const auto images = tab->document->imagesOnPage(tab->page);
+            // The engine's implemented route: export every embedded image, save the largest.
+            const auto images = tab->document->exportAllImages();
             if (images.empty()) {
-                toast(L"No images on this page.");
+                toast(L"No embedded images in this document.");
                 break;
             }
             size_t best = 0;
-            float bestArea = -1.0f;
-            for (size_t i = 0; i < images.size(); ++i) {
-                const float area = (images[i].x1 - images[i].x0) * (images[i].y1 - images[i].y0);
-                if (area > bestArea) { bestArea = area; best = i; }
-            }
-            const std::vector<uint8_t> png = tab->document->imagePng(tab->page, static_cast<int>(best));
-            saveExport(png, L"Save embedded image", L"*.png", L"png");
+            for (size_t i = 1; i < images.size(); ++i)
+                if (images[i].bytes.size() > images[best].bytes.size())
+                    best = i;
+            std::wstring ext = L"png";
+            const size_t dot = images[best].name.rfind('.');
+            if (dot != std::string::npos && dot + 1 < images[best].name.size())
+                ext = util::fromUtf8(images[best].name.substr(dot + 1));
+            const std::wstring filter = std::wstring(L"*.") + ext;
+            saveExport(images[best].bytes, L"Save embedded image", filter.c_str(), ext.c_str());
         } catch (const std::exception& e) {
             toast(util::fromUtf8(e.what()));
         }
