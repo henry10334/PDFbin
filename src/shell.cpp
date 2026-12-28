@@ -372,6 +372,9 @@ void Shell::loadSettings()
             const int recentCount = std::clamp(history.integer("Recent", "Count", 0), 0, 10);
             for (int i = 0; i < recentCount; ++i)
                 m_recentFiles.push_back(history.text("Recent", ("File" + std::to_string(i)).c_str()));
+            const int pinnedCount = std::clamp(history.integer("Pinned", "Count", 0), 0, 20);
+            for (int i = 0; i < pinnedCount; ++i)
+                m_pinnedFolders.push_back(history.text("Pinned", ("Folder" + std::to_string(i)).c_str()));
         }
     }
     m_themeChoice = static_cast<ThemeChoice>(m_settings.theme);
@@ -426,6 +429,9 @@ void Shell::persistSettings()
     history.setInteger("Recent", "Count", static_cast<int>(m_recentFiles.size()));
     for (size_t i = 0; i < m_recentFiles.size(); ++i)
         history.setText("Recent", ("File" + std::to_string(i)).c_str(), m_recentFiles[i]);
+    history.setInteger("Pinned", "Count", static_cast<int>(m_pinnedFolders.size()));
+    for (size_t i = 0; i < m_pinnedFolders.size(); ++i)
+        history.setText("Pinned", ("Folder" + std::to_string(i)).c_str(), m_pinnedFolders[i]);
     history.saveTo(m_historyPath);
 }
 

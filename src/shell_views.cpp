@@ -191,6 +191,27 @@ void Shell::drawHomeView()
             y += 50.0f;
         }
     }
+    // Pinned folders (File > Open > Pin folder\u2026): a click browses that folder.
+    ui.text(L"Pinned folders", Ui::rect(x, y, columnW, 22), 15.0f, m_theme.text, true, DWRITE_TEXT_ALIGNMENT_LEADING);
+    y += 30.0f;
+    if (m_pinnedFolders.empty()) {
+        ui.text(L"Pin a folder from File > Open > Pin folder\u2026 and it will be listed here.", Ui::rect(x, y, columnW, 22), 12.5f, m_theme.textTertiary, false, DWRITE_TEXT_ALIGNMENT_LEADING);
+        y += 32.0f;
+    } else {
+        for (size_t i = 0; i < m_pinnedFolders.size(); ++i) {
+            const std::wstring& folder = m_pinnedFolders[i];
+            const D2D_RECT_F row = Ui::rect(x - 8, y, columnW + 16, 46);
+            const std::string id = "pinned:" + std::to_string(i);
+            if (ui.listRow(id.c_str(), row, false)) {
+                openInFolder(folder);
+                return;
+            }
+            ui.icon("files", Ui::rect(row.left + 16, row.top, 18, 46), m_theme.textSecondary, 18.0f);
+            ui.text(util::fileNamePart(folder).c_str(), Ui::rect(row.left + 44, row.top + 1, columnW - 200, 22), 13.0f, m_theme.text, false, DWRITE_TEXT_ALIGNMENT_LEADING);
+            ui.text(folder.c_str(), Ui::rect(row.left + 44, row.top + 24, columnW - 200, 18), 11.0f, m_theme.textSecondary, false, DWRITE_TEXT_ALIGNMENT_LEADING);
+            y += 50.0f;
+        }
+    }
     y += 12.0f;
     ui.text(L"PRIVACY", Ui::rect(x, y, columnW, 16), 10.0f, m_theme.textTertiary, true, DWRITE_TEXT_ALIGNMENT_LEADING);
     y += 18.0f;

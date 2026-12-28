@@ -12,7 +12,7 @@ constexpr CatalogSection section(const char* title, const CatalogItem (&items)[N
 }
 
 const CatalogItem kExport[] = { {"Word (DOCX)"}, {"Excel (XLSX)", true}, {"PowerPoint (PPTX)"}, {"Image (PNG)"},
-                                {"Export all images"}, {"HTML"}, {"RTF"}, {"Text"}, {"PostScript / EPS", true} };
+                                {"Export all images"}, {"HTML"}, {"RTF"}, {"Text"}, {"PostScript"} };
 const CatalogItem kFillSign[] = { {"Add text"}, {"Checkmark"}, {"Cross"}, {"Dot"}, {"Line"}, {"Date"}, {"Signature"},
                                   {"Initials"}, {"Change signature / initials"} };
 const CatalogItem kEditModify[] = { {"Edit text & images"}, {"Rotate"}, {"Insert"}, {"Delete"}, {"Extract"}, {"Organize"} };
@@ -21,33 +21,33 @@ const CatalogItem kEditAdd[] = { {"Text"}, {"Image"}, {"Header and footer"}, {"W
 const CatalogItem kCreate[] = { {"Single file"}, {"Multiple files"}, {"Separate PDFs"}, {"Images"}, {"Clipboard"}, {"Blank page"} };
 const CatalogItem kCombine[] = { {"Combine files"} };
 const CatalogItem kOrganize[] = { {"Page grid"}, {"Rotate"}, {"Delete"}, {"Extract"}, {"Insert"}, {"Replace"}, {"Split"} };
-const CatalogItem kOrganizeMore[] = { {"Set page boxes"}, {"Crop"}, {"Duplicate"}, {"Reverse"}, {"Page labels"}, {"Page transitions", true} };
+const CatalogItem kOrganizeMore[] = { {"Set page boxes"}, {"Crop"}, {"Duplicate"}, {"Reverse"}, {"Page labels"}, {"Page transitions"} };
 const CatalogItem kCommentMarkup[] = { {"Sticky note"}, {"Highlight"}, {"Underline"}, {"Strikethrough"}, {"Squiggly"}, {"Text box"} };
-const CatalogItem kCommentDrawing[] = { {"Freehand"}, {"Rectangle"}, {"Oval"}, {"Line"}, {"Arrow"}, {"Cloud", true}, {"Stamp", true} };
+const CatalogItem kCommentDrawing[] = { {"Freehand"}, {"Rectangle"}, {"Oval"}, {"Line"}, {"Arrow"}, {"Cloud"}, {"Stamp"} };
 const CatalogItem kCommentReview[] = { {"Comment list"}, {"Flatten"} };
 const CatalogItem kScan[] = { {"Recognize in this file"}, {"Recognize in multiple files"}, {"Enhance scanned file"},
-                              {"Enhance camera image"}, {"Correct recognized text"} };
-const CatalogItem kProtect[] = { {"Password"}, {"Remove hidden info"}, {"Certificate", true}, {"Properties"}, {"Remove security"} };
+                              {"Enhance camera image"}, {"Correct recognized text", true} };
+const CatalogItem kProtect[] = { {"Password"}, {"Remove hidden info"}, {"Certificate"}, {"Properties"}, {"Remove security"} };
 const CatalogItem kRedact[] = { {"Mark text / images"}, {"Redact pages"}, {"Find & redact"}, {"Properties"}, {"Sanitize"} };
-const CatalogItem kCompress[] = { {"Reduce file size"}, {"Advanced optimization"}, {"Audit space", true} };
+const CatalogItem kCompress[] = { {"Reduce file size"}, {"Advanced optimization"}, {"Audit space"} };
 const CatalogItem kFormFields[] = { {"Field list"}, {"Detect fields"}, {"Clear fields"}, {"Field properties"}, {"Tab order (row)"},
                                     {"Tab order (column)"}, {"Calculation order"}, {"Flatten"}, {"Import data"}, {"Export data"} };
 const CatalogItem kFormAdd[] = { {"Text"}, {"Text table"}, {"Check box"}, {"Radio button"}, {"Drop-down"}, {"List box"},
                                  {"Button"}, {"Image"}, {"Date"}, {"Digital signature"} };
-const CatalogItem kStamp[] = { {"Standard stamps"}, {"Custom stamp library"} };
+const CatalogItem kStamp[] = { {"Standard stamps"}, {"Custom stamp library", true} };
 const CatalogItem kCertificate[] = { {"Digitally sign"}, {"Timestamp", true}, {"Validate all signatures"},
                                      {"Certify visible"}, {"Certify invisible"} };
-const CatalogItem kPrintProduction[] = { {"Printer marks", true}, {"Hairlines", true}, {"Colour conversion", true}, {"Standards", true} };
+const CatalogItem kPrintProduction[] = { {"Printer marks"}, {"Hairlines"}, {"Colour conversion"}, {"Standards"} };
 const CatalogItem kMeasure[] = { {"Distance"}, {"Perimeter"}, {"Area"}, {"Drawing scale"}, {"Info"}, {"Snapping"}, {"Export"},
                                  {"Geospatial", true} };
 const CatalogItem kCompare[] = { {"Compare two files"} };
-const CatalogItem kActions[] = { {"Action Wizard"}, {"Make accessible", true}, {"Prepare for distribution"},
-                                 {"Optimize scanned documents"}, {"Archive", true} };
+const CatalogItem kActions[] = { {"Action Wizard"}, {"Make accessible"}, {"Prepare for distribution", true},
+                                 {"Optimize scanned documents"}, {"Archive"} };
 const CatalogItem kAccessibility[] = { {"Autotag"}, {"Tag fields"}, {"Reading options"}, {"Check"}, {"Find untagged"},
                                        {"Report"}, {"Alt text"}, {"Tags panel"}, {"Reading order", true} };
-const CatalogItem kStandards[] = { {"PDF/A"}, {"PDF/X", true}, {"PDF/UA", true}, {"Preflight", true} };
+const CatalogItem kStandards[] = { {"PDF/A"}, {"PDF/X", true}, {"PDF/UA", true}, {"Preflight"} };
 const CatalogItem kSearchIndex[] = { {"Build index", true}, {"Remove index", true} };
-const CatalogItem kJavascript[] = { {"Console"}, {"Document scripts"}, {"Actions"} };
+const CatalogItem kJavascript[] = { {"Console"}, {"Document scripts"}, {"Actions", true} };
 const CatalogItem kAi[] = { {"Summarize"}, {"Ask about this document"}, {"Translate"} };
 
 const CatalogSection kExportS[] = { section(nullptr, kExport) };
@@ -87,26 +87,26 @@ constexpr ToolGroup group(const char* id, const char* label, const char* icon, H
 const ToolGroup kToolGroups[] = {
     group("export", "Export a PDF", "file-output", Hue::Blue, Availability::Ready, nullptr, kExportS),
     group("fill_sign", "Fill & Sign", "pen-line", Hue::Purple, Availability::Ready, nullptr, kFillSignS),
-    group("edit", "Edit a PDF", "file-pen-line", Hue::Pink, Availability::Planned, "M7", kEditS),
+    group("edit", "Edit a PDF", "file-pen-line", Hue::Pink, Availability::Ready, nullptr, kEditS),
     group("create", "Create a PDF", "file-plus-2", Hue::Red, Availability::Ready, nullptr, kCreateS),
     group("combine", "Combine files", "files", Hue::Blue, Availability::Ready, nullptr, kCombineS),
     group("organize", "Organize pages", "layout-grid", Hue::Green, Availability::Ready, nullptr, kOrganizeS),
     group("comment", "Add comments", "message-square-text", Hue::Orange, Availability::Ready, nullptr, kCommentS),
     group("scan", "Scan & OCR", "scan-text", Hue::Green, Availability::Ready, nullptr, kScanS),
-    group("protect", "Protect a PDF", "shield-check", Hue::Blue, Availability::Planned, "M8", kProtectS),
+    group("protect", "Protect a PDF", "shield-check", Hue::Blue, Availability::Ready, nullptr, kProtectS),
     group("redact", "Redact a PDF", "square", Hue::Red, Availability::Ready, nullptr, kRedactS),
     group("compress", "Compress a PDF", "file-down", Hue::Red, Availability::Ready, nullptr, kCompressS),
     group("form", "Prepare a form", "text-cursor-input", Hue::Purple, Availability::Ready, nullptr, kFormS),
     group("stamp", "Add a stamp", "stamp", Hue::Purple, Availability::Ready, nullptr, kStampS),
     group("certificate", "Use a certificate", "badge-check", Hue::Teal, Availability::Ready, nullptr, kCertificateS),
-    group("print_production", "Use print production", "printer", Hue::Purple, Availability::Planned, "M11", kPrintProductionS),
+    group("print_production", "Use print production", "printer", Hue::Purple, Availability::Ready, nullptr, kPrintProductionS),
     group("measure", "Measure objects", "ruler", Hue::Pink, Availability::Ready, nullptr, kMeasureS),
     group("compare", "Compare files", "git-compare", Hue::Pink, Availability::Ready, nullptr, kCompareS),
     group("actions", "Use guided actions", "list-checks", Hue::Purple, Availability::Ready, nullptr, kActionsS),
     group("accessibility", "Prepare for accessibility", "accessibility", Hue::Purple, Availability::Ready, nullptr, kAccessibilityS),
     group("standards", "Apply PDF standards", "file-check", Hue::Red, Availability::Ready, nullptr, kStandardsS),
     group("search_index", "Add search index", "file-search", Hue::Green, Availability::Planned, "M12", kSearchIndexS),
-    group("javascript", "Use JavaScript", "braces", Hue::Blue, Availability::Planned, "M6", kJavascriptS),
+    group("javascript", "Use JavaScript", "braces", Hue::Blue, Availability::Ready, nullptr, kJavascriptS),
     group("ai", "AI assistant", "sparkles", Hue::Pink, Availability::Optional, "Optional", kAiS),
 };
 const size_t kToolGroupCount = sizeof(kToolGroups) / sizeof(kToolGroups[0]);

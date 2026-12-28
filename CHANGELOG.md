@@ -3,6 +3,54 @@
 All notable changes to PDFbin, newest first. Every change to the source tree bumps the build
 number in `src/version.h` and adds an entry here (see `docs/VERSIONING.md`).
 
+## 1.0.0 (build 33) - 2026-12-28
+
+### Added - every engine feature now has a working surface
+A full pass over the engine's capabilities wired the remaining features into the menus, the
+tools pane, the Home view, shortcuts and the page tools - all routed through the one command
+dispatcher, so every entry point does the same thing. Where the engine support is not compiled
+in (MuJS JavaScript, OpenSSL signing, some export writers), the UI now says so honestly instead
+of showing a button that silently does nothing.
+
+- **Create / combine**: new blank page, from text, from images, from the clipboard image and
+  from multiple files (combined into one tab); combine a file, multiple files, images or the
+  clipboard image into the open document; open each file in its own tab.
+- **Export**: current page as PNG/JPEG, all images to a folder, text / Markdown / RTF, and the
+  writer formats (DOCX, ODT, XHTML, HTML, SVG, PostScript) plus PowerPoint. Page snapshot to
+  the clipboard as an image, copy all text, save an embedded image.
+- **Protection**: password-protect dialog (AES-256), remove security, owner-password unlock;
+  list 3D annotations.
+- **Pages**: extract / split / move / rotate dialogs, page boxes (media/crop/bleed/trim/art),
+  insert or replace pages from a file, page properties with transitions + rotation, initial-view
+  editor, booklet and n-up imposition.
+- **Forms**: add text / check / radio / combo / list / button / image / date / signature fields
+  by dragging (name + options dialog first), detect fields, import/export form data
+  (XFDF/FDF/XML/CSV), flatten, tab order (row/column/structure), calculation-order editor,
+  field properties (rename, label, value, read-only, required), XFA information.
+- **Fill & Sign**: type / check / cross / dot / line / date marks and signature/initials stamps
+  placed on the page; change signature/initials, remove placed stamps; digital signing and
+  certification apply when the OpenSSL helper is compiled in and say so when it is not; clear
+  a signature.
+- **Measure**: distance / perimeter / area by drawing, scale calibration, snapping toggle,
+  measurements list and CSV export.
+- **Standards & print production**: PDF/A check report, convert to PDF/A, remove PDF/A or PDF/X
+  identification; printer marks add/remove; print-readiness report; CMYK conversion;
+  hairline fixing.
+- **Automation & accessibility**: compare two files (differing pages + text diff), space audit,
+  action wizard (watermark/header/footer/page numbers/compress), JavaScript console and
+  document scripts (honest unavailable state without MuJS); autotag, tag form fields,
+  accessibility check report, untagged-content count, reading options, image alt text,
+  tag-structure report.
+- **Markup & view**: cloud and custom-stamp drawing tools, redaction options dialog (images /
+  line art / black boxes / remove text) from the redaction tool, comment properties from the
+  Comments panel, add-link dialog, text recolouring, marquee zoom, left/right view rail,
+  column-selection mode, advanced search, copy/paste comment, pinned folders on the Home view
+  (persisted in history.ini), and bookmark move up/down.
+- **Optimizer**: reduced-size copy and an advanced dialog (image downsampling, object-stream
+  recompression).
+- **Help > Check for updates** really queries the GitHub releases API (WinINet) now and offers
+  the download when a newer build exists.
+
 ## 1.0.0 (build 32) - 2026-12-28
 
 ### Fixed - in-app web/AI overlay: crash hardening, view reuse, working close button

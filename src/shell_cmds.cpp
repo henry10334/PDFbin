@@ -8,6 +8,7 @@
 #include <shellapi.h>
 #include <commdlg.h>
 #include <shobjidl.h>
+#include <wininet.h>
 #include <cctype>
 #include <cstring>
 #include <algorithm>
@@ -25,6 +26,151 @@ namespace {
 float textWidth(Graphics& g, const wchar_t* s, float size, bool semibold = false)
 {
     return g.measureText(s, g.textFormat(size, semibold, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER));
+}
+
+
+// ---- build 33 helpers: page lists, clipboard images, centred rects ------------------------------
+
+// "1-3, 5, 8" -> sorted unique 0-based page indices within [1, count]; empty when nothing parses.
+std::vector<int> parsePageList(const std::wstring& text, int count)
+{
+    std::vector<int> pages;
+    const std::wstring s = text;
+    size_t i = 0;
+    auto number = [&]() -> int {
+        while (i < s.size() && (s[i] == L' ' || s[i] == L'\t')) ++i;
+        int n = 0;
+        bool any = false;
+        while (i < s.size() && s[i] >= L'0' && s[i] <= L'9') { n = n * 10 + (s[i] - L'0'); ++i; any = true; }
+        return any ? n : -1;
+    };
+    while (i < s.size()) {
+        const int a = number();
+        if (a < 0) { ++i; continue; }
+        int b = a;
+        size_t j = i;
+        while (j < s.size() && s[j] == L' ') ++j;
+        if (j < s.size() && s[j] == L'-') {
+            i = j + 1;
+            const int c = number();
+            if (c >= a) b = c;
+        }
+        for (int p = a; p <= b; ++p)
+            if (p >= 1 && p <= count)
+                pages.push_back(p - 1);
+        ++i;
+    }
+    std::sort(pages.begin(), pages.end());
+    pages.erase(std::unique(pages.begin(), pages.end()), pages.end());
+    return pages;
+}
+
+// "a, b ,c" -> trimmed UTF-8 items (field options, calculation order).
+std::vector<std::string> splitCommaList(const std::wstring& text)
+{
+    std::vector<std::string> out;
+    std::wstring cur;
+    auto flush = [&]() {
+        size_t b = 0, e = cur.size();
+        while (b < e && (cur[b] == L' ' || cur[b] == L'\t')) ++b;
+        while (e > b && (cur[e - 1] == L' ' || cur[e - 1] == L'\t')) --e;
+        if (e > b)
+            out.push_back(util::wideToUtf8(cur.substr(b, e - b)));
+        cur.clear();
+    };
+    for (const wchar_t c : text) {
+        if (c == L',')
+            flush();
+        else
+            cur += c;
+    }
+    flush();
+    return out;
+}
+
+// The clipboard image (CF_DIBV5/CF_DIB) as BMP file bytes for Document::fromImageBytes; empty = none.
+std::vector<uint8_t> clipboardImageBmp()
+{
+    std::vector<uint8_t> out;
+    if (!OpenClipboard(nullptr))
+        return out;
+    HGLOBAL h = nullptr;
+    if (IsClipboardFormatAvailable(CF_DIBV5))
+        h = GetClipboardData(CF_DIBV5);
+    else if (IsClipboardFormatAvailable(CF_DIB))
+        h = GetClipboardData(CF_DIB);
+    if (h) {
+        const void* mem = GlobalLock(h);
+        if (mem) {
+            const auto* hdr = static_cast<const BITMAPINFOHEADER*>(mem);
+            const SIZE_T dibBytes = GlobalSize(h);
+            BITMAPFILEHEADER fh{};
+            fh.bfType = 0x4D42;   // "BM"
+            fh.bfSize = static_cast<DWORD>(sizeof(fh) + dibBytes);
+            fh.bfOffBits = static_cast<DWORD>(sizeof(fh) + hdr->biSize);
+            out.resize(sizeof(fh) + dibBytes);
+            std::memcpy(out.data(), &fh, sizeof(fh));
+            std::memcpy(out.data() + sizeof(fh), static_cast<const uint8_t*>(mem), dibBytes);
+            GlobalUnlock(h);
+        }
+    }
+    CloseClipboard();
+    return out;
+}
+
+// A PageBitmap (premultiplied BGRA) onto the clipboard as CF_DIB (Edit > Snapshot).
+bool clipboardSetBitmap(const PageBitmap& bmp)
+{
+    if (bmp.empty() || bmp.pixels.empty())
+        return false;
+    const int w = bmp.width, h = bmp.height;
+    const SIZE_T dibBytes = sizeof(BITMAPINFOHEADER) + static_cast<SIZE_T>(w) * static_cast<size_t>(h) * 4;
+    HGLOBAL hg = GlobalAlloc(GMEM_MOVEABLE, dibBytes);
+    if (!hg)
+        return false;
+    auto* info = static_cast<BITMAPINFOHEADER*>(GlobalLock(hg));
+    if (!info) {
+        GlobalFree(hg);
+        return false;
+    }
+    std::memset(info, 0, sizeof(BITMAPINFOHEADER));
+    info->biSize = sizeof(BITMAPINFOHEADER);
+    info->biWidth = w;
+    info->biHeight = -h;   // top-down rows
+    info->biPlanes = 1;
+    info->biBitCount = 32;
+    info->biCompression = BI_RGB;
+    info->biSizeImage = static_cast<DWORD>(static_cast<SIZE_T>(w) * static_cast<size_t>(h) * 4);
+    uint8_t* dst = reinterpret_cast<uint8_t*>(info + 1);
+    for (int y = 0; y < h; ++y) {
+        const uint8_t* src = bmp.pixels.data() + static_cast<size_t>(y) * static_cast<size_t>(bmp.stride);
+        uint8_t* row = dst + static_cast<size_t>(y) * static_cast<size_t>(w) * 4;
+        for (int x = 0; x < w; ++x)
+            std::memcpy(row + static_cast<size_t>(x) * 4, src + static_cast<size_t>(x) * 4, 3);
+        for (int x = 0; x < w; ++x)
+            row[static_cast<size_t>(x) * 4 + 3] = 255;
+    }
+    GlobalUnlock(hg);
+    if (!OpenClipboard(nullptr)) {
+        GlobalFree(hg);
+        return false;
+    }
+    EmptyClipboard();
+    const bool ok = SetClipboardData(CF_DIB, hg) != nullptr;
+    if (!ok)
+        GlobalFree(hg);
+    CloseClipboard();
+    return ok;
+}
+
+// A w-by-h rect centred on the tab's current page (displayed points) - where one-shot stamps,
+// links and pasted images land.
+std::array<float, 4> centeredRect(const DocumentTab& tab, float w, float h)
+{
+    const auto b = tab.document->pageBounds(std::clamp(tab.page, 0, std::max(0, tab.document->pageCount() - 1)));
+    const float cx = (static_cast<float>(b.x0) + static_cast<float>(b.x1)) * 0.5f;
+    const float cy = (static_cast<float>(b.y0) + static_cast<float>(b.y1)) * 0.5f;
+    return { cx - w * 0.5f, cy - h * 0.5f, cx + w * 0.5f, cy + h * 0.5f };
 }
 
 // The dialogs show the document's name: pdfcraft `shorten_middle(name, 80)` cuts an overlong one in
@@ -68,9 +214,55 @@ void Shell::openDialog(DialogKind kind)
     case DialogKind::Bates:          m_dialog.rect = Ui::rect((m_width - 460) * 0.5f, (m_height - 330) * 0.5f, 460, 330); break;
     case DialogKind::WordCount:      m_dialog.rect = Ui::rect((m_width - 380) * 0.5f, (m_height - 260) * 0.5f, 380, 260); break;
     case DialogKind::PageNumber:     m_dialog.rect = Ui::rect((m_width - 460) * 0.5f, (m_height - 300) * 0.5f, 460, 300); break;
-    case DialogKind::BookmarkTitle:  m_dialog.rect = Ui::rect((m_width - 420) * 0.5f, (m_height - 190) * 0.5f, 420, 190); break;
+    case DialogKind::BookmarkTitle:  m_dialog.rect = Ui::rect((m_width - 420) * 0.5f, (m_height - 210) * 0.5f, 420, 210); break;
     case DialogKind::AnnotNote:      m_dialog.rect = Ui::rect((m_width - 440) * 0.5f, (m_height - 240) * 0.5f, 440, 240); break;
     case DialogKind::Ocr:            m_dialog.rect = Ui::rect((m_width - 520) * 0.5f, (m_height - 340) * 0.5f, 520, 340); break;
+    case DialogKind::Optimize:       m_dialog.rect = Ui::rect((m_width - 420) * 0.5f, (m_height - 240) * 0.5f, 420, 240); break;
+    case DialogKind::Protect: {
+        const float w = std::min(560.0f, m_width - 40.0f), h = std::min(540.0f, m_height - 40.0f);
+        m_dialog.rect = Ui::rect((m_width - w) * 0.5f, (m_height - h) * 0.5f, w, h);
+        break;
+    }
+    case DialogKind::UnlockOwner:    m_dialog.rect = Ui::rect((m_width - 400) * 0.5f, (m_height - 200) * 0.5f, 400, 200); break;
+    case DialogKind::RecentFiles:    m_dialog.rect = Ui::rect((m_width - 520) * 0.5f, (m_height - 520) * 0.5f, 520, 520); break;
+    case DialogKind::ExtractPages:   m_dialog.rect = Ui::rect((m_width - 440) * 0.5f, (m_height - 220) * 0.5f, 440, 220); break;
+    case DialogKind::SplitPages:     m_dialog.rect = Ui::rect((m_width - 440) * 0.5f, (m_height - 280) * 0.5f, 440, 280); break;
+    case DialogKind::PagesMove:      m_dialog.rect = Ui::rect((m_width - 440) * 0.5f, (m_height - 240) * 0.5f, 440, 240); break;
+    case DialogKind::RotatePages:    m_dialog.rect = Ui::rect((m_width - 400) * 0.5f, (m_height - 220) * 0.5f, 400, 220); break;
+    case DialogKind::PageBoxes:      m_dialog.rect = Ui::rect((m_width - 480) * 0.5f, (m_height - 400) * 0.5f, 480, 400); break;
+    case DialogKind::PageProperties: m_dialog.rect = Ui::rect((m_width - 480) * 0.5f, (m_height - 380) * 0.5f, 480, 380); break;
+    case DialogKind::FieldAdd:       m_dialog.rect = Ui::rect((m_width - 440) * 0.5f, (m_height - 280) * 0.5f, 440, 280); break;
+    case DialogKind::FieldProps:     m_dialog.rect = Ui::rect((m_width - 480) * 0.5f, (m_height - 460) * 0.5f, 480, 460); break;
+    case DialogKind::CalcOrder:      m_dialog.rect = Ui::rect((m_width - 480) * 0.5f, (m_height - 220) * 0.5f, 480, 220); break;
+    case DialogKind::FormData:       m_dialog.rect = Ui::rect((m_width - 420) * 0.5f, (m_height - 200) * 0.5f, 420, 200); break;
+    case DialogKind::Sign:           m_dialog.rect = Ui::rect((m_width - 480) * 0.5f, (m_height - 430) * 0.5f, 480, 430); break;
+    case DialogKind::SignStamp:      m_dialog.rect = Ui::rect((m_width - 420) * 0.5f, (m_height - 260) * 0.5f, 420, 260); break;
+    case DialogKind::SignClear:      m_dialog.rect = Ui::rect((m_width - 400) * 0.5f, (m_height - 200) * 0.5f, 400, 200); break;
+    case DialogKind::JavaScript:     m_dialog.rect = Ui::rect((m_width - 560) * 0.5f, (m_height - 380) * 0.5f, 560, 380); break;
+    case DialogKind::DocScripts:     m_dialog.rect = Ui::rect((m_width - 520) * 0.5f, (m_height - 420) * 0.5f, 520, 420); break;
+    case DialogKind::ActionWizard:   m_dialog.rect = Ui::rect((m_width - 560) * 0.5f, (m_height - 280) * 0.5f, 560, 280); break;
+    case DialogKind::InitialView: {
+        const float w = std::min(560.0f, m_width - 40.0f), h = std::min(620.0f, m_height - 40.0f);
+        m_dialog.rect = Ui::rect((m_width - w) * 0.5f, (m_height - h) * 0.5f, w, h);
+        break;
+    }
+    case DialogKind::Report: {
+        const float w = std::min(600.0f, m_width - 40.0f), h = std::min(440.0f, m_height - 40.0f);
+        m_dialog.rect = Ui::rect((m_width - w) * 0.5f, (m_height - h) * 0.5f, w, h);
+        break;
+    }
+    case DialogKind::MeasureScale:   m_dialog.rect = Ui::rect((m_width - 420) * 0.5f, (m_height - 280) * 0.5f, 420, 280); break;
+    case DialogKind::ReadingOptions: m_dialog.rect = Ui::rect((m_width - 420) * 0.5f, (m_height - 240) * 0.5f, 420, 240); break;
+    case DialogKind::SetAltText:     m_dialog.rect = Ui::rect((m_width - 440) * 0.5f, (m_height - 300) * 0.5f, 440, 300); break;
+    case DialogKind::AddLink:        m_dialog.rect = Ui::rect((m_width - 440) * 0.5f, (m_height - 240) * 0.5f, 440, 240); break;
+    case DialogKind::StampName:      m_dialog.rect = Ui::rect((m_width - 400) * 0.5f, (m_height - 200) * 0.5f, 400, 200); break;
+    case DialogKind::AnnotProps:     m_dialog.rect = Ui::rect((m_width - 440) * 0.5f, (m_height - 400) * 0.5f, 440, 400); break;
+    case DialogKind::AttachmentDesc: m_dialog.rect = Ui::rect((m_width - 440) * 0.5f, (m_height - 220) * 0.5f, 440, 220); break;
+    case DialogKind::NewTextDoc:     m_dialog.rect = Ui::rect((m_width - 480) * 0.5f, (m_height - 280) * 0.5f, 480, 280); break;
+    case DialogKind::FillText:       m_dialog.rect = Ui::rect((m_width - 420) * 0.5f, (m_height - 200) * 0.5f, 420, 200); break;
+    case DialogKind::PrinterMarksD:  m_dialog.rect = Ui::rect((m_width - 440) * 0.5f, (m_height - 320) * 0.5f, 440, 320); break;
+    case DialogKind::RedactOptionsD: m_dialog.rect = Ui::rect((m_width - 460) * 0.5f, (m_height - 340) * 0.5f, 460, 340); break;
+    case DialogKind::RecolorText:    m_dialog.rect = Ui::rect((m_width - 400) * 0.5f, (m_height - 200) * 0.5f, 400, 200); break;
     case DialogKind::None:        break;
     }
     m_ui->blur();
@@ -118,6 +310,40 @@ void Shell::drawDialogs()
     case DialogKind::BookmarkTitle:  drawBookmarkTitleDialog(); break;
     case DialogKind::AnnotNote:      drawAnnotNoteDialog(); break;
     case DialogKind::Ocr:            drawOcrDialog(); break;
+    case DialogKind::Optimize:       drawOptimizeDialog(); break;
+    case DialogKind::Protect:        drawProtectDialog(); break;
+    case DialogKind::UnlockOwner:    drawUnlockOwnerDialog(); break;
+    case DialogKind::RecentFiles:    drawRecentFilesDialog(); break;
+    case DialogKind::ExtractPages:   drawExtractPagesDialog(); break;
+    case DialogKind::SplitPages:     drawSplitPagesDialog(); break;
+    case DialogKind::PagesMove:      drawPagesMoveDialog(); break;
+    case DialogKind::RotatePages:    drawRotatePagesDialog(); break;
+    case DialogKind::PageBoxes:      drawPageBoxesDialog(); break;
+    case DialogKind::PageProperties: drawPagePropertiesDialog(); break;
+    case DialogKind::FieldAdd:       drawFieldAddDialog(); break;
+    case DialogKind::FieldProps:     drawFieldPropsDialog(); break;
+    case DialogKind::CalcOrder:      drawCalcOrderDialog(); break;
+    case DialogKind::FormData:       drawFormDataDialog(); break;
+    case DialogKind::Sign:           drawSignDialog(); break;
+    case DialogKind::SignStamp:      drawSignStampDialog(); break;
+    case DialogKind::SignClear:      drawSignClearDialog(); break;
+    case DialogKind::JavaScript:     drawJavaScriptDialog(); break;
+    case DialogKind::DocScripts:     drawDocScriptsDialog(); break;
+    case DialogKind::ActionWizard:   drawActionWizardDialog(); break;
+    case DialogKind::InitialView:    drawInitialViewDialog(); break;
+    case DialogKind::Report:         drawReportDialog(); break;
+    case DialogKind::MeasureScale:   drawMeasureScaleDialog(); break;
+    case DialogKind::ReadingOptions: drawReadingOptionsDialog(); break;
+    case DialogKind::SetAltText:     drawSetAltTextDialog(); break;
+    case DialogKind::AddLink:        drawAddLinkDialog(); break;
+    case DialogKind::StampName:      drawStampNameDialog(); break;
+    case DialogKind::AnnotProps:     drawAnnotPropsDialog(); break;
+    case DialogKind::AttachmentDesc: drawAttachmentDescDialog(); break;
+    case DialogKind::NewTextDoc:     drawNewTextDocDialog(); break;
+    case DialogKind::FillText:       drawFillTextDialog(); break;
+    case DialogKind::PrinterMarksD:  drawPrinterMarksDialog(); break;
+    case DialogKind::RedactOptionsD: drawRedactOptionsDialog(); break;
+    case DialogKind::RecolorText:    drawRecolorTextDialog(); break;
     case DialogKind::None:         break;
     }
     if (m_input.escape) {
@@ -1106,6 +1332,44 @@ void Shell::drawBookmarkTitleDialog()
     if (!m_ui->isFocused("prompt"))
         m_ui->focus("prompt");
     const bool enter = ui.textField("prompt", field, m_dialog.field1, L"Bookmark title");
+    if (rename) {
+        // Move this bookmark among its siblings (engine moveBookmark within the same parent).
+        DocumentTab* tab = activeTab();
+        const D2D_RECT_F upBtn = Ui::rect(r.left + 24, field.bottom + 12, 110, 30);
+        const D2D_RECT_F downBtn = Ui::rect(upBtn.right + 8, field.bottom + 12, 110, 30);
+        bool canUp = false, canDown = false;
+        if (tab && tab->document && !m_bmPath.empty()) {
+            const Document::OutlineTree tree = tab->document->outlineTree();
+            const std::vector<Document::PortableOutline>* level = &tree.nodes;
+            bool ok = true;
+            for (size_t d = 0; d + 1 < m_bmPath.size(); ++d) {
+                const int idx = m_bmPath[d];
+                if (idx < 0 || idx >= static_cast<int>(level->size())) { ok = false; break; }
+                level = &(*level)[static_cast<size_t>(idx)].children;
+            }
+            if (ok) {
+                canUp = m_bmPath.back() > 0;
+                canDown = m_bmPath.back() + 1 < static_cast<int>(level->size());
+            }
+        }
+        const bool upHit = canUp && ui.clicked("bmup", upBtn);
+        const bool downHit = canDown && ui.clicked("bmdown", downBtn);
+        ui.fill(upBtn, m_theme.fieldBg, 6.0f);
+        ui.stroke(upBtn, m_theme.border, 1.0f, 6.0f);
+        ui.text(L"Move up", upBtn, 12.5f, canUp ? m_theme.text : m_theme.textTertiary, false, DWRITE_TEXT_ALIGNMENT_CENTER);
+        ui.fill(downBtn, m_theme.fieldBg, 6.0f);
+        ui.stroke(downBtn, m_theme.border, 1.0f, 6.0f);
+        ui.text(L"Move down", downBtn, 12.5f, canDown ? m_theme.text : m_theme.textTertiary, false, DWRITE_TEXT_ALIGNMENT_CENTER);
+        if ((upHit || downHit) && tab && tab->document) {
+            const std::vector<int> path = m_bmPath;
+            const std::vector<int> parent(path.begin(), path.end() - 1);
+            const int ni = path.back() + (downHit ? 1 : -1);
+            std::vector<int> moved;
+            if (applyPageEdit(*tab, "Move bookmark", Document::Right::Assemble,
+                              [&moved, path, parent, ni](Document& doc) { moved = doc.moveBookmark(path, parent, ni); }))
+                m_bmPath = moved;
+        }
+    }
     const int button = dialogButtons(ui, m_theme, r, rename ? L"Rename" : L"Add", L"Cancel");
     if (button == 2) { closeDialog(); return; }
     if (enter || button == 1) {
@@ -1156,6 +1420,11 @@ void Shell::openAnnotNoteDialog(Document::AnnotRef ref, bool reply)
     }
     openDialog(DialogKind::AnnotNote);
 }
+
+
+// Comment note dialog: add a sticky note at a point, edit an existing comment's text, or reply
+// (engine addAnnotation / setAnnotationContents / addAnnotationReply).
+
 
 void Shell::drawAnnotNoteDialog()
 {
@@ -1377,6 +1646,1594 @@ bool Shell::findOcrDataDir(const std::wstring& language, std::wstring& folder) c
 // The OCR dialog's submit. Recognition is synchronous (the engine's MuPDF context is the
 // shell's, shared with rendering), so the wait cursor covers it and the dialog closes first;
 // the engine turns a missing tessdata into its own clear error.
+
+// ---- build 33 dialogs --------------------------------------------------------------------------------
+
+void Shell::drawOptimizeDialog()
+{
+    Ui& ui = *m_ui;
+    const D2D_RECT_F& r = m_dialog.rect;
+    bool closed = false;
+    const float y0 = dialogHeader(ui, m_theme, r, L"Advanced optimization", closed);
+    if (closed) { closeDialog(); return; }
+    const float x = r.left + 24, w = Ui::width(r) - 48;
+    ui.text(L"Images are downsampled to this resolution (dpi) and recompressed; unused objects are removed.", Ui::rect(x, y0, w, 36), 12.5f, m_theme.textSecondary, false, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, true);
+    float y = y0 + 42;
+    ui.text(L"Image resolution (dpi)", Ui::rect(x, y, w, 18), 12.0f, m_theme.textSecondary, false, DWRITE_TEXT_ALIGNMENT_LEADING);
+    if (!m_ui->isFocused("optdpi")) m_ui->focus("optdpi");
+    ui.textField("optdpi", Ui::rect(x, y + 20, w, 30), m_optDpi, L"150");
+    y += 58;
+    m_optDownsample = prefSwitch(ui, m_theme, "optdown", x, y, w, L"Downsample images", L"Off keeps the resolution and only recompresses", m_optDownsample);
+    const int button = dialogButtons(ui, m_theme, r, L"Optimize\u2026", L"Cancel");
+    if (button == 2) { closeDialog(); return; }
+    if (button == 1) {
+        int dpi = 150;
+        swscanf_s(m_optDpi.c_str(), L"%d", &dpi);
+        dpi = std::clamp(dpi, 36, 600);
+        DocumentTab* tab = activeTab();
+        closeDialog();
+        if (tab && tab->document)
+            saveOptimizedCopy(*tab, dpi, m_optDownsample);
+    }
+}
+
+void Shell::drawProtectDialog()
+{
+    Ui& ui = *m_ui;
+    const D2D_RECT_F& r = m_dialog.rect;
+    bool closed = false;
+    const float y0 = dialogHeader(ui, m_theme, r, L"Password protection", closed);
+    if (closed) { closeDialog(); return; }
+    const float x = r.left + 24, w = Ui::width(r) - 48;
+    float y = y0;
+    auto field = [&](const char* id, const wchar_t* label, std::wstring& value, const wchar_t* hint) {
+        ui.text(label, Ui::rect(x, y, w, 18), 12.0f, m_theme.textSecondary, false, DWRITE_TEXT_ALIGNMENT_LEADING);
+        ui.textField(id, Ui::rect(x, y + 20, w, 30), value, hint);
+        y += 56;
+    };
+    if (!m_ui->isFocused("prot1")) m_ui->focus("prot1");
+    field("prot1", L"Open password (blank = opens freely)", m_dialog.field1, L"Document open password");
+    field("prot2", L"Permissions password (blank = same as open)", m_dialog.field2, L"Permissions password");
+    const PrefOption printing[] = { { L"None", nullptr }, { L"Low (150 dpi)", nullptr }, { L"High", nullptr } };
+    m_protPrinting = prefSegmented(ui, m_theme, "protprint", x, y, w, L"Printing allowed", L"", printing, 3, m_protPrinting); y += 50;
+    const PrefOption changes[] = { { L"None", nullptr }, { L"Pages", nullptr }, { L"Fill forms", nullptr }, { L"Fill & comment", nullptr }, { L"Any but extract", nullptr } };
+    m_protChanges = prefSegmented(ui, m_theme, "protchg", x, y, w, L"Changes allowed", L"", changes, 5, m_protChanges); y += 50;
+    const PrefOption alg[] = { { L"AES-256", nullptr }, { L"AES-128", nullptr }, { L"RC4-128", nullptr }, { L"RC4-40", nullptr } };
+    m_protAlg = prefSegmented(ui, m_theme, "protalg", x, y, w, L"Compatibility", L"", alg, 4, m_protAlg); y += 50;
+    m_protCopy = prefSwitch(ui, m_theme, "protcopy", x, y, w, L"Copying of content allowed", L"", m_protCopy); y += 50;
+    m_protAccess = prefSwitch(ui, m_theme, "protacc", x, y, w, L"Text access for screen readers", L"", m_protAccess); y += 50;
+    Document::ProtectionSettings settings;
+    settings.openPassword = m_dialog.field1.empty() ? std::nullopt : std::optional<std::string>(util::wideToUtf8(m_dialog.field1));
+    settings.permissionsPassword = m_dialog.field2.empty() ? std::nullopt : std::optional<std::string>(util::wideToUtf8(m_dialog.field2));
+    settings.printing = static_cast<Document::ProtectionSettings::Printing>(m_protPrinting);
+    settings.changes = static_cast<Document::ProtectionSettings::Changes>(m_protChanges);
+    settings.copy = m_protCopy;
+    settings.accessibility = m_protAccess;
+    settings.algorithm = m_protAlg == 0 ? Document::SaveOptions::Encryption::Aes_256
+                       : m_protAlg == 1 ? Document::SaveOptions::Encryption::Aes_128
+                       : m_protAlg == 2 ? Document::SaveOptions::Encryption::Rc4_128
+                                        : Document::SaveOptions::Encryption::Rc4_40;
+    const auto problem = Document::ProtectionSettings::problem(settings);
+    ui.text(util::format(L"Permission bits (/P): %d", settings.permissionBits()).c_str(), Ui::rect(x, y, w, 20), 12.0f, m_theme.textSecondary, false, DWRITE_TEXT_ALIGNMENT_LEADING);
+    if (problem)
+        ui.text(util::fromUtf8(*problem).c_str(), Ui::rect(x, y + 20, w, 20), 12.0f, rgb(0xC42B1C), false, DWRITE_TEXT_ALIGNMENT_LEADING);
+    const int button = dialogButtons(ui, m_theme, r, L"Protect", L"Cancel");
+    if (button == 2) { closeDialog(); return; }
+    if (button == 1) {
+        if (problem) { toast(util::fromUtf8(*problem)); return; }
+        DocumentTab* tab = activeTab();
+        if (tab && tab->document) {
+            try {
+                tab->document->protect(settings);
+                syncModified(*tab);
+                markRecoveryPending(*tab);
+                toast(L"Protection set. It applies the next time the document is saved.");
+            } catch (const std::exception& e) {
+                toast(util::fromUtf8(e.what()));
+                return;
+            }
+        }
+        closeDialog();
+    }
+}
+
+void Shell::drawUnlockOwnerDialog()
+{
+    Ui& ui = *m_ui;
+    const D2D_RECT_F& r = m_dialog.rect;
+    bool closed = false;
+    const float y0 = dialogHeader(ui, m_theme, r, L"Unlock owner password", closed);
+    if (closed) { closeDialog(); return; }
+    ui.text(L"Enter the permissions (owner) password to lift this document's restrictions for this session:", Ui::rect(r.left + 24, y0, Ui::width(r) - 48, 36), 12.5f, m_theme.text, false, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, true);
+    if (!m_ui->isFocused("unlockpw")) m_ui->focus("unlockpw");
+    const bool enter = ui.textField("unlockpw", Ui::rect(r.left + 24, y0 + 42, Ui::width(r) - 48, 32), m_dialog.field1, L"Owner password");
+    const int button = dialogButtons(ui, m_theme, r, L"Unlock", L"Cancel");
+    if (button == 2) { closeDialog(); return; }
+    if (enter || button == 1) {
+        DocumentTab* tab = activeTab();
+        if (tab && tab->document) {
+            try {
+                tab->document->unlockOwner(util::wideToUtf8(m_dialog.field1));
+                toast(L"Owner restrictions lifted for this session.");
+                closeDialog();
+            } catch (const std::exception& e) {
+                toast(util::fromUtf8(e.what()));
+            }
+        } else
+            closeDialog();
+    }
+}
+
+void Shell::drawRecentFilesDialog()
+{
+    Ui& ui = *m_ui;
+    const D2D_RECT_F& r = m_dialog.rect;
+    bool closed = false;
+    const float y0 = dialogHeader(ui, m_theme, r, L"Open recent", closed);
+    if (closed) { closeDialog(); return; }
+    float y = y0 + 4;
+    if (m_recentFiles.empty())
+        ui.text(L"No recent files yet. Files you open will be listed here.", Ui::rect(r.left + 24, y, Ui::width(r) - 48, 22), 12.5f, m_theme.textSecondary, false, DWRITE_TEXT_ALIGNMENT_LEADING);
+    for (size_t i = 0; i < m_recentFiles.size(); ++i) {
+        const std::wstring& path = m_recentFiles[i];
+        const D2D_RECT_F row = Ui::rect(r.left + 16, y, Ui::width(r) - 32, 40);
+        if (ui.listRow(("recentfile:" + std::to_string(i)).c_str(), row, false)) {
+            closeDialog();
+            openPath(path);
+            return;
+        }
+        ui.icon("file-text", Ui::rect(row.left + 8, row.top, 18, 40), rgb(0xE03E3E), 18.0f);
+        ui.text(util::fileNamePart(path).c_str(), Ui::rect(row.left + 36, row.top + 1, Ui::width(row) - 48, 20), 12.5f, m_theme.text, false, DWRITE_TEXT_ALIGNMENT_LEADING);
+        ui.text(path.c_str(), Ui::rect(row.left + 36, row.top + 21, Ui::width(row) - 48, 18), 11.0f, m_theme.textSecondary, false, DWRITE_TEXT_ALIGNMENT_LEADING);
+        y += 44;
+    }
+    if (dialogButtons(ui, m_theme, r, L"Close", nullptr) == 1)
+        closeDialog();
+}
+
+void Shell::drawExtractPagesDialog()
+{
+    Ui& ui = *m_ui;
+    const D2D_RECT_F& r = m_dialog.rect;
+    bool closed = false;
+    const float y0 = dialogHeader(ui, m_theme, r, L"Extract pages", closed);
+    if (closed) { closeDialog(); return; }
+    ui.text(L"Pages to extract (for example 1-3, 5, 8). The extracted pages open in a new tab.", Ui::rect(r.left + 24, y0, Ui::width(r) - 48, 36), 12.5f, m_theme.text, false, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, true);
+    if (!m_ui->isFocused("extpages")) m_ui->focus("extpages");
+    const bool enter = ui.textField("extpages", Ui::rect(r.left + 24, y0 + 42, Ui::width(r) - 48, 32), m_dialog.field1, L"1-3, 5");
+    const int button = dialogButtons(ui, m_theme, r, L"Extract", L"Cancel");
+    if (button == 2) { closeDialog(); return; }
+    if (enter || button == 1) {
+        DocumentTab* tab = activeTab();
+        if (!tab || !tab->document) { closeDialog(); return; }
+        const std::vector<int> pages = parsePageList(m_dialog.field1, tab->document->pageCount());
+        if (pages.empty()) { toast(L"Enter at least one page number."); return; }
+        const std::wstring title = tab->title + L" (extract)";
+        try {
+            auto doc = tab->document->extractPages(pages);
+            closeDialog();
+            openDocumentTab(std::move(doc), title, L"", 0);
+        } catch (const std::exception& e) {
+            toast(util::fromUtf8(e.what()));
+        }
+    }
+}
+
+void Shell::drawSplitPagesDialog()
+{
+    Ui& ui = *m_ui;
+    const D2D_RECT_F& r = m_dialog.rect;
+    bool closed = false;
+    const float y0 = dialogHeader(ui, m_theme, r, L"Split document", closed);
+    if (closed) { closeDialog(); return; }
+    const float x = r.left + 24, w = Ui::width(r) - 48;
+    float y = y0;
+    const PrefOption modes[] = { { L"Every N pages", nullptr }, { L"Before pages", nullptr } };
+    m_splitMode = prefSegmented(ui, m_theme, "splitmode", x, y, w, L"Split by", L"", modes, 2, m_splitMode); y += 52;
+    auto field = [&](const char* id, const wchar_t* label, std::wstring& value, const wchar_t* hint) {
+        ui.text(label, Ui::rect(x, y, w, 18), 12.0f, m_theme.textSecondary, false, DWRITE_TEXT_ALIGNMENT_LEADING);
+        ui.textField(id, Ui::rect(x, y + 20, w, 30), value, hint);
+        y += 56;
+    };
+    if (!m_ui->isFocused("splitn")) m_ui->focus("splitn");
+    field("splitn", L"Pages in each part (every N pages)", m_dialog.field1, L"1");
+    field("splitbefore", L"New part starts before these pages (1-3, 5)", m_dialog.field2, L"");
+    const int button = dialogButtons(ui, m_theme, r, L"Split\u2026", L"Cancel");
+    if (button == 2) { closeDialog(); return; }
+    if (button == 1) {
+        DocumentTab* tab = activeTab();
+        if (!tab || !tab->document) { closeDialog(); return; }
+        Document::SplitBy by;
+        if (m_splitMode == 0) {
+            by.kind = Document::SplitKind::PageCount;
+            int n = 1;
+            swscanf_s(m_dialog.field1.c_str(), L"%d", &n);
+            by.count = std::max(1, n);
+        } else {
+            by.kind = Document::SplitKind::Before;
+            by.before = parsePageList(m_dialog.field2, tab->document->pageCount());
+            if (by.before.empty()) { toast(L"Enter at least one page to split before."); return; }
+        }
+        std::vector<std::unique_ptr<Document>> parts;
+        try {
+            parts = tab->document->split(by);
+        } catch (const std::exception& e) {
+            toast(util::fromUtf8(e.what()));
+            return;
+        }
+        if (parts.empty()) { toast(L"Nothing to split."); return; }
+        std::wstring folder;
+        if (!pickFolder(folder)) return;
+        std::wstring base = util::fileNamePart(tab->path.empty() ? tab->title : tab->path);
+        if (base.size() > 4 && util::wideToUtf8(base.substr(base.size() - 4)) == ".pdf")
+            base.resize(base.size() - 4);
+        const std::wstring sep = (!folder.empty() && (folder.back() == L'\\' || folder.back() == L'/')) ? L"" : L"\\";
+        int written = 0;
+        for (size_t i = 0; i < parts.size(); ++i) {
+            const std::wstring name = util::format(L"%s (part %d).pdf", base.c_str(), static_cast<int>(i + 1));
+            if (writeAllBytes(folder + sep + name, parts[i]->saveBytes()))
+                ++written;
+        }
+        closeDialog();
+        toast(util::format(L"Wrote %d part file%s to %s.", written, written == 1 ? L"" : L"s", folder.c_str()));
+    }
+}
+
+void Shell::drawPagesMoveDialog()
+{
+    Ui& ui = *m_ui;
+    const D2D_RECT_F& r = m_dialog.rect;
+    bool closed = false;
+    const float y0 = dialogHeader(ui, m_theme, r, L"Move pages", closed);
+    if (closed) { closeDialog(); return; }
+    const float x = r.left + 24, w = Ui::width(r) - 48;
+    float y = y0;
+    auto field = [&](const char* id, const wchar_t* label, std::wstring& value, const wchar_t* hint) {
+        ui.text(label, Ui::rect(x, y, w, 18), 12.0f, m_theme.textSecondary, false, DWRITE_TEXT_ALIGNMENT_LEADING);
+        ui.textField(id, Ui::rect(x, y + 20, w, 30), value, hint);
+        y += 56;
+    };
+    if (!m_ui->isFocused("movepages")) m_ui->focus("movepages");
+    field("movepages", L"Pages to move (for example 2, 4)", m_dialog.field1, L"");
+    field("movedest", L"First moved page becomes page", m_dialog.field2, L"1");
+    const int button = dialogButtons(ui, m_theme, r, L"Move", L"Cancel");
+    if (button == 2) { closeDialog(); return; }
+    if (button == 1) {
+        DocumentTab* tab = activeTab();
+        if (!tab || !tab->document) { closeDialog(); return; }
+        const int count = tab->document->pageCount();
+        const std::vector<int> pages = parsePageList(m_dialog.field1, count);
+        if (pages.empty()) { toast(L"Enter at least one page number."); return; }
+        int dest = 1;
+        swscanf_s(m_dialog.field2.c_str(), L"%d", &dest);
+        dest = std::clamp(dest, 1, count) - 1;
+        if (applyPageEdit(*tab, "Move pages", Document::Right::Assemble,
+                          [pages, dest](Document& doc) { doc.movePages(pages, dest); }))
+            toast(L"Pages moved.");
+        closeDialog();
+    }
+}
+
+void Shell::drawRotatePagesDialog()
+{
+    Ui& ui = *m_ui;
+    const D2D_RECT_F& r = m_dialog.rect;
+    bool closed = false;
+    const float y0 = dialogHeader(ui, m_theme, r, L"Rotate page", closed);
+    if (closed) { closeDialog(); return; }
+    const float x = r.left + 24, w = Ui::width(r) - 48;
+    ui.text(L"Rotate the current page:", Ui::rect(x, y0, w, 22), 12.5f, m_theme.text, false, DWRITE_TEXT_ALIGNMENT_LEADING);
+    const PrefOption degs[] = { { L"90\u00B0 clockwise", nullptr }, { L"180\u00B0", nullptr }, { L"90\u00B0 counterclockwise", nullptr } };
+    m_rotateChoice = prefSegmented(ui, m_theme, "rotdeg", x, y0 + 28, w, L"", L"", degs, 3, m_rotateChoice);
+    const int button = dialogButtons(ui, m_theme, r, L"Rotate", L"Cancel");
+    if (button == 2) { closeDialog(); return; }
+    if (button == 1) {
+        DocumentTab* tab = activeTab();
+        if (tab && tab->document) {
+            const int page = tab->page;
+            const int degrees = m_rotateChoice == 0 ? 90 : m_rotateChoice == 1 ? 180 : 270;
+            applyPageEdit(*tab, "Rotate page", Document::Right::Assemble,
+                          [page, degrees](Document& doc) { doc.rotatePages({ page }, degrees); });
+        }
+        closeDialog();
+    }
+}
+
+void Shell::drawPageBoxesDialog()
+{
+    Ui& ui = *m_ui;
+    const D2D_RECT_F& r = m_dialog.rect;
+    bool closed = false;
+    const float y0 = dialogHeader(ui, m_theme, r, L"Page boxes", closed);
+    if (closed) { closeDialog(); return; }
+    const float x = r.left + 24, w = Ui::width(r) - 48;
+    float y = y0;
+    if (DocumentTab* tab = activeTab(); tab && tab->document && tab->page >= 0 && tab->page < tab->document->pageCount()) {
+        const auto boxes = tab->document->pageBoxes();
+        if (tab->page < static_cast<int>(boxes.size())) {
+            const auto& b = boxes[static_cast<size_t>(tab->page)];
+            auto wh = [](const std::array<double, 4>& a) { return util::format(L"%.0f\u00D7%.0f", a[2] - a[0], a[3] - a[1]); };
+            ui.text(util::format(L"Current page: Media %s \u00B7 Crop %s \u00B7 Bleed %s \u00B7 Trim %s \u00B7 Art %s (pt)",
+                                 wh(b.media).c_str(), wh(b.crop).c_str(), wh(b.bleed).c_str(), wh(b.trim).c_str(), wh(b.art).c_str()).c_str(),
+                    Ui::rect(x, y, w, 22), 12.0f, m_theme.textSecondary, false, DWRITE_TEXT_ALIGNMENT_LEADING);
+        }
+    }
+    y += 28;
+    const PrefOption which[] = { { L"Media", nullptr }, { L"Crop", nullptr }, { L"Bleed", nullptr }, { L"Trim", nullptr }, { L"Art", nullptr } };
+    m_boxWhich = prefSegmented(ui, m_theme, "boxwhich", x, y, w, L"Box", L"", which, 5, m_boxWhich); y += 52;
+    const PrefOption modes[] = { { L"Remove", nullptr }, { L"Set rectangle", nullptr }, { L"Set margins", nullptr } };
+    m_boxMode = prefSegmented(ui, m_theme, "boxmode", x, y, w, L"Change", L"", modes, 3, m_boxMode); y += 52;
+    const wchar_t* rectLabels[] = { L"X0 (pt)", L"Y0 (pt)", L"X1 (pt)", L"Y1 (pt)" };
+    const wchar_t* marginLabels[] = { L"Left (pt)", L"Bottom (pt)", L"Right (pt)", L"Top (pt)" };
+    const wchar_t* const* labels = m_boxMode == 2 ? marginLabels : rectLabels;
+    const float half = (w - 12) * 0.5f;
+    for (int i = 0; i < 4; ++i) {
+        const float fx = x + (i % 2) * (half + 12), fy = y + (i / 2) * 54;
+        ui.text(labels[i], Ui::rect(fx, fy, half, 18), 12.0f, m_theme.textSecondary, false, DWRITE_TEXT_ALIGNMENT_LEADING);
+        ui.textField(("boxv" + std::to_string(i)).c_str(), Ui::rect(fx, fy + 20, half, 30), m_boxV[i], L"0");
+    }
+    y += 112;
+    m_boxAllPages = prefSwitch(ui, m_theme, "boxall", x, y, w, L"Apply to all pages", L"Off applies to the current page only", m_boxAllPages);
+    const int button = dialogButtons(ui, m_theme, r, L"Apply", L"Cancel");
+    if (button == 2) { closeDialog(); return; }
+    if (button == 1) {
+        DocumentTab* tab = activeTab();
+        if (!tab || !tab->document) { closeDialog(); return; }
+        double v[4] = { 0, 0, 0, 0 };
+        for (int i = 0; i < 4; ++i)
+            swscanf_s(m_boxV[i].c_str(), L"%lf", &v[i]);
+        const Document::PageBox whichBox = static_cast<Document::PageBox>(m_boxWhich);
+        const Document::BoxSpec spec = m_boxMode == 0 ? Document::BoxSpec::remove()
+                                   : m_boxMode == 1 ? Document::BoxSpec::rect(v[0], v[1], v[2], v[3])
+                                                    : Document::BoxSpec::margins(v[0], v[1], v[2], v[3]);
+        std::vector<int> pages;
+        if (m_boxAllPages) {
+            for (int p = 0; p < tab->document->pageCount(); ++p)
+                pages.push_back(p);
+        } else
+            pages.push_back(tab->page);
+        if (applyPageEdit(*tab, "Set page box", Document::Right::Modify,
+                          [pages, whichBox, spec](Document& doc) { doc.setPageBox(pages, whichBox, spec); }))
+            toast(L"Page box updated.");
+        closeDialog();
+    }
+}
+
+void Shell::drawPagePropertiesDialog()
+{
+    Ui& ui = *m_ui;
+    const D2D_RECT_F& r = m_dialog.rect;
+    bool closed = false;
+    const float y0 = dialogHeader(ui, m_theme, r, L"Page properties", closed);
+    if (closed) { closeDialog(); return; }
+    const float x = r.left + 24, w = Ui::width(r) - 48;
+    float y = y0;
+    if (DocumentTab* tab = activeTab(); tab && tab->document && tab->page >= 0 && tab->page < tab->document->pageCount()) {
+        const auto b = tab->document->pageBounds(tab->page);
+        const std::string label = tab->document->pageLabel(tab->page);
+        ui.text(util::format(L"Page %d \u00B7 %.0f\u00D7%.0f pt \u00B7 rotation %d\u00B0 \u00B7 label %s",
+                             tab->page + 1, static_cast<double>(b.width()), static_cast<double>(b.height()),
+                             tab->document->pageRotation(tab->page),
+                             label.empty() ? L"(none)" : util::fromUtf8(label).c_str()).c_str(),
+                Ui::rect(x, y, w, 22), 12.5f, m_theme.textSecondary, false, DWRITE_TEXT_ALIGNMENT_LEADING);
+    }
+    y += 28;
+    const PrefOption rots[] = { { L"0\u00B0", nullptr }, { L"90\u00B0", nullptr }, { L"180\u00B0", nullptr }, { L"270\u00B0", nullptr } };
+    m_ppRotation = prefSegmented(ui, m_theme, "pprot", x, y, w, L"Rotation", L"", rots, 4, m_ppRotation); y += 52;
+    auto field = [&](const char* id, const wchar_t* label, std::wstring& value, const wchar_t* hint) {
+        ui.text(label, Ui::rect(x, y, w, 18), 12.0f, m_theme.textSecondary, false, DWRITE_TEXT_ALIGNMENT_LEADING);
+        ui.textField(id, Ui::rect(x, y + 20, w, 30), value, hint);
+        y += 56;
+    };
+    if (!m_ui->isFocused("ppstyle")) m_ui->focus("ppstyle");
+    field("ppstyle", L"Transition style (blank = none)", m_ppStyle, L"Split, Dissolve, Fade\u2026");
+    field("ppdur", L"Transition duration (seconds)", m_ppDuration, L"1");
+    const float half = (w - 12) * 0.5f;
+    m_ppHorizontal = prefSwitch(ui, m_theme, "pphoriz", x, y, half, L"Horizontal", L"", m_ppHorizontal);
+    m_ppInward = prefSwitch(ui, m_theme, "ppinward", x + half + 12, y, half, L"Inward", L"", m_ppInward);
+    const int button = dialogButtons(ui, m_theme, r, L"Apply", L"Cancel");
+    if (button == 2) { closeDialog(); return; }
+    if (button == 1) {
+        DocumentTab* tab = activeTab();
+        if (!tab || !tab->document) { closeDialog(); return; }
+        const int page = tab->page;
+        const int wanted = m_ppRotation * 90;
+        const int current = tab->document->pageRotation(page);
+        const int delta = ((wanted - current) % 360 + 360) % 360;
+        Document::Transition tr;
+        tr.style = util::wideToUtf8(m_ppStyle);
+        float dur = 1.0f;
+        swscanf_s(m_ppDuration.c_str(), L"%f", &dur);
+        tr.duration = std::max(0.0f, dur);
+        tr.horizontal = m_ppHorizontal;
+        tr.inward = m_ppInward;
+        Document::PageTransition spec;
+        spec.transition = tr;
+        if (applyPageEdit(*tab, "Page properties", Document::Right::Modify,
+                          [page, delta, spec](Document& doc) {
+                              if (delta != 0)
+                                  doc.rotatePages({ page }, delta);
+                              doc.setTransition({ page }, spec);
+                          }))
+            toast(L"Page properties updated.");
+        closeDialog();
+    }
+}
+
+void Shell::drawFieldAddDialog()
+{
+    Ui& ui = *m_ui;
+    const D2D_RECT_F& r = m_dialog.rect;
+    bool closed = false;
+    const float y0 = dialogHeader(ui, m_theme, r, L"Add form field", closed);
+    if (closed) { closeDialog(); return; }
+    const wchar_t* kindName = L"Text field";
+    switch (m_pendingFieldKind) {
+    case Document::FieldKind::CheckBox: kindName = L"Check box"; break;
+    case Document::FieldKind::Radio: kindName = L"Radio button"; break;
+    case Document::FieldKind::Combo: kindName = L"Drop-down list"; break;
+    case Document::FieldKind::ListBox: kindName = L"List box"; break;
+    case Document::FieldKind::PushButton: kindName = L"Button"; break;
+    case Document::FieldKind::Image: kindName = L"Image field"; break;
+    case Document::FieldKind::Date: kindName = L"Date field"; break;
+    case Document::FieldKind::Signature: kindName = L"Signature field"; break;
+    default: break;
+    }
+    const float x = r.left + 24, w = Ui::width(r) - 48;
+    float y = y0;
+    ui.text(util::format(L"Placing a %s. After OK, drag a rectangle on the page.", kindName).c_str(), Ui::rect(x, y, w, 22), 12.5f, m_theme.text, false, DWRITE_TEXT_ALIGNMENT_LEADING);
+    y += 28;
+    auto field = [&](const char* id, const wchar_t* label, std::wstring& value, const wchar_t* hint) {
+        ui.text(label, Ui::rect(x, y, w, 18), 12.0f, m_theme.textSecondary, false, DWRITE_TEXT_ALIGNMENT_LEADING);
+        ui.textField(id, Ui::rect(x, y + 20, w, 30), value, hint);
+        y += 56;
+    };
+    if (!m_ui->isFocused("fldname")) m_ui->focus("fldname");
+    field("fldname", L"Field name (blank = generated)", m_pendingFieldName, L"");
+    field("fldopts", L"Options, comma separated (choice fields)", m_pendingFieldOptions, L"Yes, No");
+    const int button = dialogButtons(ui, m_theme, r, L"Place field", L"Cancel");
+    if (button == 2) { closeDialog(); return; }
+    if (button == 1) {
+        closeDialog();
+        m_tool = Tool::AddField;
+        toast(L"Drag a rectangle on the page to place the field.");
+    }
+}
+
+void Shell::drawFieldPropsDialog()
+{
+    Ui& ui = *m_ui;
+    const D2D_RECT_F& r = m_dialog.rect;
+    bool closed = false;
+    const float y0 = dialogHeader(ui, m_theme, r, L"Field properties", closed);
+    if (closed) { closeDialog(); return; }
+    const float x = r.left + 24, w = Ui::width(r) - 48;
+    float y = y0;
+    auto field = [&](const char* id, const wchar_t* label, std::wstring& value, const wchar_t* hint) {
+        ui.text(label, Ui::rect(x, y, w, 18), 12.0f, m_theme.textSecondary, false, DWRITE_TEXT_ALIGNMENT_LEADING);
+        ui.textField(id, Ui::rect(x, y + 20, w, 30), value, hint);
+        y += 54;
+    };
+    if (!m_ui->isFocused("fpname")) m_ui->focus("fpname");
+    field("fpname", L"Field name", m_dialog.field1, L"");
+    field("fpnew", L"Rename to (blank = keep)", m_fpNewName, L"");
+    field("fplabel", L"Label (tooltip)", m_fpLabel, L"");
+    field("fpvalue", L"Value", m_fpValue, L"");
+    const float half = (w - 12) * 0.5f;
+    m_fpReadOnly = prefSwitch(ui, m_theme, "fpro", x, y, half, L"Read-only", L"", m_fpReadOnly);
+    m_fpRequired = prefSwitch(ui, m_theme, "fpreq", x + half + 12, y, half, L"Required", L"", m_fpRequired);
+    y += 54;
+    if (ui.textButton("fpreset", L"Reset field to its default", Ui::rect(x, y, 210, 30), 12.0f, true)) {
+        if (DocumentTab* tab = activeTab(); tab && tab->document && !m_dialog.field1.empty()) {
+            const std::string name = util::wideToUtf8(m_dialog.field1);
+            if (applyPageEdit(*tab, "Reset field", Document::Right::Modify,
+                              [name](Document& doc) { doc.resetField(name); }))
+                toast(L"Field reset to its default value.");
+        }
+    }
+    const int button = dialogButtons(ui, m_theme, r, L"Apply", L"Cancel");
+    if (button == 2) { closeDialog(); return; }
+    if (button == 1) {
+        if (m_dialog.field1.empty()) { toast(L"Enter the field name."); return; }
+        DocumentTab* tab = activeTab();
+        if (!tab || !tab->document) { closeDialog(); return; }
+        std::string name = util::wideToUtf8(m_dialog.field1);
+        const std::string newName = util::wideToUtf8(m_fpNewName);
+        const std::string label = util::wideToUtf8(m_fpLabel);
+        const std::string value = util::wideToUtf8(m_fpValue);
+        const bool ro = m_fpReadOnly, req = m_fpRequired;
+        const bool ok = applyPageEdit(*tab, "Field properties", Document::Right::Modify,
+                                      [&name, newName, label, value, ro, req](Document& doc) {
+                                          if (!newName.empty() && newName != name) {
+                                              doc.renameField(name, newName);
+                                              name = newName;
+                                          }
+                                          doc.setFieldLabel(name, label);
+                                          doc.setFieldValue(name, value);
+                                          doc.setFieldReadOnly(name, ro);
+                                          doc.setFieldRequired(name, req);
+                                      });
+        if (ok) {
+            m_selectedField = util::fromUtf8(name);
+            toast(L"Field updated.");
+        }
+        closeDialog();
+    }
+}
+
+void Shell::drawCalcOrderDialog()
+{
+    Ui& ui = *m_ui;
+    const D2D_RECT_F& r = m_dialog.rect;
+    bool closed = false;
+    const float y0 = dialogHeader(ui, m_theme, r, L"Calculation order", closed);
+    if (closed) { closeDialog(); return; }
+    ui.text(L"Field names in calculation order, comma separated. Blank clears the order.", Ui::rect(r.left + 24, y0, Ui::width(r) - 48, 36), 12.5f, m_theme.text, false, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, true);
+    if (!m_ui->isFocused("calcorder")) m_ui->focus("calcorder");
+    const bool enter = ui.textField("calcorder", Ui::rect(r.left + 24, y0 + 42, Ui::width(r) - 48, 32), m_calcOrderText, L"field1, field2");
+    const int button = dialogButtons(ui, m_theme, r, L"Apply", L"Cancel");
+    if (button == 2) { closeDialog(); return; }
+    if (enter || button == 1) {
+        DocumentTab* tab = activeTab();
+        if (tab && tab->document) {
+            const std::vector<std::string> names = splitCommaList(m_calcOrderText);
+            if (applyPageEdit(*tab, "Calculation order", Document::Right::Modify,
+                              [names](Document& doc) { doc.setCalculationOrder(names); }))
+                toast(L"Calculation order updated.");
+        }
+        closeDialog();
+    }
+}
+
+void Shell::drawFormDataDialog()
+{
+    Ui& ui = *m_ui;
+    const D2D_RECT_F& r = m_dialog.rect;
+    bool closed = false;
+    const float y0 = dialogHeader(ui, m_theme, r, L"Export form data", closed);
+    if (closed) { closeDialog(); return; }
+    const float x = r.left + 24, w = Ui::width(r) - 48;
+    ui.text(L"Export the form field values in this format:", Ui::rect(x, y0, w, 22), 12.5f, m_theme.text, false, DWRITE_TEXT_ALIGNMENT_LEADING);
+    const PrefOption fmts[] = { { L"XFDF", nullptr }, { L"FDF", nullptr }, { L"XML", nullptr }, { L"CSV", nullptr }, { L"TSV", nullptr } };
+    m_formFmt = prefSegmented(ui, m_theme, "formfmt", x, y0 + 28, w, L"", L"", fmts, 5, m_formFmt);
+    const int button = dialogButtons(ui, m_theme, r, L"Export\u2026", L"Cancel");
+    if (button == 2) { closeDialog(); return; }
+    if (button == 1) {
+        static const char* const formats[] = { "xfdf", "fdf", "xml", "csv", "tsv" };
+        static const wchar_t* const exts[] = { L"xfdf", L"fdf", L"xml", L"csv", L"tsv" };
+        DocumentTab* tab = activeTab();
+        if (!tab || !tab->document) { closeDialog(); return; }
+        try {
+            const std::string data = tab->document->exportFormData(formats[m_formFmt]);
+            closeDialog();
+            const std::wstring filter = std::wstring(L"*.") + exts[m_formFmt];
+            saveExport(std::vector<uint8_t>(data.begin(), data.end()), L"Export form data", filter.c_str(), exts[m_formFmt]);
+        } catch (const std::exception& e) {
+            toast(util::fromUtf8(e.what()));
+        }
+    }
+}
+
+void Shell::drawReportDialog()
+{
+    Ui& ui = *m_ui;
+    const D2D_RECT_F& r = m_dialog.rect;
+    bool closed = false;
+    const float y0 = dialogHeader(ui, m_theme, r, m_reportTitle.c_str(), closed);
+    if (closed) { closeDialog(); return; }
+    const D2D_RECT_F body = Ui::rect(r.left + 24, y0 + 4, Ui::width(r) - 48, r.bottom - y0 - 68);
+    const float contentH = static_cast<float>(m_reportLines.size()) * 22.0f;
+    m_reportScroll = std::clamp(m_reportScroll, 0.0f, std::max(0.0f, contentH - Ui::height(body)));
+    m_reportScroll -= ui.wheelOver(body);
+    m_reportScroll = std::clamp(m_reportScroll, 0.0f, std::max(0.0f, contentH - Ui::height(body)));
+    ui.pushClip(body);
+    float y = body.top - m_reportScroll;
+    for (const std::wstring& line : m_reportLines) {
+        ui.text(line.c_str(), Ui::rect(body.left, y, Ui::width(body) - 14, 22), 12.5f, m_theme.text, false, DWRITE_TEXT_ALIGNMENT_LEADING);
+        y += 22.0f;
+    }
+    if (m_reportLines.empty())
+        ui.text(L"Nothing to report.", Ui::rect(body.left, y, Ui::width(body), 22), 12.5f, m_theme.textSecondary, false, DWRITE_TEXT_ALIGNMENT_LEADING);
+    ui.popClip();
+    ui.endScroll(body, contentH, m_reportScroll);
+    if (dialogButtons(ui, m_theme, r, L"Close", nullptr) == 1)
+        closeDialog();
+}
+
+
+void Shell::drawSignDialog()
+{
+    Ui& ui = *m_ui;
+    const D2D_RECT_F& r = m_dialog.rect;
+    bool closed = false;
+    const float y0 = dialogHeader(ui, m_theme, r, m_signCertify ? L"Certify document" : L"Digitally sign", closed);
+    if (closed) { closeDialog(); return; }
+    const float x = r.left + 24, w = Ui::width(r) - 48;
+    float y = y0;
+    auto field = [&](const char* id, const wchar_t* label, std::wstring& value, const wchar_t* hint) {
+        ui.text(label, Ui::rect(x, y, w, 18), 12.0f, m_theme.textSecondary, false, DWRITE_TEXT_ALIGNMENT_LEADING);
+        ui.textField(id, Ui::rect(x, y + 20, w, 30), value, hint);
+        y += 56;
+    };
+    if (!m_ui->isFocused("signfield")) m_ui->focus("signfield");
+    field("signfield", L"Signature field", m_signFieldName, L"");
+    ui.text(L"Certificate (.pfx)", Ui::rect(x, y, w, 18), 12.0f, m_theme.textSecondary, false, DWRITE_TEXT_ALIGNMENT_LEADING);
+    ui.textField("signpfx", Ui::rect(x, y + 20, w - 98, 30), m_signPfx, L"certificate.pfx");
+    if (ui.textButton("signbrowse", L"Browse\u2026", Ui::rect(r.right - 24 - 90, y + 20, 90, 30), 12.0f, true)) {
+        std::wstring path;
+        if (pickFileAny(path, L"Certificate (.pfx)"))
+            m_signPfx = path;
+    }
+    y += 56;
+    field("signpw", L"Certificate password", m_dialog.field2, L"");
+    field("signreason", L"Reason (optional)", m_signReason, L"");
+    field("signloc", L"Location (optional)", m_signLocation, L"");
+    const int button = dialogButtons(ui, m_theme, r, m_signCertify ? L"Certify" : L"Sign", L"Cancel");
+    if (button == 2) { closeDialog(); return; }
+    if (button == 1) {
+        if (m_signFieldName.empty() || m_signPfx.empty()) { toast(L"Enter the signature field and choose a certificate."); return; }
+        DocumentTab* tab = activeTab();
+        if (!tab || !tab->document) { closeDialog(); return; }
+        try {
+            tab->document->signField(util::wideToUtf8(m_signFieldName), util::wideToUtf8(m_signPfx),
+                                     util::wideToUtf8(m_dialog.field2), util::wideToUtf8(m_signReason),
+                                     util::wideToUtf8(m_signLocation));
+            rebuildTabModel(*tab);
+            toast(L"Document signed.");
+            closeDialog();
+        } catch (const std::exception& e) {
+            toast(util::fromUtf8(e.what()));
+        }
+    }
+}
+
+void Shell::drawSignStampDialog()
+{
+    Ui& ui = *m_ui;
+    const D2D_RECT_F& r = m_dialog.rect;
+    bool closed = false;
+    const float y0 = dialogHeader(ui, m_theme, r, L"Change signature / initials", closed);
+    if (closed) { closeDialog(); return; }
+    const float x = r.left + 24, w = Ui::width(r) - 48;
+    float y = y0;
+    auto field = [&](const char* id, const wchar_t* label, std::wstring& value) {
+        ui.text(label, Ui::rect(x, y, w, 18), 12.0f, m_theme.textSecondary, false, DWRITE_TEXT_ALIGNMENT_LEADING);
+        ui.textField(id, Ui::rect(x, y + 20, w, 30), value, L"");
+        y += 56;
+    };
+    if (!m_ui->isFocused("signtext")) m_ui->focus("signtext");
+    field("signtext", L"Signature text", m_signText);
+    field("inittext", L"Initials text", m_initialsText);
+    ui.text(L"Placed with Sign > Fill & Sign > Signature / Initials.", Ui::rect(x, y, w, 20), 12.0f, m_theme.textSecondary, false, DWRITE_TEXT_ALIGNMENT_LEADING);
+    const int button = dialogButtons(ui, m_theme, r, L"Save", L"Cancel");
+    if (button == 2) { closeDialog(); return; }
+    if (button == 1) {
+        closeDialog();
+        toast(L"Signature appearance updated.");
+    }
+}
+
+void Shell::drawSignClearDialog()
+{
+    Ui& ui = *m_ui;
+    const D2D_RECT_F& r = m_dialog.rect;
+    bool closed = false;
+    const float y0 = dialogHeader(ui, m_theme, r, L"Clear a signature", closed);
+    if (closed) { closeDialog(); return; }
+    ui.text(L"Signature field to clear:", Ui::rect(r.left + 24, y0, Ui::width(r) - 48, 22), 12.5f, m_theme.text, false, DWRITE_TEXT_ALIGNMENT_LEADING);
+    if (!m_ui->isFocused("signclear")) m_ui->focus("signclear");
+    const bool enter = ui.textField("signclear", Ui::rect(r.left + 24, y0 + 28, Ui::width(r) - 48, 32), m_dialog.field1, L"Signature field name");
+    const int button = dialogButtons(ui, m_theme, r, L"Clear", L"Cancel");
+    if (button == 2) { closeDialog(); return; }
+    if (enter || button == 1) {
+        DocumentTab* tab = activeTab();
+        if (!tab || !tab->document) { closeDialog(); return; }
+        const std::string name = util::wideToUtf8(m_dialog.field1);
+        if (applyPageEdit(*tab, "Clear signature", Document::Right::FillForms,
+                          [name](Document& doc) { doc.clearSignature(name); }))
+            toast(L"Signature cleared.");
+        closeDialog();
+    }
+}
+
+void Shell::drawJavaScriptDialog()
+{
+    Ui& ui = *m_ui;
+    const D2D_RECT_F& r = m_dialog.rect;
+    bool closed = false;
+    const float y0 = dialogHeader(ui, m_theme, r, L"JavaScript console", closed);
+    if (closed) { closeDialog(); return; }
+    const float x = r.left + 24, w = Ui::width(r) - 48;
+    ui.text(L"Run JavaScript in this document's context. The result appears below.", Ui::rect(x, y0, w, 22), 12.5f, m_theme.text, false, DWRITE_TEXT_ALIGNMENT_LEADING);
+    if (!m_ui->isFocused("jscode")) m_ui->focus("jscode");
+    const bool enter = ui.textField("jscode", Ui::rect(x, y0 + 28, w, 34), m_dialog.field1, L"app.alert('hello')");
+    ui.text(L"Output:", Ui::rect(x, y0 + 74, w, 20), 12.0f, m_theme.textSecondary, false, DWRITE_TEXT_ALIGNMENT_LEADING);
+    const D2D_RECT_F out = Ui::rect(x, y0 + 96, w, r.bottom - y0 - 168);
+    ui.fill(out, m_theme.fieldBg, 6.0f);
+    ui.pushClip(out);
+    ui.text(m_jsOut.empty() ? L"(no output yet)" : m_jsOut.c_str(), Ui::rect(out.left + 10, out.top + 8, Ui::width(out) - 20, Ui::height(out) - 16), 12.5f,
+            m_jsOut.empty() ? m_theme.textTertiary : m_theme.text, false, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, true);
+    ui.popClip();
+    const int button = dialogButtons(ui, m_theme, r, L"Run", L"Close");
+    if (button == 2) { closeDialog(); return; }
+    if (enter || button == 1) {
+        DocumentTab* tab = activeTab();
+        if (tab && tab->document) {
+            try {
+                m_jsOut = util::fromUtf8(tab->document->executeJavaScript(util::wideToUtf8(m_dialog.field1)));
+                if (m_jsOut.empty())
+                    m_jsOut = L"(ran, no result)";
+            } catch (const std::exception& e) {
+                m_jsOut = util::format(L"Error: %s", util::fromUtf8(e.what()).c_str());
+            }
+        }
+    }
+}
+
+void Shell::drawDocScriptsDialog()
+{
+    Ui& ui = *m_ui;
+    const D2D_RECT_F& r = m_dialog.rect;
+    bool closed = false;
+    const float y0 = dialogHeader(ui, m_theme, r, L"Document scripts", closed);
+    if (closed) { closeDialog(); return; }
+    const float x = r.left + 24, w = Ui::width(r) - 48;
+    DocumentTab* tab = activeTab();
+    std::vector<Document::DocumentScript> scripts;
+    if (tab && tab->document) {
+        try { scripts = tab->document->documentScripts(); } catch (const std::exception&) {}
+    }
+    const D2D_RECT_F body = Ui::rect(x, y0, w, 118);
+    const float contentH = static_cast<float>(scripts.size()) * 30.0f;
+    m_reportScroll = std::clamp(m_reportScroll, 0.0f, std::max(0.0f, contentH - Ui::height(body)));
+    m_reportScroll -= ui.wheelOver(body);
+    m_reportScroll = std::clamp(m_reportScroll, 0.0f, std::max(0.0f, contentH - Ui::height(body)));
+    ui.pushClip(body);
+    float y = body.top - m_reportScroll;
+    for (size_t i = 0; i < scripts.size(); ++i) {
+        const D2D_RECT_F row = Ui::rect(body.left, y, Ui::width(body) - 14, 30);
+        const bool selected = util::wideToUtf8(m_dialog.field1) == scripts[i].name;
+        if (ui.listRow(("script:" + std::to_string(i)).c_str(), row, selected)) {
+            m_scriptName = util::fromUtf8(scripts[i].name);
+            m_dialog.field1 = m_scriptName;
+            m_dialog.field2 = util::fromUtf8(scripts[i].code);
+        }
+        ui.text(util::fromUtf8(scripts[i].name).c_str(), Ui::rect(row.left + 8, row.top, Ui::width(row) - 16, 30), 12.5f, m_theme.text, false, DWRITE_TEXT_ALIGNMENT_LEADING);
+        y += 30.0f;
+    }
+    if (scripts.empty())
+        ui.text(L"No document scripts. Add one below.", Ui::rect(body.left, y, Ui::width(body), 24), 12.5f, m_theme.textSecondary, false, DWRITE_TEXT_ALIGNMENT_LEADING);
+    ui.popClip();
+    ui.endScroll(body, contentH, m_reportScroll);
+    y = body.bottom + 10;
+    auto field = [&](const char* id, const wchar_t* label, std::wstring& value, const wchar_t* hint) {
+        ui.text(label, Ui::rect(x, y, w, 18), 12.0f, m_theme.textSecondary, false, DWRITE_TEXT_ALIGNMENT_LEADING);
+        ui.textField(id, Ui::rect(x, y + 20, w, 30), value, hint);
+        y += 56;
+    };
+    field("scriptname", L"Name", m_dialog.field1, L"");
+    field("scriptcode", L"JavaScript", m_dialog.field2, L"");
+    auto run = [&](const char* what) {
+        if (!tab || !tab->document)
+            return;
+        const std::string name = util::wideToUtf8(m_dialog.field1);
+        try {
+            if (std::string(what) == "add") {
+                if (name.empty()) { toast(L"Enter a script name."); return; }
+                tab->document->addDocumentScript(name, util::wideToUtf8(m_dialog.field2));
+                toast(L"Script saved.");
+            } else if (std::string(what) == "run") {
+                const std::string out = tab->document->executeDocumentScript(name);
+                std::vector<std::wstring> lines;
+                std::wstring cur;
+                for (char c : out) {
+                    if (c == '\n') { lines.push_back(cur); cur.clear(); }
+                    else cur += static_cast<wchar_t>(static_cast<unsigned char>(c));
+                }
+                if (!cur.empty() || lines.empty())
+                    lines.push_back(cur);
+                // ASCII-safe split above; re-decode properly when the output is UTF-8 text.
+                lines.clear();
+                std::string part;
+                for (char c : out) {
+                    if (c == '\n') { lines.push_back(util::fromUtf8(part)); part.clear(); }
+                    else part += c;
+                }
+                if (!part.empty() || lines.empty())
+                    lines.push_back(util::fromUtf8(part));
+                showReport(L"Script output", std::move(lines));
+                return;
+            } else {
+                tab->document->deleteDocumentScript(name);
+                m_dialog.field1.clear();
+                m_dialog.field2.clear();
+                toast(L"Script deleted.");
+            }
+        } catch (const std::exception& e) {
+            toast(util::fromUtf8(e.what()));
+        }
+    };
+    if (ui.textButton("scriptadd", L"Add / update", Ui::rect(x, y, 150, 30), 12.0f, true))
+        run("add");
+    if (ui.textButton("scriptrun", L"Run", Ui::rect(x + 158, y, 90, 30), 12.0f, true))
+        run("run");
+    if (ui.textButton("scriptdel", L"Delete", Ui::rect(x + 256, y, 90, 30), 12.0f, true))
+        run("delete");
+    if (dialogButtons(ui, m_theme, r, L"Close", nullptr) == 1)
+        closeDialog();
+}
+
+void Shell::drawActionWizardDialog()
+{
+    Ui& ui = *m_ui;
+    const D2D_RECT_F& r = m_dialog.rect;
+    bool closed = false;
+    const float y0 = dialogHeader(ui, m_theme, r, L"Action Wizard", closed);
+    if (closed) { closeDialog(); return; }
+    const float x = r.left + 24, w = Ui::width(r) - 48;
+    float y = y0;
+    ui.text(L"Steps separated by semicolons, each as tool:argument (for example: optimize:150; cover:1). The wizard's log is shown when it finishes.", Ui::rect(x, y, w, 40), 12.5f, m_theme.text, false, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, true);
+    y += 46;
+    auto field = [&](const char* id, const wchar_t* label, std::wstring& value, const wchar_t* hint) {
+        ui.text(label, Ui::rect(x, y, w, 18), 12.0f, m_theme.textSecondary, false, DWRITE_TEXT_ALIGNMENT_LEADING);
+        ui.textField(id, Ui::rect(x, y + 20, w, 30), value, hint);
+        y += 56;
+    };
+    if (!m_ui->isFocused("wizsteps")) m_ui->focus("wizsteps");
+    field("wizsteps", L"Steps", m_dialog.field1, L"optimize:150");
+    field("wizdir", L"Working folder (blank = this document's folder)", m_dialog.field2, L"");
+    const int button = dialogButtons(ui, m_theme, r, L"Run wizard", L"Cancel");
+    if (button == 2) { closeDialog(); return; }
+    if (button == 1) {
+        std::vector<Document::WizardStep> steps;
+        for (const std::string& part : [&]() {
+                 std::vector<std::string> out;
+                 std::string cur;
+                 const std::string text = util::wideToUtf8(m_dialog.field1);
+                 for (char c : text) {
+                     if (c == ';') { out.push_back(cur); cur.clear(); }
+                     else cur += c;
+                 }
+                 out.push_back(cur);
+                 return out;
+             }()) {
+            const size_t colon = part.find(':');
+            if (colon == std::string::npos || colon == 0)
+                continue;
+            auto trim = [](std::string s) {
+                const size_t b = s.find_first_not_of(" \t");
+                const size_t e = s.find_last_not_of(" \t");
+                return b == std::string::npos ? std::string() : s.substr(b, e - b + 1);
+            };
+            steps.push_back({ trim(part.substr(0, colon)), trim(part.substr(colon + 1)) });
+        }
+        if (steps.empty()) { toast(L"Enter at least one step as tool:argument."); return; }
+        std::wstring workDir = m_dialog.field2;
+        if (workDir.empty()) {
+            if (DocumentTab* tab = activeTab(); tab && !tab->path.empty()) {
+                const size_t slash = tab->path.find_last_of(L"\\/");
+                workDir = slash == std::wstring::npos ? L"." : tab->path.substr(0, slash);
+            } else
+                workDir = L".";
+        }
+        std::vector<std::string> lines;
+        try {
+            if (DocumentTab* tab = activeTab(); tab && tab->document)
+                lines = tab->document->runWizardSteps(steps, util::wideToUtf8(workDir));
+            else {
+                Document scratch;
+                lines = scratch.runWizardSteps(steps, util::wideToUtf8(workDir));
+            }
+        } catch (const std::exception& e) {
+            toast(util::fromUtf8(e.what()));
+            return;
+        }
+        closeDialog();
+        std::vector<std::wstring> wide;
+        for (const std::string& l : lines)
+            wide.push_back(util::fromUtf8(l));
+        showReport(L"Action Wizard log", std::move(wide));
+    }
+}
+
+void Shell::drawInitialViewDialog()
+{
+    Ui& ui = *m_ui;
+    const D2D_RECT_F& r = m_dialog.rect;
+    bool closed = false;
+    const float y0 = dialogHeader(ui, m_theme, r, L"Initial view", closed);
+    if (closed) { closeDialog(); return; }
+    const float x = r.left + 24, w = Ui::width(r) - 48;
+    float y = y0;
+    const PrefOption navs[] = { { L"Page only", nullptr }, { L"Bookmarks", nullptr }, { L"Pages", nullptr }, { L"Attachments", nullptr }, { L"Layers", nullptr } };
+    m_ivNav = prefSegmented(ui, m_theme, "ivnav", x, y, w, L"Navigation tab", L"", navs, 5, m_ivNav); y += 50;
+    const PrefOption layouts[] = { { L"Default", nullptr }, { L"Single", nullptr }, { L"Continuous", nullptr }, { L"Two-up", nullptr }, { L"Two-up cont.", nullptr }, { L"Cover", nullptr }, { L"Cont. cover", nullptr } };
+    m_ivLayout = prefSegmented(ui, m_theme, "ivlayout", x, y, w, L"Page layout", L"", layouts, 7, m_ivLayout); y += 50;
+    const PrefOption mags[] = { { L"Default", nullptr }, { L"Actual size", nullptr }, { L"Fit page", nullptr }, { L"Fit width", nullptr }, { L"Fit height", nullptr }, { L"Fit visible", nullptr }, { L"Percent", nullptr } };
+    m_ivMag = prefSegmented(ui, m_theme, "ivmag", x, y, w, L"Magnification", L"", mags, 7, m_ivMag); y += 50;
+    auto field = [&](const char* id, const wchar_t* label, std::wstring& value) {
+        ui.text(label, Ui::rect(x, y, w, 18), 12.0f, m_theme.textSecondary, false, DWRITE_TEXT_ALIGNMENT_LEADING);
+        ui.textField(id, Ui::rect(x, y + 20, w, 28), value, L"");
+        y += 52;
+    };
+    field("ivpct", L"Percent (when Magnification is Percent)", m_ivPercent);
+    field("ivpage", L"Open on page (1 = first)", m_ivPage);
+    field("ivlang", L"Language (/Lang, blank = none)", m_ivLanguage);
+    const float half = (w - 12) * 0.5f;
+    m_ivFitWin = prefSwitch(ui, m_theme, "ivfitwin", x, y, half, L"Resize window to page", L"", m_ivFitWin);
+    m_ivCenter = prefSwitch(ui, m_theme, "ivcenter", x + half + 12, y, half, L"Center window", L"", m_ivCenter); y += 46;
+    m_ivFull = prefSwitch(ui, m_theme, "ivfull", x, y, half, L"Full screen", L"", m_ivFull);
+    m_ivTitle = prefSwitch(ui, m_theme, "ivtitle", x + half + 12, y, half, L"Show document title", L"", m_ivTitle); y += 46;
+    m_ivHideMenu = prefSwitch(ui, m_theme, "ivhidemenu", x, y, half, L"Hide menu bar", L"", m_ivHideMenu);
+    m_ivHideToolbar = prefSwitch(ui, m_theme, "ivhidetoolbar", x + half + 12, y, half, L"Hide toolbar", L"", m_ivHideToolbar); y += 46;
+    m_ivHideUI = prefSwitch(ui, m_theme, "ivhideui", x, y, half, L"Hide window UI", L"", m_ivHideUI);
+    m_ivRtl = prefSwitch(ui, m_theme, "ivrtl", x + half + 12, y, half, L"Right-to-left", L"", m_ivRtl);
+    const int button = dialogButtons(ui, m_theme, r, L"Apply", L"Cancel");
+    if (button == 2) { closeDialog(); return; }
+    if (button == 1) {
+        DocumentTab* tab = activeTab();
+        if (!tab || !tab->document) { closeDialog(); return; }
+        Document::InitialView v;
+        v.navigation = static_cast<Document::Navigation>(m_ivNav);
+        v.layout = static_cast<Document::Layout>(m_ivLayout);
+        v.magnification.kind = static_cast<Document::MagnificationKind>(m_ivMag);
+        double pct = 100.0;
+        swscanf_s(m_ivPercent.c_str(), L"%lf", &pct);
+        v.magnification.percent = pct;
+        int page = 1;
+        swscanf_s(m_ivPage.c_str(), L"%d", &page);
+        v.page = std::clamp(page - 1, 0, std::max(0, tab->document->pageCount() - 1));
+        v.fitWindow = m_ivFitWin;
+        v.centerWindow = m_ivCenter;
+        v.fullScreen = m_ivFull;
+        v.displayTitle = m_ivTitle;
+        v.hideMenubar = m_ivHideMenu;
+        v.hideToolbar = m_ivHideToolbar;
+        v.hideWindowUI = m_ivHideUI;
+        v.language = util::wideToUtf8(m_ivLanguage);
+        v.rightToLeft = m_ivRtl;
+        v.nonFullScreen = v.navigation;
+        if (applyPageEdit(*tab, "Initial view", Document::Right::Modify,
+                          [v](Document& doc) { doc.setInitialView(v); }))
+            toast(L"Initial view updated.");
+        closeDialog();
+    }
+}
+
+void Shell::drawMeasureScaleDialog()
+{
+    Ui& ui = *m_ui;
+    const D2D_RECT_F& r = m_dialog.rect;
+    bool closed = false;
+    const float y0 = dialogHeader(ui, m_theme, r, L"Drawing scale", closed);
+    if (closed) { closeDialog(); return; }
+    const float x = r.left + 24, w = Ui::width(r) - 48;
+    float y = y0;
+    ui.text(L"One measurement unit = numerator / denominator page units (for example 1 inch = 72 pt).", Ui::rect(x, y, w, 36), 12.5f, m_theme.text, false, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, true);
+    y += 42;
+    auto field = [&](const char* id, const wchar_t* label, std::wstring& value) {
+        ui.text(label, Ui::rect(x, y, w, 18), 12.0f, m_theme.textSecondary, false, DWRITE_TEXT_ALIGNMENT_LEADING);
+        ui.textField(id, Ui::rect(x, y + 20, w, 28), value, L"");
+        y += 52;
+    };
+    if (!m_ui->isFocused("msnum")) m_ui->focus("msnum");
+    field("msnum", L"Numerator (page units)", m_measureScaleNum);
+    field("msden", L"Denominator", m_measureScaleDen);
+    field("msunit", L"Unit name", m_measureScaleUnit);
+    const int button = dialogButtons(ui, m_theme, r, L"Apply", L"Cancel");
+    if (button == 2) { closeDialog(); return; }
+    if (button == 1) {
+        double num = 1.0, den = 1.0;
+        swscanf_s(m_measureScaleNum.c_str(), L"%lf", &num);
+        swscanf_s(m_measureScaleDen.c_str(), L"%lf", &den);
+        if (num <= 0 || den <= 0 || m_measureScaleUnit.empty()) { toast(L"Enter a positive scale and a unit name."); return; }
+        m_measureNum = num;
+        m_measureDen = den;
+        m_measureUnit = m_measureScaleUnit;
+        closeDialog();
+        toast(util::format(L"Drawing scale: %s %s = %.4g pt.", m_measureScaleNum.c_str(), m_measureUnit.c_str(), num / den));
+    }
+}
+
+void Shell::drawReadingOptionsDialog()
+{
+    Ui& ui = *m_ui;
+    const D2D_RECT_F& r = m_dialog.rect;
+    bool closed = false;
+    const float y0 = dialogHeader(ui, m_theme, r, L"Reading options", closed);
+    if (closed) { closeDialog(); return; }
+    const float x = r.left + 24, w = Ui::width(r) - 48;
+    ui.text(L"Language", Ui::rect(x, y0, w, 18), 12.0f, m_theme.textSecondary, false, DWRITE_TEXT_ALIGNMENT_LEADING);
+    if (!m_ui->isFocused("rolang")) m_ui->focus("rolang");
+    ui.textField("rolang", Ui::rect(x, y0 + 20, w, 30), m_roLanguage, L"en");
+    m_roTitle = prefSwitch(ui, m_theme, "rotitle", x, y0 + 58, w, L"Show the document title", L"Screen readers announce the title first", m_roTitle);
+    const int button = dialogButtons(ui, m_theme, r, L"Apply", L"Cancel");
+    if (button == 2) { closeDialog(); return; }
+    if (button == 1) {
+        DocumentTab* tab = activeTab();
+        if (tab && tab->document) {
+            const std::string lang = util::wideToUtf8(m_roLanguage);
+            const bool title = m_roTitle;
+            if (applyPageEdit(*tab, "Reading options", Document::Right::Modify,
+                              [lang, title](Document& doc) { doc.setReadingOptions(lang, title); }))
+                toast(L"Reading options updated.");
+        }
+        closeDialog();
+    }
+}
+
+void Shell::drawSetAltTextDialog()
+{
+    Ui& ui = *m_ui;
+    const D2D_RECT_F& r = m_dialog.rect;
+    bool closed = false;
+    const float y0 = dialogHeader(ui, m_theme, r, L"Set image alt text", closed);
+    if (closed) { closeDialog(); return; }
+    const float x = r.left + 24, w = Ui::width(r) - 48;
+    float y = y0;
+    auto field = [&](const char* id, const wchar_t* label, std::wstring& value, const wchar_t* hint) {
+        ui.text(label, Ui::rect(x, y, w, 18), 12.0f, m_theme.textSecondary, false, DWRITE_TEXT_ALIGNMENT_LEADING);
+        ui.textField(id, Ui::rect(x, y + 20, w, 30), value, hint);
+        y += 56;
+    };
+    if (!m_ui->isFocused("altpage")) m_ui->focus("altpage");
+    field("altpage", L"Page (1 = first)", m_dialog.field1, L"1");
+    field("altidx", L"Image index on the page (0 = first drawn)", m_altIndex, L"0");
+    field("alttext", L"Alt text", m_altText, L"Describe the image for screen readers");
+    const int button = dialogButtons(ui, m_theme, r, L"Apply", L"Cancel");
+    if (button == 2) { closeDialog(); return; }
+    if (button == 1) {
+        DocumentTab* tab = activeTab();
+        if (!tab || !tab->document) { closeDialog(); return; }
+        int page = 1, index = 0;
+        swscanf_s(m_dialog.field1.c_str(), L"%d", &page);
+        swscanf_s(m_altIndex.c_str(), L"%d", &index);
+        const int p = std::clamp(page - 1, 0, std::max(0, tab->document->pageCount() - 1));
+        const std::string text = util::wideToUtf8(m_altText);
+        if (applyPageEdit(*tab, "Set alt text", Document::Right::Modify,
+                          [p, index, text](Document& doc) { doc.setImageAltText(p, index, text); }))
+            toast(L"Alt text saved.");
+        closeDialog();
+    }
+}
+
+void Shell::drawAddLinkDialog()
+{
+    Ui& ui = *m_ui;
+    const D2D_RECT_F& r = m_dialog.rect;
+    bool closed = false;
+    const float y0 = dialogHeader(ui, m_theme, r, L"Add link", closed);
+    if (closed) { closeDialog(); return; }
+    const float x = r.left + 24, w = Ui::width(r) - 48;
+    float y = y0;
+    auto field = [&](const char* id, const wchar_t* label, std::wstring& value, const wchar_t* hint) {
+        ui.text(label, Ui::rect(x, y, w, 18), 12.0f, m_theme.textSecondary, false, DWRITE_TEXT_ALIGNMENT_LEADING);
+        ui.textField(id, Ui::rect(x, y + 20, w, 30), value, hint);
+        y += 56;
+    };
+    if (!m_ui->isFocused("linkuri")) m_ui->focus("linkuri");
+    field("linkuri", L"Web address (https://\u2026) - blank for an internal link", m_dialog.field1, L"https://example.org");
+    field("linkdest", L"Destination page (1 = first; blank = external)", m_dialog.field2, L"");
+    const int button = dialogButtons(ui, m_theme, r, L"Add link", L"Cancel");
+    if (button == 2) { closeDialog(); return; }
+    if (button == 1) {
+        DocumentTab* tab = activeTab();
+        if (!tab || !tab->document) { closeDialog(); return; }
+        const std::string uri = util::wideToUtf8(m_dialog.field1);
+        int dest = -1;
+        if (m_dialog.field2.empty()) {
+            if (uri.empty()) { toast(L"Enter a web address or a destination page."); return; }
+        } else {
+            int p = 1;
+            swscanf_s(m_dialog.field2.c_str(), L"%d", &p);
+            dest = std::clamp(p - 1, 0, std::max(0, tab->document->pageCount() - 1));
+        }
+        const int page = tab->page;
+        const auto rect = centeredRect(*tab, 180.0f, 24.0f);
+        if (applyPageEdit(*tab, "Add link", Document::Right::Modify,
+                          [page, rect, uri, dest](Document& doc) { doc.addLink(page, rect, uri, dest); }))
+            toast(L"Link added at the centre of the page. Drag it with the Edit tool to place it.");
+        closeDialog();
+    }
+}
+
+void Shell::drawStampNameDialog()
+{
+    Ui& ui = *m_ui;
+    const D2D_RECT_F& r = m_dialog.rect;
+    bool closed = false;
+    const float y0 = dialogHeader(ui, m_theme, r, L"Stamp", closed);
+    if (closed) { closeDialog(); return; }
+    ui.text(L"Stamp text (for example Approved, Reviewed, Draft):", Ui::rect(r.left + 24, y0, Ui::width(r) - 48, 22), 12.5f, m_theme.text, false, DWRITE_TEXT_ALIGNMENT_LEADING);
+    if (!m_ui->isFocused("stampname")) m_ui->focus("stampname");
+    const bool enter = ui.textField("stampname", Ui::rect(r.left + 24, y0 + 28, Ui::width(r) - 48, 32), m_stampName, L"Approved");
+    const int button = dialogButtons(ui, m_theme, r, L"Place stamp", L"Cancel");
+    if (button == 2) { closeDialog(); return; }
+    if (enter || button == 1) {
+        closeDialog();
+        m_tool = Tool::Stamp;
+        toast(L"Click the page to place the stamp.");
+    }
+}
+
+void Shell::drawAnnotPropsDialog()
+{
+    Ui& ui = *m_ui;
+    const D2D_RECT_F& r = m_dialog.rect;
+    bool closed = false;
+    const float y0 = dialogHeader(ui, m_theme, r, L"Comment properties", closed);
+    if (closed) { closeDialog(); return; }
+    const float x = r.left + 24, w = Ui::width(r) - 48;
+    float y = y0;
+    auto field = [&](const char* id, const wchar_t* label, std::wstring& value, const wchar_t* hint) {
+        ui.text(label, Ui::rect(x, y, w, 18), 12.0f, m_theme.textSecondary, false, DWRITE_TEXT_ALIGNMENT_LEADING);
+        ui.textField(id, Ui::rect(x, y + 20, w, 30), value, hint);
+        y += 56;
+    };
+    if (!m_ui->isFocused("apauthor")) m_ui->focus("apauthor");
+    field("apauthor", L"Author", m_apAuthor, L"");
+    field("apsubject", L"Subject", m_apSubject, L"");
+    field("apopacity", L"Opacity (0\u20131)", m_apOpacity, L"1");
+    field("apcolor", L"Colour as RRGGBB (blank = none)", m_apColor, L"FFD23F");
+    m_apHidden = prefSwitch(ui, m_theme, "aphid", x, y, w, L"Hidden", L"Hidden comments do not print", m_apHidden);
+    const int button = dialogButtons(ui, m_theme, r, L"Apply", L"Cancel");
+    if (button == 2) { closeDialog(); return; }
+    if (button == 1) {
+        DocumentTab* tab = activeTab();
+        if (!tab || !tab->document) { closeDialog(); return; }
+        const Document::AnnotRef ref = m_propAnnot;
+        const std::string author = util::wideToUtf8(m_apAuthor);
+        const std::string subject = util::wideToUtf8(m_apSubject);
+        float opacity = 1.0f;
+        swscanf_s(m_apOpacity.c_str(), L"%f", &opacity);
+        opacity = std::clamp(opacity, 0.0f, 1.0f);
+        unsigned int hex = 0;
+        const bool hasColor = !m_apColor.empty() && swscanf_s(m_apColor.c_str(), L"%x", &hex) == 1;
+        const float rgb[3] = { static_cast<float>((hex >> 16) & 0xFF) / 255.0f,
+                               static_cast<float>((hex >> 8) & 0xFF) / 255.0f,
+                               static_cast<float>(hex & 0xFF) / 255.0f };
+        const bool hidden = m_apHidden;
+        if (applyPageEdit(*tab, "Comment properties", Document::Right::Annotate,
+                          [ref, author, subject, opacity, hasColor, rgb, hidden](Document& doc) {
+                              doc.setAnnotationAuthor(ref, author);
+                              doc.setAnnotationSubject(ref, subject);
+                              doc.setAnnotationOpacity(ref, opacity);
+                              doc.setAnnotationColor(ref, hasColor, rgb);
+                              doc.setAnnotationHidden(ref, hidden);
+                          }))
+            toast(L"Comment properties updated.");
+        closeDialog();
+    }
+}
+
+void Shell::drawAttachmentDescDialog()
+{
+    Ui& ui = *m_ui;
+    const D2D_RECT_F& r = m_dialog.rect;
+    bool closed = false;
+    const float y0 = dialogHeader(ui, m_theme, r, L"Attachment description", closed);
+    if (closed) { closeDialog(); return; }
+    ui.text(L"Description shown for this attachment:", Ui::rect(r.left + 24, y0, Ui::width(r) - 48, 22), 12.5f, m_theme.text, false, DWRITE_TEXT_ALIGNMENT_LEADING);
+    if (!m_ui->isFocused("attdesc")) m_ui->focus("attdesc");
+    const bool enter = ui.textField("attdesc", Ui::rect(r.left + 24, y0 + 28, Ui::width(r) - 48, 32), m_dialog.field1, L"Description");
+    const int button = dialogButtons(ui, m_theme, r, L"Save", L"Cancel");
+    if (button == 2) { closeDialog(); return; }
+    if (enter || button == 1) {
+        DocumentTab* tab = activeTab();
+        if (tab && tab->document) {
+            const std::string key = util::wideToUtf8(m_attKey);
+            const std::string desc = util::wideToUtf8(m_dialog.field1);
+            if (applyPageEdit(*tab, "Attachment description", Document::Right::Modify,
+                              [key, desc](Document& doc) { doc.setAttachmentDescription(key, desc); }))
+                toast(L"Description saved.");
+        }
+        closeDialog();
+    }
+}
+
+void Shell::drawNewTextDocDialog()
+{
+    Ui& ui = *m_ui;
+    const D2D_RECT_F& r = m_dialog.rect;
+    bool closed = false;
+    const float y0 = dialogHeader(ui, m_theme, r, L"New PDF from text", closed);
+    if (closed) { closeDialog(); return; }
+    ui.text(L"Text to typeset on the first page (wrapped at the margins):", Ui::rect(r.left + 24, y0, Ui::width(r) - 48, 22), 12.5f, m_theme.text, false, DWRITE_TEXT_ALIGNMENT_LEADING);
+    if (!m_ui->isFocused("newtext")) m_ui->focus("newtext");
+    const bool enter = ui.textField("newtext", Ui::rect(r.left + 24, y0 + 28, Ui::width(r) - 48, 120), m_dialog.field1, L"Type or paste text here");
+    const int button = dialogButtons(ui, m_theme, r, L"Create", L"Cancel");
+    if (button == 2) { closeDialog(); return; }
+    if (enter || button == 1) {
+        if (m_dialog.field1.empty()) { toast(L"Enter some text first."); return; }
+        try {
+            auto doc = Document::fromText(util::wideToUtf8(m_dialog.field1));
+            closeDialog();
+            openDocumentTab(std::move(doc), L"Untitled text", L"", 0);
+        } catch (const std::exception& e) {
+            toast(util::fromUtf8(e.what()));
+        }
+    }
+}
+
+void Shell::drawFillTextDialog()
+{
+    Ui& ui = *m_ui;
+    const D2D_RECT_F& r = m_dialog.rect;
+    bool closed = false;
+    const float y0 = dialogHeader(ui, m_theme, r, L"Fill & Sign text", closed);
+    if (closed) { closeDialog(); return; }
+    ui.text(L"Text to place at the centre of the current page:", Ui::rect(r.left + 24, y0, Ui::width(r) - 48, 22), 12.5f, m_theme.text, false, DWRITE_TEXT_ALIGNMENT_LEADING);
+    if (!m_ui->isFocused("filltext")) m_ui->focus("filltext");
+    const bool enter = ui.textField("filltext", Ui::rect(r.left + 24, y0 + 28, Ui::width(r) - 48, 32), m_fillText, L"Text");
+    const int button = dialogButtons(ui, m_theme, r, L"Place text", L"Cancel");
+    if (button == 2) { closeDialog(); return; }
+    if (enter || button == 1) {
+        if (m_fillText.empty()) { toast(L"Enter the text to place."); return; }
+        closeDialog();
+        placeFillSign("text", m_fillText);
+    }
+}
+
+void Shell::drawPrinterMarksDialog()
+{
+    Ui& ui = *m_ui;
+    const D2D_RECT_F& r = m_dialog.rect;
+    bool closed = false;
+    const float y0 = dialogHeader(ui, m_theme, r, L"Printer marks", closed);
+    if (closed) { closeDialog(); return; }
+    const float x = r.left + 24, w = Ui::width(r) - 48;
+    float y = y0;
+    ui.text(L"Margin (pt) grown around every page:", Ui::rect(x, y, w, 18), 12.0f, m_theme.textSecondary, false, DWRITE_TEXT_ALIGNMENT_LEADING);
+    if (!m_ui->isFocused("pmmargin")) m_ui->focus("pmmargin");
+    ui.textField("pmmargin", Ui::rect(x, y + 20, w, 30), m_pmMargin, L"36");
+    y += 58;
+    const float half = (w - 12) * 0.5f;
+    m_pmCrop = prefSwitch(ui, m_theme, "pmcrop", x, y, half, L"Crop marks", L"", m_pmCrop);
+    m_pmReg = prefSwitch(ui, m_theme, "pmreg", x + half + 12, y, half, L"Registration", L"", m_pmReg); y += 50;
+    m_pmBars = prefSwitch(ui, m_theme, "pmbars", x, y, half, L"Colour bars", L"", m_pmBars);
+    m_pmInfo = prefSwitch(ui, m_theme, "pminfo", x + half + 12, y, half, L"Info text", L"", m_pmInfo); y += 50;
+    const int button = dialogButtons(ui, m_theme, r, L"Add marks", L"Cancel");
+    if (button == 2) { closeDialog(); return; }
+    if (button == 1) {
+        DocumentTab* tab = activeTab();
+        if (!tab || !tab->document) { closeDialog(); return; }
+        Document::PrinterMarksSpec spec;
+        float margin = 36.0f;
+        swscanf_s(m_pmMargin.c_str(), L"%f", &margin);
+        spec.margin = std::max(0.0f, margin);
+        spec.cropMarks = m_pmCrop;
+        spec.registration = m_pmReg;
+        spec.colourBars = m_pmBars;
+        spec.infoText = m_pmInfo;
+        if (applyPageEdit(*tab, "Add printer marks", Document::Right::Modify,
+                          [spec](Document& doc) { doc.addPrinterMarks(spec); }))
+            toast(L"Printer marks added. Save to keep them.");
+        closeDialog();
+    }
+}
+
+void Shell::drawRedactOptionsDialog()
+{
+    Ui& ui = *m_ui;
+    const D2D_RECT_F& r = m_dialog.rect;
+    bool closed = false;
+    const float y0 = dialogHeader(ui, m_theme, r, L"Redaction options", closed);
+    if (closed) { closeDialog(); return; }
+    const float x = r.left + 24, w = Ui::width(r) - 48;
+    float y = y0;
+    const PrefOption images[] = { { L"None", nullptr }, { L"Pixelize", nullptr }, { L"Remove", nullptr } };
+    m_redactImage = prefSegmented(ui, m_theme, "redimage", x, y, w, L"Images touched by a redaction", L"", images, 3, m_redactImage); y += 50;
+    const PrefOption lines[] = { { L"None", nullptr }, { L"Remove if touched", nullptr } };
+    m_redactLine = prefSegmented(ui, m_theme, "redline", x, y, w, L"Line art touched", L"", lines, 2, m_redactLine); y += 50;
+    m_redactBlack = prefSwitch(ui, m_theme, "redblack", x, y, w, L"Paint black boxes", L"Off keeps the mark's interior colour", m_redactBlack); y += 50;
+    m_redactText = prefSwitch(ui, m_theme, "redtext", x, y, w, L"Remove the text under the marks", L"", m_redactText); y += 50;
+    const int button = dialogButtons(ui, m_theme, r, L"Apply redactions", L"Cancel");
+    if (button == 2) { closeDialog(); return; }
+    if (button == 1) {
+        DocumentTab* tab = activeTab();
+        if (!tab || !tab->document) { closeDialog(); return; }
+        Document::RedactOptions opts;
+        opts.blackBoxes = m_redactBlack;
+        opts.imageMethod = m_redactImage;
+        opts.lineArt = m_redactLine;
+        opts.removeText = m_redactText;
+        int marks = -1;
+        if (applyPageEdit(*tab, "Apply redactions", Document::Right::Modify,
+                          [&marks, opts](Document& doc) { marks = doc.applyRedactions(opts); }) && marks >= 0)
+            toast(util::format(L"Applied %d redaction%s.", marks, marks == 1 ? L"" : L"s"));
+        closeDialog();
+    }
+}
+
+// ---- build 33 shared actions --------------------------------------------------------------------------------
+
+void Shell::showReport(const std::wstring& title, std::vector<std::wstring> lines)
+{
+    m_reportTitle = title;
+    m_reportLines = std::move(lines);
+    m_reportScroll = 0.0f;
+    openDialog(DialogKind::Report);
+}
+
+bool Shell::saveExport(const std::vector<uint8_t>& bytes, const wchar_t* title, const wchar_t* filter, const wchar_t* defExt)
+{
+    std::wstring dest;
+    std::wstring suggest;
+    if (const DocumentTab* tab = activeTab())
+        suggest = tab->title;
+    if (!pickSavePath(dest, title, filter, defExt, suggest))
+        return false;
+    if (!writeAllBytes(dest, bytes)) {
+        toast(L"Could not write that file.");
+        return false;
+    }
+    toast(util::format(L"Saved %s", util::fileNamePart(dest).c_str()));
+    return true;
+}
+
+bool Shell::saveOptimizedCopy(DocumentTab& tab, int imageDpi, bool downsample)
+{
+    Document::OptimizeResult res;
+    try {
+        res = tab.document->optimizePdf(imageDpi, downsample);
+    } catch (const std::exception& e) {
+        toast(util::fromUtf8(e.what()));
+        return false;
+    }
+    if (res.bytes.empty()) {
+        toast(L"Optimization produced no output.");
+        return false;
+    }
+    const bool signedDoc = tab.document->isSigned();
+    if (!saveExport(res.bytes, L"Save optimized PDF", L"*.pdf", L"pdf"))
+        return false;
+    toast(util::format(L"Optimized: %s KB \u2192 %s KB (%d image%s rewritten).%s",
+                       std::to_wstring(res.before / 1024).c_str(), std::to_wstring(res.after / 1024).c_str(),
+                       res.imagesRewritten, res.imagesRewritten == 1 ? L"" : L"s",
+                       signedDoc ? L" Note: a rewritten copy does not carry the signature." : L""));
+    return true;
+}
+
+void Shell::placeFillSign(const char* kind, const std::wstring& text)
+{
+    DocumentTab* tab = activeTab();
+    if (!tab || !tab->document)
+        return;
+    const int page = tab->page;
+    const auto rect = centeredRect(*tab, 220.0f, 28.0f);
+    const std::string body = util::wideToUtf8(text);
+    const std::string k = kind;
+    if (applyPageEdit(*tab, "Fill & Sign", Document::Right::Annotate,
+                      [page, rect, k, body](Document& doc) { doc.addFillSignMark(page, rect, k, body); }))
+        toast(L"Mark placed on the page.");
+}
+
+void Shell::checkForUpdates()
+{
+    toast(L"Checking for updates\u2026");
+    std::string json;
+    HINTERNET net = InternetOpenW(L"PDFbin", INTERNET_OPEN_TYPE_PRECONFIG, nullptr, nullptr, 0);
+    if (net) {
+        HINTERNET conn = InternetConnectW(net, L"api.github.com", INTERNET_DEFAULT_HTTPS_PORT, nullptr, nullptr, INTERNET_SERVICE_HTTP, 0, 0);
+        if (conn) {
+            const wchar_t* accept[] = { L"application/vnd.github+json", nullptr };
+            HINTERNET req = HttpOpenRequestW(conn, L"GET", L"/repos/henry10334/PDFbin/releases/latest", nullptr, nullptr, accept,
+                                             INTERNET_FLAG_SECURE | INTERNET_FLAG_RELOAD, 0);
+            if (req) {
+                if (HttpSendRequestW(req, nullptr, 0, nullptr, 0)) {
+                    char buf[4096];
+                    DWORD got = 0;
+                    while (InternetReadFile(req, buf, sizeof buf, &got) && got > 0)
+                        json.append(buf, got);
+                }
+                InternetCloseHandle(req);
+            }
+            InternetCloseHandle(conn);
+        }
+        InternetCloseHandle(net);
+    }
+    if (json.empty()) {
+        toast(L"Could not check for updates (no network connection).");
+        return;
+    }
+    const std::string latest = Document::latestVersionFromReleaseJson(json);
+    if (latest.empty()) {
+        toast(L"Could not check for updates right now.");
+        return;
+    }
+    if (Document::versionIsNewer(latest, PDFBIN_VERSION_FULL_STRING)) {
+        toast(util::format(L"PDFbin %s is available.", util::fromUtf8(latest).c_str()));
+        ShellExecuteW(m_hwnd, L"open", L"https://github.com/henry10334/PDFbin/releases/latest", nullptr, nullptr, SW_SHOWNORMAL);
+    } else {
+        toast(util::format(L"You're up to date (PDFbin %s).", util::fromUtf8(PDFBIN_VERSION_FULL_STRING).c_str()));
+    }
+}
+
+void Shell::openInFolder(const std::wstring& folder)
+{
+    // The Home view's pinned folders: browse that folder in the standard open dialog.
+    IFileOpenDialog* dialog = nullptr;
+    if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dialog))))
+        return;
+    dialog->SetTitle(L"Open file");
+    DWORD options = 0;
+    if (SUCCEEDED(dialog->GetOptions(&options)))
+        dialog->SetOptions(options | FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST);
+    IShellItem* folderItem = nullptr;
+    if (SUCCEEDED(SHCreateItemFromParsingName(folder.c_str(), nullptr, IID_PPV_ARGS(&folderItem)))) {
+        dialog->SetFolder(folderItem);
+        folderItem->Release();
+    }
+    if (SUCCEEDED(dialog->Show(m_hwnd))) {
+        IShellItem* item = nullptr;
+        if (SUCCEEDED(dialog->GetResult(&item)) && item) {
+            PWSTR path = nullptr;
+            if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &path)) && path) {
+                openPath(path);
+                CoTaskMemFree(path);
+            }
+            item->Release();
+        }
+    }
+    dialog->Release();
+}
+
+bool Shell::pickFilesFiltered(std::vector<std::wstring>& out, const wchar_t* title, const wchar_t* filter)
+{
+    out.clear();
+    IFileOpenDialog* dialog = nullptr;
+    if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dialog))))
+        return false;
+    DWORD flags = 0;
+    dialog->GetOptions(&flags);
+    dialog->SetOptions(flags | FOS_ALLOWMULTISELECT | FOS_FILEMUSTEXIST | FOS_PATHMUSTEXIST);
+    COMDLG_FILTERSPEC spec[] = { { title, filter } };
+    dialog->SetFileTypes(1, spec);
+    dialog->SetTitle(title);
+    bool ok = false;
+    if (SUCCEEDED(dialog->Show(m_hwnd))) {
+        IShellItemArray* items = nullptr;
+        if (SUCCEEDED(dialog->GetResults(&items)) && items) {
+            DWORD count = 0;
+            if (SUCCEEDED(items->GetCount(&count))) {
+                for (DWORD i = 0; i < count; ++i) {
+                    IShellItem* item = nullptr;
+                    if (FAILED(items->GetItemAt(i, &item)) || !item)
+                        continue;
+                    PWSTR name = nullptr;
+                    if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &name)) && name) {
+                        out.push_back(name);
+                        CoTaskMemFree(name);
+                    }
+                    item->Release();
+                }
+            }
+            items->Release();
+            ok = !out.empty();
+        }
+    }
+    dialog->Release();
+    return ok;
+}
+
+
+void Shell::drawRecolorTextDialog()
+{
+    Ui& ui = *m_ui;
+    const D2D_RECT_F& r = m_dialog.rect;
+    bool closed = false;
+    const float y0 = dialogHeader(ui, m_theme, r, L"Recolor selected text", closed);
+    if (closed) { closeDialog(); return; }
+    ui.text(L"New colour as RRGGBB (for example FF0000 is red):", Ui::rect(r.left + 24, y0, Ui::width(r) - 48, 22), 12.5f, m_theme.text, false, DWRITE_TEXT_ALIGNMENT_LEADING);
+    if (!m_ui->isFocused("recolor")) m_ui->focus("recolor");
+    const bool enter = ui.textField("recolor", Ui::rect(r.left + 24, y0 + 28, Ui::width(r) - 48, 32), m_dialog.field1, L"FF0000");
+    const int button = dialogButtons(ui, m_theme, r, L"Recolor", L"Cancel");
+    if (button == 2) { closeDialog(); return; }
+    if (enter || button == 1) {
+        DocumentTab* tab = activeTab();
+        if (!tab || !tab->document || !tab->selection) { closeDialog(); return; }
+        unsigned int hex = 0;
+        if (swscanf_s(m_dialog.field1.c_str(), L"%x", &hex) != 1) { toast(L"Enter a colour as six hex digits (RRGGBB)."); return; }
+        const float rgb[3] = { static_cast<float>((hex >> 16) & 0xFF) / 255.0f,
+                               static_cast<float>((hex >> 8) & 0xFF) / 255.0f,
+                               static_cast<float>(hex & 0xFF) / 255.0f };
+        // The union of the selected glyphs' boxes, per page (the engine recolours a rect).
+        const TextSelection& sel = *tab->selection;
+        std::vector<std::pair<int, std::array<float, 4>>> rects;
+        auto addGlyph = [&](int page, const text::TextGlyph& g) {
+            for (auto& pr : rects) {
+                if (pr.first == page) {
+                    pr.second[0] = std::min(pr.second[0], g.x0);
+                    pr.second[1] = std::min(pr.second[1], g.y0);
+                    pr.second[2] = std::max(pr.second[2], g.x1);
+                    pr.second[3] = std::max(pr.second[3], g.y1);
+                    return;
+                }
+            }
+            rects.push_back({ page, { g.x0, g.y0, g.x1, g.y1 } });
+        };
+        if (sel.column) {
+            const float x0 = std::min(sel.fromX, sel.toX), x1 = std::max(sel.fromX, sel.toX);
+            if (const auto layer = tab->document->textLayer(sel.page))
+                for (const text::TextGlyph& g : layer->glyphs) {
+                    const float cx = (g.x0 + g.x1) * 0.5f;
+                    if (cx >= x0 && cx <= x1)
+                        addGlyph(sel.page, g);
+                }
+        } else {
+            const int firstPage = std::min(sel.page, sel.headPage), lastPage = std::max(sel.page, sel.headPage);
+            for (int p = firstPage; p <= lastPage; ++p) {
+                const auto layer = tab->document->textLayer(p);
+                if (!layer)
+                    continue;
+                const auto& glyphs = layer->glyphs;
+                size_t a = 0, b = glyphs.size();
+                if (p == sel.page)
+                    a = static_cast<size_t>(std::clamp(sel.anchor, 0, static_cast<int>(glyphs.size())));
+                if (p == sel.headPage)
+                    b = static_cast<size_t>(std::clamp(sel.head + 1, 0, static_cast<int>(glyphs.size())));
+                for (size_t i = a; i < b && i < glyphs.size(); ++i)
+                    addGlyph(p, glyphs[i]);
+            }
+        }
+        if (rects.empty()) {
+            toast(L"The selection has no text to recolor.");
+            return;
+        }
+        int total = 0;
+        applyPageEdit(*tab, "Recolor text", Document::Right::Modify,
+                      [&total, rects, rgb](Document& doc) {
+                          for (const auto& pr : rects)
+                              total += doc.recolorText(pr.first, pr.second, rgb);
+                      });
+        if (total > 0)
+            toast(util::format(L"Recolored %d glyph%s.", total, total == 1 ? L"" : L"s"));
+        closeDialog();
+    }
+}
+
+void Shell::combinePathsIntoTab(const std::vector<std::wstring>& paths, const wchar_t* title)
+{
+    std::vector<std::unique_ptr<Document>> docs;
+    std::vector<Document::CombineSource> sources;
+    try {
+        for (const std::wstring& p : paths) {
+            docs.push_back(Document::fromFile(p));
+            sources.push_back({ util::wideToUtf8(util::fileNamePart(p)), docs.back().get(), {} });
+        }
+        auto combined = Document::combine(sources);
+        openDocumentTab(std::move(combined), title, L"", 0);
+    } catch (const std::exception& e) {
+        toast(util::fromUtf8(e.what()));
+    }
+}
+
+void Shell::insertDocumentIntoActive(std::unique_ptr<Document> src, const std::wstring& title)
+{
+    if (!src)
+        return;
+    if (DocumentTab* tab = activeTab(); tab && tab->document) {
+        const int at = tab->document->pageCount();
+        const std::string t = util::wideToUtf8(title);
+        applyPageEdit(*tab, "Insert pages", Document::Right::Assemble,
+                      [&src, at, t](Document& doc) {
+                          doc.insertPagesFrom(*src, {}, at, Document::FieldConflicts::Rename, t);
+                      });
+    } else {
+        openDocumentTab(std::move(src), title, L"", 0);
+    }
+}
+
+void Shell::insertImagesIntoActive(const std::vector<std::wstring>& paths)
+{
+    try {
+        auto doc = Document::fromImages(paths);
+        insertDocumentIntoActive(std::move(doc), paths.size() == 1 ? util::fileNamePart(paths.front()) : L"Images");
+    } catch (const std::exception& e) {
+        toast(util::fromUtf8(e.what()));
+    }
+}
+
 void Shell::runOcr()
 {
     const std::string language = m_dialog.field1.empty() ? std::string("eng") : util::wideToUtf8(m_dialog.field1);
@@ -1589,6 +3446,15 @@ void Shell::eraseTab(size_t index)
     deleteRecoverySnapshot(recoveryId);
     writeRecoveryManifest();
 }
+
+
+
+// pdfcraft `sync_dirty`: the tab's modified marker follows the document's journal against the
+// last saved position. Every command that can change the document calls this afterwards.
+// A tab whose base is not a file (recovery snapshot, OCR copy) counts as modified until it is
+// saved, its journal notwithstanding: tabUnsaved is what the close guard asks.
+
+
 
 void Shell::closeTab(size_t index)
 {
@@ -2101,46 +3967,78 @@ bool Shell::commandNeedsDocument(CommandId id) const noexcept
     // pdfcraft's `Needs`: Document (the view, the pages, finding, the tools over a page),
     // Copying, Modification, Assembly, Annotate and TwoPageView all need a document open.
     switch (id) {
-    case CommandId::FileSave: case CommandId::FileSaveAs: case CommandId::FileRevert: case CommandId::FileClose:
-    case CommandId::FileCloseAll: case CommandId::FileProperties: case CommandId::FileWordCount: case CommandId::FilePrint:
-    case CommandId::EditUndo: case CommandId::EditRedo: case CommandId::EditCopy: case CommandId::EditCopyComment:
-    case CommandId::EditPasteComment: case CommandId::EditFind: case CommandId::EditReplace: case CommandId::EditAdvancedSearch:
-    case CommandId::EditColumnSelect: case CommandId::EditSnapshot: case CommandId::EditAttach: case CommandId::EditClearForm:
-    case CommandId::ViewZoomFitVisible: case CommandId::ViewZoomMarquee: case CommandId::ViewRotateCw: case CommandId::ViewRotateCcw:
-    case CommandId::ViewZoomActualSize: case CommandId::ViewZoomPageLevel: case CommandId::ViewZoomFitWidth: case CommandId::ViewZoomFitHeight:
-    case CommandId::ViewFirstPage: case CommandId::ViewLastPage: case CommandId::ViewBookmarks: case CommandId::ViewFocusPageInput:
-    case CommandId::ViewDisplaySingle: case CommandId::ViewDisplayTwoUp: case CommandId::ViewDisplayContinuous: case CommandId::ViewDisplayGaps:
+        case CommandId::FileSave: case CommandId::FileSaveAs: case CommandId::FileRevert:
+    case CommandId::FileClose: case CommandId::FileCloseAll: case CommandId::FileProperties:
+    case CommandId::FileWordCount: case CommandId::FilePrint: case CommandId::EditUndo:
+    case CommandId::EditRedo: case CommandId::EditCopy: case CommandId::EditCopyComment:
+    case CommandId::EditPasteComment: case CommandId::EditFind: case CommandId::EditReplace:
+    case CommandId::EditAdvancedSearch: case CommandId::EditColumnSelect: case CommandId::EditSnapshot:
+    case CommandId::EditAttach: case CommandId::EditClearForm: case CommandId::ViewZoomFitVisible:
+    case CommandId::ViewZoomMarquee: case CommandId::ViewRotateCw: case CommandId::ViewRotateCcw:
+    case CommandId::ViewZoomActualSize: case CommandId::ViewZoomPageLevel: case CommandId::ViewZoomFitWidth:
+    case CommandId::ViewZoomFitHeight: case CommandId::ViewFirstPage: case CommandId::ViewLastPage:
+    case CommandId::ViewBookmarks: case CommandId::ViewFocusPageInput: case CommandId::ViewDisplaySingle:
+    case CommandId::ViewDisplayTwoUp: case CommandId::ViewDisplayContinuous: case CommandId::ViewDisplayGaps:
     case CommandId::ViewDisplayCover: case CommandId::ViewFitWidthScrolling: case CommandId::ViewFitOnePage:
-    case CommandId::ViewPageThumbnails: case CommandId::ViewSplit: case CommandId::ViewCommentsList: case CommandId::ViewFormFields:
-    case CommandId::ViewDockReset: case CommandId::ViewNextPage: case CommandId::ViewPreviousPage: case CommandId::ViewZoomIn:
-    case CommandId::ViewZoomOut: case CommandId::ViewFitToggle:
-    case CommandId::PagesOrganize: case CommandId::PagesInsertBlank: case CommandId::PagesInsert: case CommandId::PagesReplace:
-    case CommandId::PagesExtract: case CommandId::PagesSplit: case CommandId::PagesDuplicate: case CommandId::PagesDelete:
-    case CommandId::PagesRotate: case CommandId::PagesRotateBack: case CommandId::PagesRotateDialog: case CommandId::PagesReverse:
-    case CommandId::PagesCrop: case CommandId::PagesBoxes: case CommandId::PagesNumber: case CommandId::PagesProperties:
-    case CommandId::PagesBookmarkAdd: case CommandId::PagesBookmarkFromStructure: case CommandId::PagesBookmarkFromTextStyles:
-    case CommandId::SignChangeSignature: case CommandId::SignChangeInitials: case CommandId::SignRemoveSignature: case CommandId::SignRemoveInitials:
-    case CommandId::SignDigital: case CommandId::SignCertify: case CommandId::SignCertifyInvisible: case CommandId::SignAddField:
-    case CommandId::SignValidate: case CommandId::SignPanel:
+    case CommandId::ViewPageThumbnails: case CommandId::ViewSplit: case CommandId::ViewCommentsList:
+    case CommandId::ViewFormFields: case CommandId::ViewDockReset: case CommandId::ViewNextPage:
+    case CommandId::ViewPreviousPage: case CommandId::ViewZoomIn: case CommandId::ViewZoomOut:
+    case CommandId::ViewFitToggle: case CommandId::PagesOrganize: case CommandId::PagesInsertBlank:
+    case CommandId::PagesInsert: case CommandId::PagesReplace: case CommandId::PagesExtract:
+    case CommandId::PagesSplit: case CommandId::PagesDuplicate: case CommandId::PagesDelete:
+    case CommandId::PagesRotate: case CommandId::PagesRotateBack: case CommandId::PagesRotateDialog:
+    case CommandId::PagesReverse: case CommandId::PagesCrop: case CommandId::PagesBoxes:
+    case CommandId::PagesNumber: case CommandId::PagesProperties: case CommandId::PagesBookmarkAdd:
+    case CommandId::PagesBookmarkFromStructure: case CommandId::PagesBookmarkFromTextStyles: case CommandId::SignChangeSignature:
+    case CommandId::SignChangeInitials: case CommandId::SignRemoveSignature: case CommandId::SignRemoveInitials:
+    case CommandId::SignDigital: case CommandId::SignCertify: case CommandId::SignCertifyInvisible:
+    case CommandId::SignAddField: case CommandId::SignValidate: case CommandId::SignPanel:
     case CommandId::ToolSelect: case CommandId::ToolHand: case CommandId::ToolEditText:
-    case CommandId::EditHeaderFooter: case CommandId::EditWatermark:
-    case CommandId::EditBackground: case CommandId::EditBates:
-    case CommandId::ViewAttachments: case CommandId::ViewLayers: case CommandId::ViewSignatures:
-    case CommandId::EditCreateLinks: case CommandId::EditRemoveLinks:
+    case CommandId::EditHeaderFooter: case CommandId::EditWatermark: case CommandId::EditBackground:
+    case CommandId::EditBates: case CommandId::ViewAttachments: case CommandId::ViewLayers:
+    case CommandId::ViewSignatures: case CommandId::EditCreateLinks: case CommandId::EditRemoveLinks:
     case CommandId::ToolComment: case CommandId::ToolHighlightMark: case CommandId::ToolDrawRect:
     case CommandId::ToolDrawOval: case CommandId::ToolDrawLine: case CommandId::ToolDrawArrow:
-    case CommandId::ToolDrawInk: case CommandId::ToolFreeText:
-    case CommandId::AnnotFlatten: case CommandId::AnnotExportXfdf: case CommandId::AnnotImportXfdf:
-    case CommandId::AnnotSummary: case CommandId::RedactMarkText: case CommandId::RedactApply:
-    case CommandId::RedactClear: case CommandId::RedactSanitize: case CommandId::RedactRemoveHidden:
-    case CommandId::RedactAudit:
-    case CommandId::ScanRecognize: case CommandId::ScanEnhanceScanned:
+    case CommandId::ToolDrawInk: case CommandId::ToolFreeText: case CommandId::AnnotFlatten:
+    case CommandId::AnnotExportXfdf: case CommandId::AnnotImportXfdf: case CommandId::AnnotSummary:
+    case CommandId::RedactMarkText: case CommandId::RedactApply: case CommandId::RedactClear:
+    case CommandId::RedactSanitize: case CommandId::RedactRemoveHidden: case CommandId::RedactAudit:
+    case CommandId::ScanRecognize: case CommandId::ScanEnhanceScanned: case CommandId::ExportPng:
+    case CommandId::ExportJpeg: case CommandId::ExportAllImages: case CommandId::ExportText:
+    case CommandId::ExportMarkdown: case CommandId::ExportRtf: case CommandId::ExportDocx:
+    case CommandId::ExportOdt: case CommandId::ExportXhtml: case CommandId::ExportHtml:
+    case CommandId::ExportSvg: case CommandId::ExportPs: case CommandId::ExportPptx:
+    case CommandId::ProtectPassword: case CommandId::ProtectRemove: case CommandId::ProtectUnlockOwner:
+    case CommandId::OptimizeReduce: case CommandId::OptimizeAdvanced: case CommandId::EditAddImage:
+    case CommandId::EditAddLink: case CommandId::EditRecolorText: case CommandId::EditCopyAllText:
+    case CommandId::EditSaveImage: case CommandId::FillSignText: case CommandId::FillSignCheck:
+    case CommandId::FillSignCross: case CommandId::FillSignDot: case CommandId::FillSignLine:
+    case CommandId::FillSignDate: case CommandId::FillSignSignature: case CommandId::FillSignInitials:
+    case CommandId::ToolDrawCloud: case CommandId::ToolStamp: case CommandId::ToolRedactMark:
+    case CommandId::FormAddText: case CommandId::FormAddCheck: case CommandId::FormAddRadio:
+    case CommandId::FormAddCombo: case CommandId::FormAddList: case CommandId::FormAddButton:
+    case CommandId::FormAddImage: case CommandId::FormAddDate: case CommandId::FormImportData:
+    case CommandId::FormExportData: case CommandId::FormFlatten: case CommandId::FormDetect:
+    case CommandId::FormTabRow: case CommandId::FormTabColumn: case CommandId::FormTabStructure:
+    case CommandId::FormCalcOrder: case CommandId::FormFieldProps: case CommandId::FormXfaInfo:
+    case CommandId::MeasureDistance: case CommandId::MeasurePerimeter: case CommandId::MeasureArea:
+    case CommandId::MeasureScale: case CommandId::MeasureExport: case CommandId::MeasureInfo:
+    case CommandId::PdfACheck: case CommandId::PdfAConvert: case CommandId::PdfARemoveId:
+    case CommandId::PdfXRemoveId: case CommandId::PrinterMarksAdd: case CommandId::PrinterMarksRemove:
+    case CommandId::PrintReadiness: case CommandId::ConvertCmyk: case CommandId::FixHairlines:
+    case CommandId::ImposeBooklet: case CommandId::ImposeNUp: case CommandId::CompareFiles:
+    case CommandId::SpaceAudit: case CommandId::JavaScriptConsole: case CommandId::DocScripts:
+    case CommandId::Autotag: case CommandId::TagFields: case CommandId::AccessibilityCheck:
+    case CommandId::UntaggedCount: case CommandId::ReadingOptions: case CommandId::SetAltText:
+    case CommandId::TagsReport: case CommandId::Annots3d: case CommandId::SignClear:
+    case CommandId::PagesMove: case CommandId::InitialViewEdit: case CommandId::BookmarksExport:
+    case CommandId::BookmarksImport: case CommandId::RedactProperties: case CommandId::CombineFile:
+    case CommandId::PagesToggle: case CommandId::BookmarksToggle:
         return true;
     default:
         return false;
     }
 }
-
 void Shell::decorateMenuItem(ui::MenuItem& it)
 {
     // pdfcraft catalog.rs: a toggle or radio row shows its state; a row that needs a document is
@@ -2170,10 +4068,16 @@ void Shell::decorateMenuItem(ui::MenuItem& it)
     case CommandId::ViewPageThumbnails:   it.checked = m_rightPanelOpen && m_rightPanel == RightPanelKind::Pages; break;
     case CommandId::ViewCommentsList:     it.checked = m_rightPanelOpen && m_rightPanel == RightPanelKind::Comments; break;
     case CommandId::ViewFormFields:       it.checked = m_rightPanelOpen && m_rightPanel == RightPanelKind::Fields; break;
+    case CommandId::MeasureSnap:          it.checked = m_measureSnapOn; break;
     default: break;
     }
     if (commandNeedsDocument(it.command) && !doc)
         it.disabled = true;
+    if (doc && (it.command == CommandId::ProtectRemove || it.command == CommandId::ProtectUnlockOwner)) {
+        const auto sec = tab->document->security();   // nothing to remove/unlock when unprotected
+        if (sec.method.empty() && !sec.pending)
+            it.disabled = true;
+    }
     if (it.command == CommandId::EditUndo)
         it.disabled = !doc || !tab->document->canUndo();
     if (it.command == CommandId::EditRedo)
@@ -2497,14 +4401,11 @@ void Shell::runCommand(CommandId command)
         }
         break;
     case CommandId::RedactApply:
-        if (DocumentTab* tab = activeTab(); tab && tab->document) {
-            int marks = 0;
-            applyPageEdit(*tab, "Apply redactions", Document::Right::Modify,
-                          [&](Document& doc) { marks = doc.applyRedactions(); });
-            if (marks >= 0)
-                toast(util::format(L"Applied %d redaction%s.", marks, marks == 1 ? L"" : L"s"));
-            rebuildTabModel(*tab);
-        }
+    case CommandId::RedactProperties:
+        // Both open the options dialog (images / line art / black boxes / remove text);
+        // the redactions are applied from there, with the chosen options.
+        if (hasDocument())
+            openDialog(DialogKind::RedactOptionsD);
         break;
     case CommandId::RedactClear:
         if (DocumentTab* tab = activeTab(); tab && tab->document)
@@ -2842,6 +4743,1264 @@ void Shell::runCommand(CommandId command)
             applyPageEdit(*tab, "Reverse pages", Document::Right::Assemble, [all = std::move(all)](Document& doc) { doc.reversePages(all); });
         }
         break;
+    case CommandId::TabOpen:
+        openFile();
+        break;
+    case CommandId::TabClose:
+        if (hasDocument())
+            closeTab(m_active);
+        break;
+    case CommandId::TabSelect:
+        if (m_tabSelectIndex < m_tabs.size())
+            activateTab(m_tabSelectIndex);
+        break;
+    case CommandId::ToolGroup:
+        break;   // handled by executeMenuCommand, which carries the group id as its parameter
+    case CommandId::HomeOpen:
+        m_homeView = true;
+        break;
+    case CommandId::AppearanceCycle:
+        cycleTheme();
+        settingsChanged();
+        break;
+    case CommandId::SettingsOpen:
+        openDialog(DialogKind::Preferences);
+        break;
+    case CommandId::FileNewBlank: {
+        auto doc = Document::blank(612.0, 792.0, 1);
+        openDocumentTab(std::move(doc), L"Untitled", L"", 0);
+        break;
+    }
+    case CommandId::FileNewText:
+        m_dialog.field1.clear();
+        openDialog(DialogKind::NewTextDoc);
+        break;
+    case CommandId::FileNewFromFile: {
+        std::wstring path;
+        if (!pickFileAny(path, L"Create PDF from file"))
+            break;
+        try {
+            auto doc = Document::fromFile(path);
+            openDocumentTab(std::move(doc), util::fileNamePart(path), L"", 0);
+        } catch (const std::exception& e) {
+            toast(util::fromUtf8(e.what()));
+        }
+        break;
+    }
+    case CommandId::FileNewMultiple: {
+        std::vector<std::wstring> paths;
+        if (!pickPdfFiles(paths))
+            break;
+        if (paths.size() == 1)
+            openPath(paths.front());
+        else
+            combinePathsIntoTab(paths, L"Combined");
+        break;
+    }
+    case CommandId::FileNewImages: {
+        std::vector<std::wstring> paths;
+        if (!pickFilesFiltered(paths, L"Create PDF from images", L"*.png;*.jpg;*.jpeg;*.gif;*.bmp;*.tif;*.tiff;*.webp;*.jp2"))
+            break;
+        try {
+            auto doc = Document::fromImages(paths);
+            const std::wstring title = paths.size() == 1 ? util::fileNamePart(paths.front()) : L"Images";
+            openDocumentTab(std::move(doc), title, L"", 0);
+        } catch (const std::exception& e) {
+            toast(util::fromUtf8(e.what()));
+        }
+        break;
+    }
+    case CommandId::FileNewClipboard: {
+        const std::vector<uint8_t> bmp = clipboardImageBmp();
+        if (bmp.empty()) {
+            toast(L"There is no image on the clipboard.");
+            break;
+        }
+        try {
+            auto doc = Document::fromImageBytes(bmp, "Clipboard image");
+            openDocumentTab(std::move(doc), L"Clipboard image", L"", 0);
+        } catch (const std::exception& e) {
+            toast(util::fromUtf8(e.what()));
+        }
+        break;
+    }
+    case CommandId::FileOpenRecent:
+        if (m_recentFiles.empty())
+            toast(L"No recent files yet.");
+        else
+            openDialog(DialogKind::RecentFiles);
+        break;
+    case CommandId::FileClearRecent:
+        m_recentFiles.clear();
+        persistSettings();
+        toast(L"Recent files cleared.");
+        break;
+    case CommandId::FilePinFolder: {
+        std::wstring folder;
+        if (!pickFolder(folder))
+            break;
+        if (std::find(m_pinnedFolders.begin(), m_pinnedFolders.end(), folder) == m_pinnedFolders.end()) {
+            m_pinnedFolders.push_back(folder);
+            persistSettings();   // history.ini keeps the pinned folders across runs
+            toast(util::format(L"Pinned folder %s", folder.c_str()));
+        } else {
+            toast(L"That folder is already pinned.");
+        }
+        break;
+    }
+    case CommandId::CombineFile: {
+        DocumentTab* tab = activeTab();
+        if (!tab || !tab->document)
+            break;
+        std::wstring path;
+        if (!pickFileAny(path, L"Combine file"))
+            break;
+        try {
+            auto src = Document::fromFile(path);
+            const int at = tab->document->pageCount();
+            const std::string title = util::wideToUtf8(util::fileNamePart(path));
+            applyPageEdit(*tab, "Combine file", Document::Right::Assemble,
+                          [&src, at, title](Document& doc) {
+                              doc.insertPagesFrom(*src, {}, at, Document::FieldConflicts::Rename, title);
+                          });
+        } catch (const std::exception& e) {
+            toast(util::fromUtf8(e.what()));
+        }
+        break;
+    }
+    case CommandId::CombineMultiple: {
+        std::vector<std::wstring> paths;
+        if (pickPdfFiles(paths))
+            combinePathsIntoTab(paths, L"Combined files");
+        break;
+    }
+    case CommandId::CombineSeparate: {
+        std::vector<std::wstring> paths;
+        if (!pickPdfFiles(paths))
+            break;
+        for (const std::wstring& path : paths) {
+            try {
+                auto doc = Document::fromFile(path);
+                openDocumentTab(std::move(doc), util::fileNamePart(path), L"", 0);
+            } catch (const std::exception& e) {
+                toast(util::fromUtf8(e.what()));
+            }
+        }
+        break;
+    }
+    case CommandId::CombineImages: {
+        std::vector<std::wstring> paths;
+        if (!pickFilesFiltered(paths, L"Combine images", L"*.png;*.jpg;*.jpeg;*.gif;*.bmp;*.tif;*.tiff;*.webp;*.jp2"))
+            break;
+        insertImagesIntoActive(paths);
+        break;
+    }
+    case CommandId::CombineClipboard: {
+        const std::vector<uint8_t> bmp = clipboardImageBmp();
+        if (bmp.empty()) {
+            toast(L"There is no image on the clipboard.");
+            break;
+        }
+        try {
+            auto src = Document::fromImageBytes(bmp, "Clipboard image");
+            insertDocumentIntoActive(std::move(src), L"Clipboard image");
+        } catch (const std::exception& e) {
+            toast(util::fromUtf8(e.what()));
+        }
+        break;
+    }
+    case CommandId::OptimizeReduce: {
+        if (DocumentTab* tab = activeTab(); tab && tab->document)
+            saveOptimizedCopy(*tab, 150, true);
+        break;
+    }
+    case CommandId::OptimizeAdvanced:
+        if (hasDocument())
+            openDialog(DialogKind::Optimize);
+        break;
+    case CommandId::EditAdvancedSearch:
+        m_findOpen = true;
+        m_findReplaceExpanded = false;
+        m_ui->blur();
+        m_ui->focus("find");
+        break;
+    case CommandId::EditColumnSelect:
+        m_columnSelect = !m_columnSelect;
+        toast(util::format(L"Column selection %s. Drag over the text to select a column.", m_columnSelect ? L"on" : L"off"));
+        break;
+    case CommandId::EditCopyComment: {
+        DocumentTab* tab = activeTab();
+        if (!tab || !tab->document)
+            break;
+        const auto details = tab->document->annotationDetails();
+        const Document::AnnotDetail* pick = nullptr;
+        for (const auto& d : details)
+            if (d.ref.page == tab->page)
+                pick = &d;
+        if (!pick && !details.empty())
+            pick = &details.back();
+        if (!pick) {
+            toast(L"There is no comment to copy in this document.");
+            break;
+        }
+        Document::AnnotSpec spec;
+        spec.kind = Document::AnnotKind::Text;
+        spec.x0 = pick->x0; spec.y0 = pick->y0; spec.x1 = pick->x1; spec.y1 = pick->y1;
+        spec.contents = pick->contents;
+        spec.author = pick->author;
+        spec.subject = pick->subject;
+        spec.name = pick->name;
+        if (pick->hasColor) {
+            spec.hasColor = true;
+            spec.color[0] = pick->color[0]; spec.color[1] = pick->color[1]; spec.color[2] = pick->color[2];
+        }
+        spec.opacity = pick->opacity;
+        m_clipAnnot = spec;
+        toast(L"Comment copied. Edit > Paste comment places it on the current page.");
+        break;
+    }
+    case CommandId::EditPasteComment: {
+        DocumentTab* tab = activeTab();
+        if (!tab || !tab->document || !m_clipAnnot)
+            break;
+        Document::AnnotSpec spec = *m_clipAnnot;
+        const int page = tab->page;
+        const auto b = tab->document->pageBounds(page);
+        const float w = std::max(10.0f, spec.x1 - spec.x0), h = std::max(10.0f, spec.y1 - spec.y0);
+        spec.x0 = std::clamp(spec.x0 + 18.0f, static_cast<float>(b.x0), std::max(static_cast<float>(b.x0), static_cast<float>(b.x1) - w));
+        spec.y0 = std::clamp(spec.y0 + 18.0f, static_cast<float>(b.y0), std::max(static_cast<float>(b.y0), static_cast<float>(b.y1) - h));
+        spec.x1 = spec.x0 + w;
+        spec.y1 = spec.y0 + h;
+        applyPageEdit(*tab, "Paste comment", Document::Right::Annotate,
+                      [page, spec](Document& doc) { doc.addAnnotation(page, spec); });
+        break;
+    }
+    case CommandId::EditSnapshot: {
+        DocumentTab* tab = activeTab();
+        if (!tab || !tab->document)
+            break;
+        try {
+            const int page = tab->page;
+            const auto rect = tab->document->pageBounds(page);
+            const PageBitmap bmp = tab->document->renderRegion(page, rect, 2.0);
+            if (clipboardSetBitmap(bmp))
+                toast(L"Snapshot copied as an image.");
+            else
+                toast(L"Could not copy the snapshot.");
+        } catch (const std::exception& e) {
+            toast(util::fromUtf8(e.what()));
+        }
+        break;
+    }
+    case CommandId::EditAddImage: {
+        DocumentTab* tab = activeTab();
+        if (!tab || !tab->document)
+            break;
+        std::wstring path;
+        if (!pickFileAny(path, L"Add image"))
+            break;
+        std::vector<uint8_t> bytes;
+        if (!readAllBytes(path, bytes)) {
+            toast(L"Could not read that image.");
+            break;
+        }
+        const int page = tab->page;
+        const auto rect = centeredRect(*tab, 240.0f, 180.0f);
+        if (applyPageEdit(*tab, "Add image", Document::Right::Modify,
+                          [page, rect, bytes](Document& doc) { doc.addImage(page, rect, bytes, 1.0f); }))
+            toast(L"Image added at the centre of the page.");
+        break;
+    }
+    case CommandId::EditAddLink:
+        m_dialog.field1.clear();
+        m_dialog.field2.clear();
+        openDialog(DialogKind::AddLink);
+        break;
+    case CommandId::EditRecolorText:
+        if (hasDocument()) {
+            m_dialog.field1 = L"FF0000";
+            openDialog(DialogKind::RecolorText);
+        }
+        break;
+    case CommandId::EditCopyAllText: {
+        DocumentTab* tab = activeTab();
+        if (!tab || !tab->document)
+            break;
+        const std::wstring text = util::fromUtf8(tab->document->documentText());
+        const size_t bytes = (text.size() + 1) * sizeof(wchar_t);
+        if (HGLOBAL h = GlobalAlloc(GMEM_MOVEABLE, bytes)) {
+            void* dst = GlobalLock(h);
+            if (dst) {
+                std::memcpy(dst, text.c_str(), bytes);
+                GlobalUnlock(h);
+                if (OpenClipboard(m_hwnd)) {
+                    EmptyClipboard();
+                    SetClipboardData(CF_UNICODETEXT, h);
+                    CloseClipboard();
+                    toast(L"All text copied.");
+                } else {
+                    GlobalFree(h);
+                }
+            }
+        }
+        break;
+    }
+    case CommandId::EditSaveImage: {
+        DocumentTab* tab = activeTab();
+        if (!tab || !tab->document)
+            break;
+        try {
+            const auto images = tab->document->imagesOnPage(tab->page);
+            if (images.empty()) {
+                toast(L"No images on this page.");
+                break;
+            }
+            size_t best = 0;
+            float bestArea = -1.0f;
+            for (size_t i = 0; i < images.size(); ++i) {
+                const float area = (images[i].x1 - images[i].x0) * (images[i].y1 - images[i].y0);
+                if (area > bestArea) { bestArea = area; best = i; }
+            }
+            const std::vector<uint8_t> png = tab->document->imagePng(tab->page, static_cast<int>(best));
+            saveExport(png, L"Save embedded image", L"*.png", L"png");
+        } catch (const std::exception& e) {
+            toast(util::fromUtf8(e.what()));
+        }
+        break;
+    }
+    case CommandId::ViewRailLeft:
+        m_railOnRight = false;
+        break;
+    case CommandId::ViewRailRight:
+        m_railOnRight = true;
+        break;
+    case CommandId::PagesToggle:
+        showPanel(RightPanelKind::Pages);
+        break;
+    case CommandId::BookmarksToggle:
+        showPanel(RightPanelKind::Bookmarks);
+        break;
+    case CommandId::CommentsClose:
+        if (m_rightPanel == RightPanelKind::Comments)
+            m_rightPanelOpen = false;
+        break;
+    case CommandId::ViewZoomMarquee:
+        m_tool = Tool::Marquee;
+        toast(L"Drag a rectangle on the page to zoom into it.");
+        break;
+    case CommandId::PagesOrganize:
+        m_toolsPaneOpen = true;
+        if (const ToolGroup* g = toolGroup("organize")) {
+            m_selectedGroup = static_cast<int>(toolGroupIndex(g));
+            m_allToolsView = false;
+        }
+        showPanel(RightPanelKind::Pages);
+        break;
+    case CommandId::PagesInsert: {
+        DocumentTab* tab = activeTab();
+        if (!tab || !tab->document)
+            break;
+        std::wstring path;
+        if (!pickFileAny(path, L"Insert pages from file"))
+            break;
+        try {
+            auto src = Document::fromFile(path);
+            const int at = tab->page + 1;
+            const std::string title = util::wideToUtf8(util::fileNamePart(path));
+            applyPageEdit(*tab, "Insert pages", Document::Right::Assemble,
+                          [&src, at, title](Document& doc) {
+                              doc.insertPagesFrom(*src, {}, at, Document::FieldConflicts::Rename, title);
+                          });
+        } catch (const std::exception& e) {
+            toast(util::fromUtf8(e.what()));
+        }
+        break;
+    }
+    case CommandId::PagesReplace: {
+        DocumentTab* tab = activeTab();
+        if (!tab || !tab->document)
+            break;
+        std::wstring path;
+        if (!pickFileAny(path, L"Replace page from file"))
+            break;
+        try {
+            auto src = Document::fromFile(path);
+            const int page = tab->page;
+            const int srcPage = src->pageCount() > 0 ? std::min(page, src->pageCount() - 1) : 0;
+            if (applyPageEdit(*tab, "Replace page", Document::Right::Assemble,
+                              [&src, page, srcPage](Document& doc) { doc.replacePages({ page }, *src, { srcPage }); }))
+                toast(L"Page replaced (its links, comments and bookmarks stay).");
+        } catch (const std::exception& e) {
+            toast(util::fromUtf8(e.what()));
+        }
+        break;
+    }
+    case CommandId::PagesExtract:
+        m_dialog.field1.clear();
+        openDialog(DialogKind::ExtractPages);
+        break;
+    case CommandId::PagesSplit:
+        m_dialog.field1.clear();
+        m_dialog.field2.clear();
+        openDialog(DialogKind::SplitPages);
+        break;
+    case CommandId::PagesMove:
+        m_dialog.field1.clear();
+        m_dialog.field2.clear();
+        openDialog(DialogKind::PagesMove);
+        break;
+    case CommandId::PagesRotateDialog:
+        openDialog(DialogKind::RotatePages);
+        break;
+    case CommandId::PagesCrop:
+    case CommandId::PagesBoxes: {
+        if (command == CommandId::PagesCrop)
+            m_boxWhich = 1;   // Crop
+        if (DocumentTab* tab = activeTab(); tab && tab->document && tab->page >= 0 && tab->page < tab->document->pageCount()) {
+            const auto boxes = tab->document->pageBoxes();
+            if (tab->page < static_cast<int>(boxes.size())) {
+                const auto& b = boxes[static_cast<size_t>(tab->page)];
+                const std::array<double, 4>& box = m_boxWhich == 0 ? b.media : m_boxWhich == 1 ? b.crop
+                    : m_boxWhich == 2 ? b.bleed : m_boxWhich == 3 ? b.trim : b.art;
+                for (int i = 0; i < 4; ++i)
+                    m_boxV[i] = util::format(L"%.1f", box[static_cast<size_t>(i)]);
+                m_boxMode = 1;
+            }
+        }
+        openDialog(DialogKind::PageBoxes);
+        break;
+    }
+    case CommandId::PagesProperties: {
+        DocumentTab* tab = activeTab();
+        if (!tab || !tab->document)
+            break;
+        const int rot = tab->document->pageRotation(tab->page);
+        m_ppRotation = ((rot % 360) + 360) % 360 / 90;
+        const auto tr = tab->document->pageTransition(tab->page);
+        m_ppStyle = tr.transition ? util::fromUtf8(tr.transition->style) : std::wstring();
+        m_ppDuration = tr.transition ? util::format(L"%.1f", static_cast<double>(tr.transition->duration)) : L"1";
+        m_ppHorizontal = tr.transition ? tr.transition->horizontal : true;
+        m_ppInward = tr.transition ? tr.transition->inward : true;
+        openDialog(DialogKind::PageProperties);
+        break;
+    }
+    case CommandId::InitialViewEdit: {
+        DocumentTab* tab = activeTab();
+        if (!tab || !tab->document)
+            break;
+        const Document::InitialView v = tab->document->initialView();
+        m_ivNav = static_cast<int>(v.navigation);
+        m_ivLayout = static_cast<int>(v.layout);
+        m_ivMag = static_cast<int>(v.magnification.kind);
+        m_ivPercent = util::format(L"%.0f", v.magnification.percent);
+        m_ivPage = std::to_wstring(v.page + 1);
+        m_ivLanguage = util::fromUtf8(v.language);
+        m_ivFitWin = v.fitWindow;
+        m_ivCenter = v.centerWindow;
+        m_ivFull = v.fullScreen;
+        m_ivTitle = v.displayTitle;
+        m_ivHideMenu = v.hideMenubar;
+        m_ivHideToolbar = v.hideToolbar;
+        m_ivHideUI = v.hideWindowUI;
+        m_ivRtl = v.rightToLeft;
+        openDialog(DialogKind::InitialView);
+        break;
+    }
+    case CommandId::SignPanel:
+    case CommandId::SignValidate:
+        showPanel(RightPanelKind::Signatures);
+        break;
+    case CommandId::SignChangeSignature:
+    case CommandId::SignChangeInitials:
+        openDialog(DialogKind::SignStamp);
+        break;
+    case CommandId::SignRemoveSignature:
+    case CommandId::SignRemoveInitials: {
+        DocumentTab* tab = activeTab();
+        if (!tab || !tab->document)
+            break;
+        const std::string text = util::wideToUtf8(command == CommandId::SignRemoveSignature ? m_signText : m_initialsText);
+        if (text.empty()) {
+            toast(L"Set your signature first (Sign > Change signature\u2026).");
+            break;
+        }
+        std::vector<Document::AnnotRef> victims;
+        for (const auto& d : tab->document->annotationDetails())
+            if (d.contents == text)
+                victims.push_back(d.ref);
+        if (victims.empty()) {
+            toast(L"No placed signature stamps found.");
+            break;
+        }
+        // Highest page/index first, so deleting never shifts a victim still to come.
+        std::sort(victims.begin(), victims.end(), [](const Document::AnnotRef& a, const Document::AnnotRef& b) {
+            return a.page != b.page ? a.page > b.page : a.index > b.index;
+        });
+        const int n = static_cast<int>(victims.size());
+        applyPageEdit(*tab, "Remove signature stamps", Document::Right::Annotate,
+                      [victims](Document& doc) {
+                          for (const auto& ref : victims)
+                              doc.deleteAnnotation(ref);
+                      });
+        toast(util::format(L"Removed %d signature stamp%s.", n, n == 1 ? L"" : L"s"));
+        break;
+    }
+    case CommandId::SignDigital:
+    case CommandId::SignCertify:
+    case CommandId::SignCertifyInvisible: {
+        DocumentTab* tab = activeTab();
+        if (!tab || !tab->document)
+            break;
+        if (!tab->document->signingSupported()) {
+            toast(L"Digital signing is not available in this build: the OpenSSL PKCS#7 helper was not compiled in. See docs/MUPDF_INTEGRATION.md (thirdparty\\openssl).");
+            break;
+        }
+        m_signCertify = command != CommandId::SignDigital;
+        m_dialog.field2.clear();
+        if (m_signFieldName.empty()) {
+            for (const auto& s : tab->document->signatures())
+                if (!s.isSigned) {
+                    m_signFieldName = util::fromUtf8(s.name);
+                    break;
+                }
+        }
+        openDialog(DialogKind::Sign);
+        break;
+    }
+    case CommandId::SignAddField:
+        m_pendingFieldKind = Document::FieldKind::Signature;
+        m_pendingFieldName.clear();
+        m_pendingFieldOptions.clear();
+        openDialog(DialogKind::FieldAdd);
+        break;
+    case CommandId::SignClear: {
+        DocumentTab* tab = activeTab();
+        if (!tab || !tab->document)
+            break;
+        m_dialog.field1.clear();
+        for (const auto& s : tab->document->signatures())
+            if (s.isSigned) {
+                m_dialog.field1 = util::fromUtf8(s.name);
+                break;
+            }
+        openDialog(DialogKind::SignClear);
+        break;
+    }
+    case CommandId::FillSignText:
+        m_fillText.clear();
+        openDialog(DialogKind::FillText);
+        break;
+    case CommandId::FillSignCheck:
+        placeFillSign("check", L"");
+        break;
+    case CommandId::FillSignCross:
+        placeFillSign("cross", L"");
+        break;
+    case CommandId::FillSignDot:
+        placeFillSign("dot", L"");
+        break;
+    case CommandId::FillSignLine:
+        placeFillSign("line", L"");
+        break;
+    case CommandId::FillSignDate:
+        placeFillSign("date", L"");
+        break;
+    case CommandId::FillSignSignature:
+    case CommandId::FillSignInitials: {
+        DocumentTab* tab = activeTab();
+        if (!tab || !tab->document)
+            break;
+        const std::wstring& text = command == CommandId::FillSignSignature ? m_signText : m_initialsText;
+        if (text.empty()) {
+            openDialog(DialogKind::SignStamp);
+            toast(L"Enter your signature or initials first.");
+            break;
+        }
+        const int page = tab->page;
+        const auto rect = centeredRect(*tab, 220.0f, 36.0f);
+        const std::string body = util::wideToUtf8(text);
+        applyPageEdit(*tab, "Place signature", Document::Right::Annotate,
+                      [page, rect, body](Document& doc) {
+                          Document::AnnotSpec spec;
+                          spec.kind = Document::AnnotKind::FreeText;
+                          spec.x0 = rect[0]; spec.y0 = rect[1]; spec.x1 = rect[2]; spec.y1 = rect[3];
+                          spec.contents = body;
+                          spec.fontSize = 20.0;
+                          doc.addAnnotation(page, spec);
+                      });
+        break;
+    }
+    case CommandId::ToolDrawCloud:
+        m_tool = Tool::Cloud;
+        break;
+    case CommandId::ToolStamp:
+        openDialog(DialogKind::StampName);
+        break;
+    case CommandId::ToolRedactMark:
+        m_tool = Tool::RedactMark;
+        break;
+    case CommandId::ProtectPassword:
+        if (hasDocument())
+            openDialog(DialogKind::Protect);
+        break;
+    case CommandId::ProtectRemove:
+        if (DocumentTab* tab = activeTab(); tab && tab->document)
+            if (applyPageEdit(*tab, "Remove security", Document::Right::Security,
+                              [](Document& doc) { doc.removeSecurity(); }))
+                toast(L"Password security removed. Save to write the change.");
+        break;
+    case CommandId::ProtectUnlockOwner:
+        m_dialog.field1.clear();
+        if (hasDocument())
+            openDialog(DialogKind::UnlockOwner);
+        break;
+    case CommandId::ExportPng: {
+        if (DocumentTab* tab = activeTab(); tab && tab->document) {
+            try {
+                saveExport(tab->document->exportPageImage(tab->page, "png", 200), L"Export page image", L"*.png", L"png");
+            } catch (const std::exception& e) { toast(util::fromUtf8(e.what())); }
+        }
+        break;
+    }
+    case CommandId::ExportJpeg: {
+        if (DocumentTab* tab = activeTab(); tab && tab->document) {
+            try {
+                saveExport(tab->document->exportPageImage(tab->page, "jpeg", 200), L"Export page image", L"*.jpg", L"jpg");
+            } catch (const std::exception& e) { toast(util::fromUtf8(e.what())); }
+        }
+        break;
+    }
+    case CommandId::ExportAllImages: {
+        DocumentTab* tab = activeTab();
+        if (!tab || !tab->document)
+            break;
+        std::wstring folder;
+        if (!pickFolder(folder))
+            break;
+        try {
+            const auto images = tab->document->exportAllImages();
+            const std::wstring sep = (!folder.empty() && (folder.back() == L'\\' || folder.back() == L'/')) ? L"" : L"\\";
+            int written = 0;
+            for (const auto& img : images) {
+                if (writeAllBytes(folder + sep + util::fromUtf8(img.name), img.bytes))
+                    ++written;
+            }
+            toast(util::format(L"Exported %d image%s to %s.", written, written == 1 ? L"" : L"s", folder.c_str()));
+        } catch (const std::exception& e) {
+            toast(util::fromUtf8(e.what()));
+        }
+        break;
+    }
+    case CommandId::ExportText:
+    case CommandId::ExportMarkdown:
+    case CommandId::ExportRtf: {
+        DocumentTab* tab = activeTab();
+        if (!tab || !tab->document)
+            break;
+        try {
+            const std::string text = command == CommandId::ExportText ? tab->document->exportText()
+                                   : command == CommandId::ExportMarkdown ? tab->document->exportMarkdown()
+                                                                          : tab->document->exportRtf();
+            const wchar_t* ext = command == CommandId::ExportText ? L"txt" : command == CommandId::ExportMarkdown ? L"md" : L"rtf";
+            const std::wstring filter = std::wstring(L"*.") + ext;
+            saveExport(std::vector<uint8_t>(text.begin(), text.end()), L"Export", filter.c_str(), ext);
+        } catch (const std::exception& e) {
+            toast(util::fromUtf8(e.what()));
+        }
+        break;
+    }
+    case CommandId::ExportDocx:
+    case CommandId::ExportOdt:
+    case CommandId::ExportXhtml:
+    case CommandId::ExportHtml:
+    case CommandId::ExportSvg:
+    case CommandId::ExportPs: {
+        DocumentTab* tab = activeTab();
+        if (!tab || !tab->document)
+            break;
+        const char* fmt = command == CommandId::ExportDocx ? "docx" : command == CommandId::ExportOdt ? "odt"
+                        : command == CommandId::ExportXhtml ? "xhtml" : command == CommandId::ExportHtml ? "html"
+                        : command == CommandId::ExportSvg ? "svg" : "ps";
+        const wchar_t* ext = command == CommandId::ExportDocx ? L"docx" : command == CommandId::ExportOdt ? L"odt"
+                           : command == CommandId::ExportXhtml ? L"xhtml" : command == CommandId::ExportHtml ? L"html"
+                           : command == CommandId::ExportSvg ? L"svg" : L"ps";
+        try {
+            const std::wstring filter = std::wstring(L"*.") + ext;
+            saveExport(tab->document->exportViaWriter(fmt), L"Export", filter.c_str(), ext);
+        } catch (const std::exception& e) {
+            toast(util::fromUtf8(e.what()));
+        }
+        break;
+    }
+    case CommandId::ExportPptx: {
+        if (DocumentTab* tab = activeTab(); tab && tab->document) {
+            try {
+                saveExport(tab->document->exportPptx(), L"Export PowerPoint", L"*.pptx", L"pptx");
+            } catch (const std::exception& e) { toast(util::fromUtf8(e.what())); }
+        }
+        break;
+    }
+    case CommandId::FormAddText:
+    case CommandId::FormAddCheck:
+    case CommandId::FormAddRadio:
+    case CommandId::FormAddCombo:
+    case CommandId::FormAddList:
+    case CommandId::FormAddButton:
+    case CommandId::FormAddImage:
+    case CommandId::FormAddDate: {
+        if (!hasDocument())
+            break;
+        m_pendingFieldKind = command == CommandId::FormAddCheck ? Document::FieldKind::CheckBox
+                           : command == CommandId::FormAddRadio ? Document::FieldKind::Radio
+                           : command == CommandId::FormAddCombo ? Document::FieldKind::Combo
+                           : command == CommandId::FormAddList ? Document::FieldKind::ListBox
+                           : command == CommandId::FormAddButton ? Document::FieldKind::PushButton
+                           : command == CommandId::FormAddImage ? Document::FieldKind::Image
+                           : command == CommandId::FormAddDate ? Document::FieldKind::Date
+                                                                : Document::FieldKind::Text;
+        m_pendingFieldName.clear();
+        m_pendingFieldOptions.clear();
+        openDialog(DialogKind::FieldAdd);
+        break;
+    }
+    case CommandId::FormDetect: {
+        if (DocumentTab* tab = activeTab(); tab && tab->document) {
+            int created = 0;
+            if (applyPageEdit(*tab, "Detect form fields", Document::Right::Modify,
+                              [&created](Document& doc) { created = doc.detectFormFields(); }))
+                toast(util::format(L"Detected %d field%s.", created, created == 1 ? L"" : L"s"));
+        }
+        break;
+    }
+    case CommandId::FormFlatten:
+        if (DocumentTab* tab = activeTab(); tab && tab->document)
+            if (applyPageEdit(*tab, "Flatten form", Document::Right::Modify,
+                              [](Document& doc) { doc.flattenForms(); }))
+                toast(L"Form flattened into the pages.");
+        break;
+    case CommandId::FormImportData: {
+        DocumentTab* tab = activeTab();
+        if (!tab || !tab->document)
+            break;
+        std::wstring path;
+        if (!pickFileAny(path, L"Import form data"))
+            break;
+        std::vector<uint8_t> bytes;
+        if (!readAllBytes(path, bytes)) {
+            toast(L"Could not read that file.");
+            break;
+        }
+        int set = 0;
+        applyPageEdit(*tab, "Import form data", Document::Right::Modify,
+                      [&set, bytes](Document& doc) { set = doc.importFormData(bytes); });
+        toast(util::format(L"Imported data into %d field%s.", set, set == 1 ? L"" : L"s"));
+        break;
+    }
+    case CommandId::FormExportData:
+        if (hasDocument())
+            openDialog(DialogKind::FormData);
+        break;
+    case CommandId::FormTabRow:
+    case CommandId::FormTabColumn:
+    case CommandId::FormTabStructure: {
+        DocumentTab* tab = activeTab();
+        if (!tab || !tab->document)
+            break;
+        const Document::TabOrderMode mode = command == CommandId::FormTabRow ? Document::TabOrderMode::Row
+                                          : command == CommandId::FormTabColumn ? Document::TabOrderMode::Column
+                                                                                : Document::TabOrderMode::Structure;
+        const int page = tab->page;
+        if (applyPageEdit(*tab, "Set tab order", Document::Right::Modify,
+                          [page, mode](Document& doc) { doc.setTabOrderFromMode(page, mode); }))
+            toast(L"Tab order set from the page layout.");
+        break;
+    }
+    case CommandId::FormCalcOrder: {
+        DocumentTab* tab = activeTab();
+        if (!tab || !tab->document)
+            break;
+        m_calcOrderText.clear();
+        for (const std::string& name : tab->document->calculationOrder()) {
+            if (!m_calcOrderText.empty())
+                m_calcOrderText += L", ";
+            m_calcOrderText += util::fromUtf8(name);
+        }
+        openDialog(DialogKind::CalcOrder);
+        break;
+    }
+    case CommandId::FormFieldProps: {
+        DocumentTab* tab = activeTab();
+        if (!tab || !tab->document)
+            break;
+        const auto details = tab->document->fieldDetails();
+        if (details.empty()) {
+            toast(L"This document has no form fields.");
+            break;
+        }
+        const Document::FieldDetail* sel = nullptr;
+        for (const auto& d : details)
+            if (d.name == util::wideToUtf8(m_selectedField)) {
+                sel = &d;
+                break;
+            }
+        if (!sel)
+            sel = &details.front();
+        m_dialog.field1 = util::fromUtf8(sel->name);
+        m_fpNewName.clear();
+        m_fpLabel = util::fromUtf8(sel->label);
+        m_fpValue = util::fromUtf8(sel->value);
+        m_fpReadOnly = sel->readOnly;
+        m_fpRequired = sel->required;
+        openDialog(DialogKind::FieldProps);
+        break;
+    }
+    case CommandId::FormXfaInfo: {
+        DocumentTab* tab = activeTab();
+        if (!tab || !tab->document)
+            break;
+        const Document::XfaInfo info = tab->document->xfaInfo();
+        if (!info.present) {
+            toast(L"This document has no XFA form.");
+            break;
+        }
+        std::vector<std::wstring> lines;
+        lines.push_back(util::format(L"XFA present. Datasets XML: %d bytes. %d field(s):",
+                                     static_cast<int>(info.datasetsXml.size()), static_cast<int>(info.fieldNames.size())));
+        for (size_t i = 0; i < info.fieldNames.size() && i < 60; ++i)
+            lines.push_back(util::fromUtf8(info.fieldNames[i]));
+        showReport(L"XFA information", std::move(lines));
+        break;
+    }
+    case CommandId::MeasureDistance:
+    case CommandId::MeasurePerimeter:
+    case CommandId::MeasureArea: {
+        m_measureKind = command == CommandId::MeasureDistance ? Document::MeasureKind::Distance
+                      : command == CommandId::MeasurePerimeter ? Document::MeasureKind::Perimeter
+                                                               : Document::MeasureKind::Area;
+        m_tool = Tool::Measure;
+        toast(command == CommandId::MeasureDistance
+                  ? L"Drag between two points to measure the distance."
+                  : L"Drag a rectangle to measure its perimeter or area.");
+        break;
+    }
+    case CommandId::MeasureScale:
+        openDialog(DialogKind::MeasureScale);
+        break;
+    case CommandId::MeasureSnap:
+        m_measureSnapOn = !m_measureSnapOn;
+        toast(util::format(L"Measure snapping %s.", m_measureSnapOn ? L"on" : L"off"));
+        break;
+    case CommandId::MeasureExport: {
+        DocumentTab* tab = activeTab();
+        if (!tab || !tab->document)
+            break;
+        const std::string csv = tab->document->measurementsCsv();
+        saveExport(std::vector<uint8_t>(csv.begin(), csv.end()), L"Export measurements", L"*.csv", L"csv");
+        break;
+    }
+    case CommandId::MeasureInfo: {
+        DocumentTab* tab = activeTab();
+        if (!tab || !tab->document)
+            break;
+        const auto ms = tab->document->measurements();
+        if (ms.empty()) {
+            toast(L"No measurements in this document yet. Use View > Measurements to add one.");
+            break;
+        }
+        std::vector<std::wstring> lines;
+        for (const auto& m : ms) {
+            const wchar_t* kind = m.kind == Document::MeasureKind::Distance ? L"Distance"
+                                : m.kind == Document::MeasureKind::Perimeter ? L"Perimeter" : L"Area";
+            lines.push_back(util::format(L"Page %d \u00B7 %s \u00B7 %s", m.page + 1, kind, util::fromUtf8(m.label).c_str()));
+        }
+        showReport(L"Measurements", std::move(lines));
+        break;
+    }
+    case CommandId::PdfACheck: {
+        DocumentTab* tab = activeTab();
+        if (!tab || !tab->document)
+            break;
+        try {
+            const Document::PdfaReport report = tab->document->checkPdfA();
+            if (report.passes()) {
+                toast(L"PDF/A check passed.");
+                break;
+            }
+            std::vector<std::wstring> lines;
+            lines.push_back(util::format(L"Declared: %s (part %d, conformance %s). %d error(s), %d warning(s).",
+                                         report.declared ? L"yes" : L"no", report.declaredPart,
+                                         util::fromUtf8(report.declaredConformance).c_str(),
+                                         report.errors(), static_cast<int>(report.issues.size()) - report.errors()));
+            for (const auto& issue : report.issues) {
+                std::wstring line = util::format(L"%s \u00B7 %s: %s",
+                                                 util::fromUtf8(issue.severity).c_str(), util::fromUtf8(issue.rule).c_str(),
+                                                 util::fromUtf8(issue.detail).c_str());
+                if (issue.page >= 0)
+                    line += util::format(L" (page %d)", issue.page + 1);
+                lines.push_back(line);
+            }
+            showReport(L"PDF/A check", std::move(lines));
+        } catch (const std::exception& e) {
+            toast(util::fromUtf8(e.what()));
+        }
+        break;
+    }
+    case CommandId::PdfAConvert:
+        if (DocumentTab* tab = activeTab(); tab && tab->document)
+            if (applyPageEdit(*tab, "Convert to PDF/A", Document::Right::Modify,
+                              [](Document& doc) { doc.convertToPdfA(2, "B"); }))
+                toast(L"PDF/A identification stamped. Save As writes the PDF/A file.");
+        break;
+    case CommandId::PdfARemoveId:
+    case CommandId::PdfXRemoveId:
+        if (DocumentTab* tab = activeTab(); tab && tab->document) {
+            const Document::Standard standard = command == CommandId::PdfARemoveId ? Document::Standard::PdfA : Document::Standard::PdfX;
+            applyPageEdit(*tab, "Remove standard identification", Document::Right::Modify,
+                          [standard](Document& doc) { doc.removeStandardId(standard); });
+        }
+        break;
+    case CommandId::PrinterMarksAdd:
+        if (hasDocument())
+            openDialog(DialogKind::PrinterMarksD);
+        break;
+    case CommandId::PrinterMarksRemove: {
+        DocumentTab* tab = activeTab();
+        if (!tab || !tab->document)
+            break;
+        int annots = 0;
+        applyPageEdit(*tab, "Remove printer marks", Document::Right::Modify,
+                      [&annots](Document& doc) {
+                          doc.removePrinterMarks();
+                          annots = doc.removePrinterMarkAnnots();
+                      });
+        toast(util::format(L"Printer marks removed (%d mark annotation%s).", annots, annots == 1 ? L"" : L"s"));
+        break;
+    }
+    case CommandId::PrintReadiness: {
+        DocumentTab* tab = activeTab();
+        if (!tab || !tab->document)
+            break;
+        const auto issues = tab->document->printReadiness();
+        if (issues.empty()) {
+            toast(L"No print issues found.");
+            break;
+        }
+        std::vector<std::wstring> lines;
+        for (const auto& issue : issues)
+            lines.push_back(util::fromUtf8(issue.detail));
+        showReport(L"Print readiness", std::move(lines));
+        break;
+    }
+    case CommandId::ConvertCmyk: {
+        DocumentTab* tab = activeTab();
+        if (!tab || !tab->document)
+            break;
+        const int page = tab->page;
+        if (applyPageEdit(*tab, "Convert colours to CMYK", Document::Right::Modify,
+                          [page](Document& doc) { doc.convertColoursToCmyk({ page }); }))
+            toast(util::format(L"Page %d converted to CMYK.", page + 1));
+        break;
+    }
+    case CommandId::FixHairlines: {
+        DocumentTab* tab = activeTab();
+        if (!tab || !tab->document)
+            break;
+        const int page = tab->page;
+        int fixed = 0;
+        if (applyPageEdit(*tab, "Fix hairlines", Document::Right::Modify,
+                          [&fixed, page](Document& doc) { fixed = doc.fixHairlines(0.25, { page }); }))
+            toast(util::format(L"Fixed %d hairline%s on page %d.", fixed, fixed == 1 ? L"" : L"s", page + 1));
+        break;
+    }
+    case CommandId::ImposeBooklet:
+    case CommandId::ImposeNUp: {
+        DocumentTab* tab = activeTab();
+        if (!tab || !tab->document)
+            break;
+        const bool booklet = command == CommandId::ImposeBooklet;
+        try {
+            auto doc = tab->document->impose(booklet ? 2 : 4, booklet);
+            openDocumentTab(std::move(doc), tab->title + (booklet ? L" (booklet)" : L" (n-up)"), L"", 0);
+        } catch (const std::exception& e) {
+            toast(util::fromUtf8(e.what()));
+        }
+        break;
+    }
+    case CommandId::CompareFiles: {
+        std::wstring path;
+        if (!pickFileAny(path, L"Compare with file"))
+            break;
+        DocumentTab* tab = activeTab();
+        try {
+            auto other = Document::fromFile(path);
+            if (!tab || !tab->document) {
+                openDocumentTab(std::move(other), util::fileNamePart(path), L"", 0);
+                break;
+            }
+            const Document::CompareResult res = tab->document->compareTo(*other);
+            std::vector<std::wstring> lines;
+            lines.push_back(util::format(L"%s: %d pages. %s: %d pages. %d differing page(s).",
+                                         tab->title.c_str(), res.pagesA,
+                                         util::fileNamePart(path).c_str(), res.pagesB, static_cast<int>(res.differing.size())));
+            for (size_t i = 0; i < res.differing.size() && i < 60; ++i) {
+                std::wstring line = util::format(L"Page %d differs", res.differing[i] + 1);
+                if (i < res.pixelDifference.size())
+                    line += util::format(L" (%.1f%% of pixels unlike)", static_cast<double>(res.pixelDifference[i]));
+                lines.push_back(line);
+            }
+            for (const std::string& s : res.removedLines) {
+                if (lines.size() >= 100) break;
+                lines.push_back(L"- " + util::fromUtf8(s));
+            }
+            for (const std::string& s : res.addedLines) {
+                if (lines.size() >= 120) break;
+                lines.push_back(L"+ " + util::fromUtf8(s));
+            }
+            showReport(L"Compare files", std::move(lines));
+        } catch (const std::exception& e) {
+            toast(util::fromUtf8(e.what()));
+        }
+        break;
+    }
+    case CommandId::SpaceAudit: {
+        DocumentTab* tab = activeTab();
+        if (!tab || !tab->document)
+            break;
+        const auto entries = tab->document->auditSpaceUsage();
+        if (entries.empty()) {
+            toast(L"No large objects found.");
+            break;
+        }
+        std::vector<std::wstring> lines;
+        for (size_t i = 0; i < entries.size() && i < 40; ++i) {
+            const auto& e = entries[i];
+            lines.push_back(util::format(L"Object %d \u00B7 %s KB \u00B7 %s", e.object,
+                                         std::to_wstring(e.bytes / 1024).c_str(), util::fromUtf8(e.kind).c_str()));
+        }
+        showReport(L"Space audit (largest first)", std::move(lines));
+        break;
+    }
+    case CommandId::JavaScriptConsole: {
+        DocumentTab* tab = activeTab();
+        if (!tab || !tab->document)
+            break;
+        if (!tab->document->javaScriptSupported()) {
+            toast(L"JavaScript is not available in this build (MuJS was not compiled in).");
+            break;
+        }
+        m_jsOut.clear();
+        m_dialog.field1.clear();
+        openDialog(DialogKind::JavaScript);
+        break;
+    }
+    case CommandId::DocScripts: {
+        DocumentTab* tab = activeTab();
+        if (!tab || !tab->document)
+            break;
+        if (!tab->document->javaScriptSupported()) {
+            toast(L"JavaScript is not available in this build (MuJS was not compiled in).");
+            break;
+        }
+        m_dialog.field1.clear();
+        m_dialog.field2.clear();
+        m_reportScroll = 0.0f;
+        openDialog(DialogKind::DocScripts);
+        break;
+    }
+    case CommandId::WizardRun:
+        m_dialog.field1.clear();
+        m_dialog.field2.clear();
+        openDialog(DialogKind::ActionWizard);
+        break;
+    case CommandId::Autotag:
+        if (DocumentTab* tab = activeTab(); tab && tab->document)
+            if (applyPageEdit(*tab, "Autotag document", Document::Right::Modify,
+                              [](Document& doc) { doc.autotagDocument(); }))
+                toast(L"Document tagged (MarkInfo, language, title, image and field tags).");
+        break;
+    case CommandId::TagFields:
+        if (DocumentTab* tab = activeTab(); tab && tab->document)
+            if (applyPageEdit(*tab, "Tag form fields", Document::Right::Modify,
+                              [](Document& doc) { doc.tagFormFields(); }))
+                toast(L"Form fields tagged.");
+        break;
+    case CommandId::AccessibilityCheck: {
+        DocumentTab* tab = activeTab();
+        if (!tab || !tab->document)
+            break;
+        const Document::A11yReport report = tab->document->checkAccessibility();
+        if (report.issues.empty()) {
+            toast(L"No accessibility issues found.");
+            break;
+        }
+        std::vector<std::wstring> lines;
+        for (const auto& issue : report.issues) {
+            std::wstring line = util::format(L"%s \u00B7 %s: %s",
+                                             util::fromUtf8(issue.severity).c_str(), util::fromUtf8(issue.rule).c_str(),
+                                             util::fromUtf8(issue.detail).c_str());
+            if (issue.page >= 0)
+                line += util::format(L" (page %d)", issue.page + 1);
+            lines.push_back(line);
+        }
+        showReport(L"Accessibility check", std::move(lines));
+        break;
+    }
+    case CommandId::UntaggedCount: {
+        DocumentTab* tab = activeTab();
+        if (tab && tab->document) {
+            const int n = tab->document->untaggedContentCount();
+            toast(util::format(L"%d untagged item%s (images and text lines outside the structure).", n, n == 1 ? L"" : L"s"));
+        }
+        break;
+    }
+    case CommandId::ReadingOptions: {
+        DocumentTab* tab = activeTab();
+        if (!tab || !tab->document)
+            break;
+        m_roLanguage = util::fromUtf8(tab->document->info("Lang"));
+        m_roTitle = true;
+        openDialog(DialogKind::ReadingOptions);
+        break;
+    }
+    case CommandId::SetAltText: {
+        DocumentTab* tab = activeTab();
+        if (!tab || !tab->document)
+            break;
+        m_dialog.field1 = std::to_wstring(tab->page + 1);
+        m_altIndex = L"0";
+        m_altText.clear();
+        try {
+            m_altText = util::fromUtf8(tab->document->imageAltText(tab->page, 0));
+        } catch (const std::exception&) {
+        }
+        openDialog(DialogKind::SetAltText);
+        break;
+    }
+    case CommandId::TagsReport: {
+        DocumentTab* tab = activeTab();
+        if (!tab || !tab->document)
+            break;
+        const auto tags = tab->document->structureTree();
+        if (tags.empty()) {
+            toast(L"This document has no tag structure. Tools > Accessibility > Autotag document adds one.");
+            break;
+        }
+        std::vector<std::wstring> lines;
+        for (const auto& t : tags) {
+            std::wstring line(static_cast<size_t>(std::max(0, t.depth)) * 2, L' ');
+            line += util::fromUtf8(t.type);
+            if (!t.title.empty())
+                line += L" \u00B7 " + util::fromUtf8(t.title);
+            if (t.page >= 0)
+                line += util::format(L" (page %d)", t.page + 1);
+            lines.push_back(line);
+        }
+        showReport(L"Tags", std::move(lines));
+        break;
+    }
+    case CommandId::Annots3d: {
+        DocumentTab* tab = activeTab();
+        if (!tab || !tab->document)
+            break;
+        const auto annots = tab->document->annots3d();
+        if (annots.empty()) {
+            toast(L"No 3D annotations in this document.");
+            break;
+        }
+        std::vector<std::wstring> lines;
+        for (const auto& a : annots) {
+            lines.push_back(util::format(L"Page %d \u00B7 %s \u00B7 %s \u00B7 %s KB",
+                                         a.page + 1, util::fromUtf8(a.subtype).c_str(),
+                                         util::fromUtf8(a.name).c_str(), std::to_wstring(a.streamBytes / 1024).c_str()));
+        }
+        showReport(L"3D annotations", std::move(lines));
+        break;
+    }
+    case CommandId::BookmarksExport: {
+        DocumentTab* tab = activeTab();
+        if (!tab || !tab->document)
+            break;
+        const Document::OutlineTree tree = tab->document->outlineTree();
+        std::vector<std::wstring> lines;
+        std::function<void(const std::vector<Document::PortableOutline>&, int)> walk =
+            [&](const std::vector<Document::PortableOutline>& nodes, int depth) {
+                for (const auto& n : nodes) {
+                    std::wstring line(static_cast<size_t>(depth) * 2, L' ');
+                    line += util::fromUtf8(n.title);
+                    if (n.page >= 0)
+                        line += util::format(L"\t@%d", n.page + 1);
+                    lines.push_back(line);
+                    walk(n.children, depth + 1);
+                }
+            };
+        walk(tree.nodes, 0);
+        std::wstring text;
+        for (const std::wstring& l : lines)
+            text += l + L"\r\n";
+        saveExport(std::vector<uint8_t>(text.begin(), text.end()), L"Export bookmarks", L"*.txt", L"txt");
+        break;
+    }
+    case CommandId::BookmarksImport: {
+        DocumentTab* tab = activeTab();
+        if (!tab || !tab->document)
+            break;
+        std::wstring path;
+        if (!pickFileAny(path, L"Import bookmarks"))
+            break;
+        std::vector<uint8_t> bytes;
+        if (!readAllBytes(path, bytes)) {
+            toast(L"Could not read that file.");
+            break;
+        }
+        const std::wstring text = util::fromUtf8(std::string(bytes.begin(), bytes.end()));
+        // Indented text: two spaces per level, "Title\t@page" (1-based) per line.
+        std::vector<Document::PortableOutline> roots;
+        std::vector<int> idxPath;
+        size_t start = 0;
+        while (start < text.size()) {
+            const size_t nl = text.find(L'\n', start);
+            std::wstring line = text.substr(start, nl == std::wstring::npos ? std::wstring::npos : nl - start);
+            while (!line.empty() && (line.back() == L'\r' || line.back() == L' '))
+                line.pop_back();
+            if (!line.empty()) {
+                int depth = 0;
+                while (static_cast<size_t>(depth) * 2 + 1 < line.size()
+                       && line[static_cast<size_t>(depth) * 2] == L' ' && line[static_cast<size_t>(depth) * 2 + 1] == L' ')
+                    ++depth;
+                std::wstring body = line.substr(static_cast<size_t>(depth) * 2);
+                Document::PortableOutline node;
+                const size_t tabPos = body.find(L'\t');
+                if (tabPos != std::wstring::npos && tabPos + 1 < body.size() && body[tabPos + 1] == L'@') {
+                    node.title = util::wideToUtf8(body.substr(0, tabPos));
+                    int p = 1;
+                    swscanf_s(body.c_str() + tabPos + 2, L"%d", &p);
+                    node.page = p - 1;
+                } else {
+                    node.title = util::wideToUtf8(body);
+                    node.page = -1;
+                }
+                node.open = true;
+                if (depth < static_cast<int>(idxPath.size()))
+                    idxPath.resize(static_cast<size_t>(depth));
+                std::vector<Document::PortableOutline>* level = &roots;
+                for (const int idx : idxPath)
+                    level = &(*level)[static_cast<size_t>(idx)].children;
+                level->push_back(std::move(node));
+                idxPath.push_back(static_cast<int>(level->size()) - 1);
+            }
+            if (nl == std::wstring::npos)
+                break;
+            start = nl + 1;
+        }
+        if (roots.empty()) {
+            toast(L"No bookmarks found in that file.");
+            break;
+        }
+        if (applyPageEdit(*tab, "Import bookmarks", Document::Right::Assemble,
+                          [roots](Document& doc) { doc.importBookmarks({}, 0, roots, true); }))
+            toast(L"Bookmarks imported (replaced the outline).");
+        break;
+    }
     default:
         // The command exists in pdfcraft's menus; its tool arrives in a later milestone.
         toast(L"That command is not available in this build yet.");
@@ -2864,6 +6023,12 @@ void Shell::executeMenuCommand(CommandId command, const std::wstring& parameter)
     }
     if (command == CommandId::ViewZoomIn && parameter == L"Actual size") {
         setZoomPercent(100.0f);
+        return;
+    }
+    if (command == CommandId::TabSelect && !parameter.empty()) {
+        int index = -1;
+        if (swscanf_s(parameter.c_str(), L"%d", &index) == 1 && index >= 0 && static_cast<size_t>(index) < m_tabs.size())
+            activateTab(static_cast<size_t>(index));
         return;
     }
     runCommand(command);

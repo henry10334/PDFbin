@@ -23,7 +23,8 @@ float textWidth(Graphics& g, const wchar_t* s, float size, bool semibold = false
 inline bool isDrawTool(Tool t) noexcept
 {
     return t == Tool::DrawRect || t == Tool::DrawOval || t == Tool::DrawLine ||
-           t == Tool::DrawArrow || t == Tool::DrawInk || t == Tool::FreeText;
+           t == Tool::DrawArrow || t == Tool::DrawInk || t == Tool::FreeText ||
+           t == Tool::Cloud || t == Tool::Stamp || t == Tool::Measure || t == Tool::AddField;
 }
 // The find searches this many pages a frame (the search goes on over the frames, as pdfcraft's
 // does as pages' text arrives), and takes at most this many matches off a page.
@@ -704,7 +705,7 @@ void Shell::drawPageArea()
                && ui.pressedOn("pagesel", m_pageArea)) {
         noteClick();
         selectPress(*tab, pointerPage, pointerPage >= 0 ? pageMapFor(*tab, pointerPage, pointerRect) : PageMap{},
-                    (GetKeyState(VK_MENU) & 0x8000) != 0, (GetKeyState(VK_SHIFT) & 0x8000) != 0, m_clickCount);
+                    ((GetKeyState(VK_MENU) & 0x8000) != 0 || m_columnSelect), (GetKeyState(VK_SHIFT) & 0x8000) != 0, m_clickCount);
     } else if (!panTool && m_tool == Tool::Comment && ui.pressedOn("pagecomment", m_pageArea)) {
         // Sticky note: click places a comment (the dialog takes its text).
         if (pointerPage >= 0) {
@@ -712,6 +713,15 @@ void Shell::drawPageArea()
             float vx = 0, vy = 0;
             screenToView(map, m_input.x, m_input.y, vx, vy);
             openAnnotNoteDialog(pointerPage, vx, vy);
+        }
+    } else if (!panTool && m_tool == Tool::Marquee && ui.pressedOn("pagemarquee", m_pageArea)) {
+        // Marquee zoom: drag a rectangle; the release turns the view rect onto it
+        // (the same rectPage mechanism Fit content uses).
+        if (pointerPage >= 0) {
+            const PageMap map = pageMapFor(*tab, pointerPage, pointerRect);
+            float vx = 0, vy = 0;
+            screenToView(map, m_input.x, m_input.y, vx, vy);
+            drawToolPress(*tab, pointerPage, vx, vy);
         }
     } else if (!panTool && isDrawTool(m_tool) && ui.pressedOn("pagedraw", m_pageArea)) {
         if (pointerPage >= 0) {
@@ -785,7 +795,24 @@ void Shell::drawPageArea()
             const PageMap map = pageMapFor(*tab, over, overRect);
             float vx = 0, vy = 0;
             screenToView(map, m_input.x, m_input.y, vx, vy);
-            drawToolRelease(*tab, over, vx, vy);
+            if (m_tool == Tool::Marquee) {
+                m_drawing = false;
+                const float rx0 = std::min(m_drawSX, vx), ry0 = std::min(m_drawSY, vy);
+                const float rx1 = std::max(m_drawSX, vx), ry1 = std::max(m_drawSY, vy);
+                if (rx1 - rx0 >= 6.0f && ry1 - ry0 >= 6.0f) {
+                    if (((tab->rotation % 360) + 360) % 360 == 0) {
+                        tab->rectPage = over;
+                        tab->rectX0 = rx0; tab->rectY0 = ry0; tab->rectX1 = rx1; tab->rectY1 = ry1;
+                        tab->fit = layout::Fit::None;
+                        m_pages.clear(); m_thumbs.clear();
+                        invalidate();
+                    } else {
+                        toast(L"Marquee zoom needs the view rotation at 0\u00B0.");
+                    }
+                }
+                m_tool = Tool::Select;
+            } else
+                drawToolRelease(*tab, over, vx, vy);
         } else
             m_drawing = false;
     } else if (tab->gesture.active) {
@@ -1222,8 +1249,70 @@ void Shell::drawToolRelease(DocumentTab& tab, int page, float vx, float vy)
     m_inkPts.clear();
     if (tool == Tool::FreeText && x1 - x0 < 8.0f && y1 - y0 < 8.0f)
         return;                                  // a click, not a box: nothing to place
+    if (tool == Tool::Measure) {
+        Document::MeasureSpec ms;
+        ms.kind = m_measureKind;
+        ms.ratioNumerator = m_measureDen > 0.0 ? m_measureNum : 1.0;
+        ms.ratioDenominator = m_measureDen > 0.0 ? m_measureDen : 1.0;
+        ms.unit = util::wideToUtf8(m_measureUnit.empty() ? L"pt" : m_measureUnit);
+        if (ms.kind == Document::MeasureKind::Distance)
+            ms.points = { { m_drawSX, m_drawSY }, { vx, vy } };
+        else
+            ms.points = { { x0, y0 }, { x1, y0 }, { x1, y1 }, { x0, y1 } };
+        if (applyPageEdit(tab, "Add measurement", Document::Right::Annotate,
+                          [from, ms](Document& doc) { doc.addMeasurement(from, ms); }))
+            toast(L"Measurement added. View > Measurements > Measurement info lists it.");
+        rebuildTabModel(tab);
+        return;
+    }
+    if (tool == Tool::AddField) {
+        if (x1 - x0 < 4.0f || y1 - y0 < 4.0f) {
+            toast(L"Drag a rectangle on the page to place the field.");
+            return;
+        }
+        const Document::FieldKind fk = m_pendingFieldKind;
+        std::string fname = util::wideToUtf8(m_pendingFieldName);
+        std::vector<std::string> fopts;
+        {
+            const std::wstring& src = m_pendingFieldOptions;
+            std::wstring cur;
+            const auto flush = [&]() {
+                size_t a = 0, b = cur.size();
+                while (a < b && cur[a] == L' ') ++a;
+                while (b > a && cur[b - 1] == L' ') --b;
+                if (b > a)
+                    fopts.push_back(util::wideToUtf8(cur.substr(a, b - a)));
+                cur.clear();
+            };
+            for (const wchar_t c : src) {
+                if (c == L',') flush();
+                else cur += c;
+            }
+            flush();
+        }
+        if (applyPageEdit(tab, "Add form field", Document::Right::Modify,
+                          [from, x0, y0, x1, y1, fk, fname, fopts](Document& doc) {
+                              std::string name = fname;
+                              if (name.empty()) {
+                                  int n = 1;
+                                  for (;;) {
+                                      name = "field" + std::to_string(n);
+                                      bool used = false;
+                                      for (const auto& d : doc.fieldDetails())
+                                          if (d.name == name) { used = true; break; }
+                                      if (!used) break;
+                                      ++n;
+                                  }
+                              }
+                              doc.addField(from, std::array<float, 4>{ x0, y0, x1, y1 }, fk, name, fopts);
+                          }))
+            toast(L"Form field added.");
+        rebuildTabModel(tab);
+        return;
+    }
     const std::array<float, 3> col{ m_markupColor[0], m_markupColor[1], m_markupColor[2] };
-    applyPageEdit(tab, "Draw annotation", Document::Right::Annotate, [tool, from, x0, y0, x1, y1, ink, col](Document& doc) {
+    const std::string stampText = util::wideToUtf8(m_stampName.empty() ? L"Approved" : m_stampName);
+    applyPageEdit(tab, "Draw annotation", Document::Right::Annotate, [tool, from, x0, y0, x1, y1, ink, col, stampText](Document& doc) {
         Document::AnnotSpec spec;
         switch (tool) {
         case Tool::DrawRect:  spec.kind = Document::AnnotKind::Square; break;
@@ -1232,9 +1321,28 @@ void Shell::drawToolRelease(DocumentTab& tab, int page, float vx, float vy)
         case Tool::DrawArrow: spec.kind = Document::AnnotKind::Arrow; break;
         case Tool::DrawInk:   spec.kind = Document::AnnotKind::Ink; break;
         case Tool::FreeText:  spec.kind = Document::AnnotKind::FreeText; spec.fontSize = 12.0; break;
+        case Tool::Cloud:     spec.kind = Document::AnnotKind::Cloud; break;
+        case Tool::Stamp: {
+            // A stamp lands centred on the drag, at a fixed readable size, clamped to the page.
+            spec.kind = Document::AnnotKind::Stamp;
+            spec.contents = stampText;
+            spec.name = stampText;
+            const auto pb = doc.pageBounds(from);
+            const float wdt = 120.0f, hgt = 40.0f;
+            const float cx = (x0 + x1) * 0.5f, cy = (y0 + y1) * 0.5f;
+            const float maxX = std::max(static_cast<float>(pb.x0), static_cast<float>(pb.x1) - wdt);
+            const float maxY = std::max(static_cast<float>(pb.y0), static_cast<float>(pb.y1) - hgt);
+            spec.x0 = std::clamp(cx - wdt * 0.5f, static_cast<float>(pb.x0), maxX);
+            spec.y0 = std::clamp(cy - hgt * 0.5f, static_cast<float>(pb.y0), maxY);
+            spec.x1 = spec.x0 + wdt;
+            spec.y1 = spec.y0 + hgt;
+            break;
+        }
         default: return;
         }
-        spec.x0 = x0; spec.y0 = y0; spec.x1 = x1; spec.y1 = y1;
+        if (tool != Tool::Stamp) {
+            spec.x0 = x0; spec.y0 = y0; spec.x1 = x1; spec.y1 = y1;
+        }
         spec.color[0] = col[0]; spec.color[1] = col[1]; spec.color[2] = col[2];
         spec.hasColor = true;
         if (tool == Tool::DrawLine || tool == Tool::DrawArrow)
@@ -1407,16 +1515,21 @@ void Shell::drawRightPanel()
             }
             ui.text(meta.c_str(), Ui::rect(nameRect.left, row.top + 19, Ui::width(nameRect), 16), 10.5f, m_theme.textSecondary);
             if (!a.contents.empty())
-                ui.text(util::fromUtf8(a.contents).c_str(), Ui::rect(nameRect.left, row.top + 36, Ui::width(nameRect) - 78, h - 36), 12.0f, m_theme.text,
+                ui.text(util::fromUtf8(a.contents).c_str(), Ui::rect(nameRect.left, row.top + 36, Ui::width(nameRect) - 104, h - 36), 12.0f, m_theme.text,
                         false, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, true);
             if (r > 0 && r - 1 < details.size()) {   // r counts rows shown so far; details line up by index
                 const Document::AnnotRef ref = details[r - 1].ref;
-                const D2D_RECT_F rep = Ui::rect(row.right - 76, row.top + 3, 24, 24);
+                const D2D_RECT_F rep = Ui::rect(row.right - 102, row.top + 3, 24, 24);
                 if (ui.iconButton(("annrep" + std::to_string(r)).c_str(), "message-circle-reply", rep, m_theme.textSecondary, false, 13.0f, 3.0f))
                     openAnnotNoteDialog(ref, true);
-                const D2D_RECT_F edt = Ui::rect(row.right - 50, row.top + 3, 24, 24);
+                const D2D_RECT_F edt = Ui::rect(row.right - 76, row.top + 3, 24, 24);
                 if (ui.iconButton(("annedit" + std::to_string(r)).c_str(), "pencil", edt, m_theme.textSecondary, false, 13.0f, 3.0f))
                     openAnnotNoteDialog(ref, false);
+                const D2D_RECT_F prop = Ui::rect(row.right - 50, row.top + 3, 24, 24);
+                if (ui.iconButton(("annprop" + std::to_string(r)).c_str(), "settings-2", prop, m_theme.textSecondary, false, 13.0f, 3.0f)) {
+                    m_propAnnot = ref;   // comment properties: author, subject, colour, opacity, visibility
+                    openDialog(DialogKind::AnnotProps);
+                }
                 const D2D_RECT_F del = Ui::rect(row.right - 24, row.top + 3, 24, 24);
                 if (ui.iconButton(("anndel" + std::to_string(r)).c_str(), "trash-2", del, m_theme.textSecondary, false, 13.0f, 3.0f)) {
                     applyPageEdit(*tab, "Delete comment", Document::Right::Annotate,

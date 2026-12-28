@@ -24,7 +24,8 @@ enum class Mode { AllTools, Read, Edit, Convert, Sign };
 enum class ThemeChoice : uint8_t { System, Light, Dark };
 enum class RightPanelKind : uint8_t { None, Comments, Bookmarks, Pages, Fields, Layers, Attachments, Signatures };
 enum class Tool : uint8_t { Select, Hand, Comment, Draw, Highlight, EditText,
-                             DrawRect, DrawOval, DrawLine, DrawArrow, DrawInk, FreeText, RedactMark };
+                             DrawRect, DrawOval, DrawLine, DrawArrow, DrawInk, FreeText, RedactMark,
+                             Cloud, Stamp, Measure, AddField, Marquee };
 // The Preferences default for a newly opened document (Documents > Default page display), as
 // settings.ini stores it: 0 single page (one page at a time), 1 two-page view (a spread at a
 // time), 2 continuous (single pages scrolling), 3 two-up (spreads scrolling). A document's own
@@ -271,6 +272,51 @@ private:
     void drawWordCountDialog();                            // File > Word count (engine wordCount)
     void drawPageNumberDialog();                           // Pages > Number (engine numberPages)
     void drawOcrDialog();                                  // Scan & OCR: recognize text (MuPDF pdfocr + Tesseract)
+    void drawOptimizeDialog();                             // File > Optimize > Advanced optimization
+    void drawProtectDialog();                              // File > Protect > Password protection
+    void drawUnlockOwnerDialog();                          // File > Protect > Unlock owner password
+    void drawRecentFilesDialog();                          // File > Open recent
+    void drawExtractPagesDialog();                         // Pages > Extract
+    void drawSplitPagesDialog();                           // Pages > Split
+    void drawPagesMoveDialog();                            // Pages > Move pages
+    void drawRotatePagesDialog();                          // Pages > Rotate
+    void drawPageBoxesDialog();                            // Pages > Crop / Page boxes
+    void drawPagePropertiesDialog();                       // Pages > Page properties (rotation, transitions)
+    void drawFieldAddDialog();                             // form field placement (name + options, then drag)
+    void drawFieldPropsDialog();                           // Edit > Forms > Field properties
+    void drawCalcOrderDialog();                            // Edit > Forms > Calculation order
+    void drawFormDataDialog();                             // Edit > Forms > Export form data
+    void drawSignDialog();                                 // Sign > Digitally sign / Certify
+    void drawSignStampDialog();                            // Sign > Change signature / initials
+    void drawSignClearDialog();                            // Sign > Clear a signature
+    void drawJavaScriptDialog();                           // Tools > Automation > JavaScript console
+    void drawDocScriptsDialog();                           // Tools > Automation > Document scripts
+    void drawActionWizardDialog();                         // Tools > Automation > Action Wizard
+    void drawInitialViewDialog();                          // Pages > Initial view
+    void drawReportDialog();                               // generic read-only report (audits, checks, logs)
+    void drawMeasureScaleDialog();                         // View > Measurements > Drawing scale
+    void drawReadingOptionsDialog();                       // Tools > Accessibility > Reading options
+    void drawSetAltTextDialog();                           // Tools > Accessibility > Set image alt text
+    void drawAddLinkDialog();                              // Edit > Add link
+    void drawStampNameDialog();                            // stamp placement name prompt
+    void drawAnnotPropsDialog();                           // comment properties (Comments panel)
+    void drawAttachmentDescDialog();                       // attachment description prompt
+    void drawNewTextDocDialog();                           // File > New > From text
+    void drawFillTextDialog();                             // Sign > Fill & Sign > Text
+    void drawPrinterMarksDialog();                         // Tools > Standards & print > Printer marks
+    void drawRedactOptionsDialog();                        // Edit > Redact > Apply / Properties
+    void drawRecolorTextDialog();                          // Edit > Recolor selected text
+    void showReport(const std::wstring& title, std::vector<std::wstring> lines);  // opens the generic report
+    bool pickFilesFiltered(std::vector<std::wstring>& out, const wchar_t* title, const wchar_t* filter);  // multi-select picker
+    bool saveExport(const std::vector<uint8_t>& bytes, const wchar_t* title, const wchar_t* filter, const wchar_t* defExt);  // save-export helper
+    void combinePathsIntoTab(const std::vector<std::wstring>& paths, const wchar_t* title);  // File > New/Combine multiple
+    void insertDocumentIntoActive(std::unique_ptr<Document> src, const std::wstring& title);  // combine into the active tab (or a new one)
+    void openInFolder(const std::wstring& folder);  // Home pinned folders: the file picker, starting in that folder
+    void insertImagesIntoActive(const std::vector<std::wstring>& paths);          // Combine > Images
+    bool saveOptimizedCopy(DocumentTab& tab, int imageDpi, bool downsample);    // File > Optimize
+    void placeFillSign(const char* kind, const std::wstring& text);             // Fill & Sign marks at the page centre
+    void checkForUpdates();                              // Help > Check for updates (WinINet + GitHub)
+    DocumentTab* tabAt(size_t index) noexcept { return index < m_tabs.size() ? &m_tabs[index] : nullptr; }
     void runOcr();                                         // the OCR dialog's submit: current file or m_ocrFiles
     bool pickPdfFiles(std::vector<std::wstring>& out);     // multi-select PDF picker (Recognize in multiple files)
     bool pickFolder(std::wstring& out);                    // tessdata folder chooser for the OCR dialog
@@ -317,6 +363,61 @@ private:
     Document::AnnotRef m_annotRef{};                       // comment being edited / replied to
     bool m_annotReply = false;
     int m_annotPage = -1; float m_annotX = 0, m_annotY = 0;   // new note's placement (view points)
+    // Build 33: engine features surfaced in the UI (dialog state and one-shot tool settings).
+    bool m_homeView = false;                               // HomeOpen: the start view over open tabs
+    bool m_columnSelect = false;                           // Edit > Column select (Alt does the same per drag)
+    std::vector<std::wstring> m_pinnedFolders;             // File > Pin folder (history.ini)
+    std::vector<std::wstring> m_reportLines;               // the generic report dialog's body
+    std::wstring m_reportTitle;
+    float m_reportScroll = 0.0f;
+    int m_protPrinting = 2, m_protChanges = 0, m_protAlg = 0;   // Protect dialog choices
+    bool m_protCopy = false, m_protAccess = true;
+    std::wstring m_optDpi = L"150";                        // Optimize dialog
+    bool m_optDownsample = true;
+    std::wstring m_signFieldName, m_signPfx, m_signReason, m_signLocation;  // Sign dialog
+    bool m_signCertify = false;
+    std::wstring m_signText, m_initialsText;               // Fill & Sign signature appearances
+    std::wstring m_fillText;                               // Fill & Sign > Text prompt
+    std::wstring m_stampName = L"Approved";                // stamp tool prompt
+    Document::MeasureKind m_measureKind = Document::MeasureKind::Distance;  // measure tool
+    double m_measureNum = 1.0, m_measureDen = 1.0;
+    std::wstring m_measureUnit = L"pt";
+    bool m_measureSnapOn = false;
+    std::wstring m_measureScaleNum = L"1", m_measureScaleDen = L"1", m_measureScaleUnit = L"pt";
+    Document::FieldKind m_pendingFieldKind = Document::FieldKind::Text;     // field placement tool
+    std::wstring m_pendingFieldName, m_pendingFieldOptions;
+    std::wstring m_selectedField;                          // Fields panel selection
+    std::optional<Document::AnnotSpec> m_clipAnnot;        // Edit > Copy comment
+    Document::AnnotRef m_propAnnot{};                      // comment properties dialog target
+    std::wstring m_apAuthor, m_apSubject, m_apOpacity = L"1", m_apColor;
+    bool m_apHidden = false;
+    std::wstring m_attKey;                                 // attachment description dialog target
+    int m_boxWhich = 1, m_boxMode = 1;                     // Page boxes dialog (PageBox / Remove-Rect-Margins)
+    std::wstring m_boxV[4];
+    bool m_boxAllPages = false;
+    std::wstring m_ppStyle, m_ppDuration = L"1";           // Page properties dialog
+    bool m_ppHorizontal = true, m_ppInward = true;
+    int m_ppRotation = 0;
+    int m_ivNav = 0, m_ivLayout = 0, m_ivMag = 0;          // Initial view dialog
+    std::wstring m_ivPercent = L"100", m_ivPage = L"1", m_ivLanguage;
+    bool m_ivFitWin = false, m_ivCenter = false, m_ivFull = false, m_ivTitle = false,
+         m_ivHideMenu = false, m_ivHideToolbar = false, m_ivHideUI = false, m_ivRtl = false;
+    std::wstring m_jsOut;                                  // JavaScript console output
+    std::wstring m_scriptName;                             // Document scripts selection
+    std::wstring m_altIndex = L"0", m_altText;             // Set image alt text dialog
+    std::wstring m_roLanguage;                             // Reading options dialog
+    bool m_roTitle = true;
+    std::wstring m_fpNewName, m_fpLabel, m_fpValue;        // Field properties dialog
+    bool m_fpReadOnly = false, m_fpRequired = false;
+    std::wstring m_calcOrderText;                          // Calculation order dialog
+    int m_formFmt = 0;                                     // Form data export format index
+    int m_rotateChoice = 0;                                // Rotate pages dialog
+    int m_splitMode = 0;                                   // Split dialog: 0 = every N pages, 1 = before pages
+    std::wstring m_pmMargin = L"36";                       // Printer marks dialog
+    bool m_pmCrop = true, m_pmReg = true, m_pmBars = true, m_pmInfo = true;
+    bool m_redactBlack = true, m_redactText = true;        // Redact options dialog
+    int m_redactImage = 1, m_redactLine = 1;
+    size_t m_tabSelectIndex = 0;                           // TabSelect (palette parameter channel)
     bool m_drawing = false;
     int m_drawPage = -1;
     float m_drawSX = 0, m_drawSY = 0, m_drawCX = 0, m_drawCY = 0;
@@ -382,7 +483,8 @@ private:
     void showPanel(RightPanelKind kind);
 
     // ---- dialogs ------------------------------------------------------------------
-    enum class DialogKind : uint8_t { None, About, Preferences, Properties, Password, GoToPage, Shortcuts, UnsavedChanges, RevertConfirm, EditTextLine, AddText, HeaderFooter, Watermark, Background, Bates, WordCount, PageNumber, BookmarkTitle, AnnotNote, Ocr };
+    enum class DialogKind : uint8_t { None, About, Preferences, Properties, Password, GoToPage, Shortcuts, UnsavedChanges, RevertConfirm, EditTextLine, AddText, HeaderFooter, Watermark, Background, Bates, WordCount, PageNumber, BookmarkTitle, AnnotNote, Ocr,
+                                      Optimize, Protect, UnlockOwner, RecentFiles, ExtractPages, SplitPages, PagesMove, RotatePages, PageBoxes, PageProperties, FieldAdd, FieldProps, CalcOrder, FormData, Sign, SignStamp, SignClear, JavaScript, DocScripts, ActionWizard, InitialView, Report, MeasureScale, ReadingOptions, SetAltText, AddLink, StampName, AnnotProps, AttachmentDesc, NewTextDoc, FillText, PrinterMarksD, RedactOptionsD, RecolorText };
     struct Dialog {
         DialogKind kind = DialogKind::None;
         D2D_RECT_F rect{};

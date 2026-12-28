@@ -57,6 +57,34 @@ enum class CommandId : uint32_t {
     // Title bar / tab strip
     TabOpen, TabClose, TabSelect, HomeOpen, AppearanceCycle, SettingsOpen, CommentsToggle, PagesToggle,
     CommentsClose, BookmarksToggle,
+    // Export (engine export)
+    ExportPng, ExportJpeg, ExportAllImages, ExportText, ExportMarkdown, ExportRtf,
+    ExportDocx, ExportOdt, ExportXhtml, ExportHtml, ExportSvg, ExportPs, ExportPptx,
+    // Protection (engine protect)
+    ProtectPassword, ProtectRemove, ProtectUnlockOwner,
+    // Content editing extras (engine edit_content)
+    EditAddImage, EditAddLink, EditRecolorText, EditCopyAllText, EditSaveImage,
+    // Fill & Sign marks (engine addFillSignMark)
+    FillSignText, FillSignCheck, FillSignCross, FillSignDot, FillSignLine, FillSignDate,
+    FillSignSignature, FillSignInitials,
+    // Drawing tools
+    ToolDrawCloud, ToolStamp, ToolRedactMark,
+    // Forms (engine forms)
+    FormAddText, FormAddCheck, FormAddRadio, FormAddCombo, FormAddList, FormAddButton,
+    FormAddImage, FormAddDate, FormImportData, FormExportData, FormFlatten, FormDetect,
+    FormTabRow, FormTabColumn, FormTabStructure, FormCalcOrder, FormFieldProps, FormXfaInfo,
+    // Measure (engine measure)
+    MeasureDistance, MeasurePerimeter, MeasureArea, MeasureScale, MeasureSnap, MeasureExport, MeasureInfo,
+    // Standards & print production (engine preflight / print)
+    PdfACheck, PdfAConvert, PdfARemoveId, PdfXRemoveId, PrinterMarksAdd, PrinterMarksRemove,
+    PrintReadiness, ConvertCmyk, FixHairlines, ImposeBooklet, ImposeNUp,
+    // Automation & inspection
+    CompareFiles, SpaceAudit, JavaScriptConsole, DocScripts, WizardRun,
+    // Accessibility (engine a11y)
+    Autotag, TagFields, AccessibilityCheck, UntaggedCount, ReadingOptions, SetAltText, TagsReport,
+    // Remaining engine surfaces
+    Annots3d, SignClear, PagesMove, InitialViewEdit, FileNewText, BookmarksExport, BookmarksImport,
+    RedactProperties,
 };
 
 struct MenuItem {

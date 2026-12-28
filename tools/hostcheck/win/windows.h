@@ -342,6 +342,12 @@ typedef HRESULT(CALLBACK* WICBitmapTranslateCallback)(void*);
 #define CF_UNICODETEXT 13
 #define CF_TEXT 1
 #define CF_BITMAP 2
+#define CF_DIB 8
+#define CF_DIBV5 17
+
+typedef struct tagBITMAPFILEHEADER {
+    WORD bfType; DWORD bfSize; WORD bfReserved1; WORD bfReserved2; DWORD bfOffBits;
+} BITMAPFILEHEADER;
 #define CF_HDROP 15
 #define COINIT_MULTITHREADED 0
 #define COINIT_APARTMENTTHREADED 2
