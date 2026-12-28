@@ -57,6 +57,20 @@ struct DocumentTab {
     std::unique_ptr<Document> document;
     bool modified = false;
     bool passwordPrompted = false;
+    // The document's base is not its file (a recovery snapshot or an OCR copy opened in a new
+    // tab): it counts as modified until it is saved to a file, so the close guard asks.
+    bool unsavedBase = false;
+    // Notice banner for this tab (empty = none): form fields / encrypted / tagged PDF.
+    std::wstring bannerText;
+    bool bannerDismissed = false;
+    // Crash recovery (shell.cpp): the snapshot file recovery\<recoveryId>.pdf holds the
+    // working state of an unsaved document; recoveryPending marks edits not yet flushed to
+    // it, recoveryPage the page last written to the recovery manifest (recovery.ini).
+    std::wstring recoveryId;
+    bool recoveryPending = false;
+    bool recoverySnapshot = false;      // a snapshot file for this tab currently exists
+    ULONGLONG recoveryDirtyTick = 0;    // GetTickCount64 of the last edit that set the pending flag
+    int recoveryPage = -1;
     // View state (per tab, as pdfcraft keeps a View per document).
     int page = 0;                  // 0-based current page
     // The view (pdfcraft `PageViewState` / `DocView`): the scroll offset in content points, the zoom
@@ -137,6 +151,19 @@ private:
     EngineOptions engineOptions() const;              // the Rendering settings as MuPDF options
     void applyEngineSettings();                       // push them to the engine, drop cached pages
     void restoreSession();                           // reopen the documents of the last session
+    // Crash recovery: unsaved work is snapshotted into %TEMP%\PDFbin\recovery (workingFileBytes
+    // per dirty/untitled tab, plus recovery.ini listing every open tab) so a crash - unlike a
+    // clean quit, which clears it - can be recovered on the next launch.
+    std::wstring recoveryDirectory();                // %TEMP%\PDFbin\recovery, created; "" on failure
+    void assignRecoveryId(DocumentTab& tab);
+    void markRecoveryPending(DocumentTab& tab);       // an edit happened: snapshot it when due
+    void flushRecoverySnapshots(bool force = false);  // timer: write due snapshots, refresh the manifest
+    bool writeRecoverySnapshot(DocumentTab& tab);     // one tab's workingFileBytes -> recovery\<id>.pdf
+    void writeRecoveryManifest();                     // recovery.ini from the open tabs
+    void deleteRecoverySnapshot(const std::wstring& id);
+    void clearRecoverySnapshots();                    // clean quit (or recovery switched off)
+    bool restoreRecoveredDocuments();                 // start-up: reopen a crashed session's tabs
+    bool tabUnsaved(const DocumentTab& tab) const noexcept;  // modified flag, unsaved base, or dirty journal
     void drawFrame();
     void drawTitleBar();
     void drawModeBar();
@@ -158,6 +185,8 @@ private:
     void openPalette(const std::wstring& query);    // opens the palette on `query`: every opener goes through here
     void openDisplayMenu();
     D2D_RECT_F findBarRect() const noexcept;
+    D2D_RECT_F bannerRect() const noexcept;          // the active tab's notice banner ({} = none showing)
+    bool bannerVisible() const noexcept;             // active tab has a banner that was not dismissed
     void rebuildPaletteEntries();
 
     // ---- popups -------------------------------------------------------------------
@@ -188,7 +217,8 @@ private:
     void executeMenuCommand(ui::CommandId command, const std::wstring& parameter = {});
     void openFile();
     bool pickFileAny(std::wstring& out, const wchar_t* title);                    // any file, for attachments
-    bool pickSavePath(std::wstring& out, const wchar_t* title, const wchar_t* filter, const wchar_t* defExt);
+    bool pickSavePath(std::wstring& out, const wchar_t* title, const wchar_t* filter, const wchar_t* defExt,
+                      const std::wstring& initialName = {});
     bool attachFileFromDisk();                                                     // Edit > Attach file: pick + addAttachment
     void openPath(const std::wstring& path);
     void closeTab(size_t index);
@@ -240,6 +270,13 @@ private:
     void drawBatesDialog();
     void drawWordCountDialog();                            // File > Word count (engine wordCount)
     void drawPageNumberDialog();                           // Pages > Number (engine numberPages)
+    void drawOcrDialog();                                  // Scan & OCR: recognize text (MuPDF pdfocr + Tesseract)
+    void runOcr();                                         // the OCR dialog's submit: current file or m_ocrFiles
+    bool pickPdfFiles(std::vector<std::wstring>& out);     // multi-select PDF picker (Recognize in multiple files)
+    bool pickFolder(std::wstring& out);                    // tessdata folder chooser for the OCR dialog
+    bool findOcrDataDir(const std::wstring& language, std::wstring& folder) const;  // folder holding <language>.traineddata
+    void openDocumentTab(std::unique_ptr<Document> doc, const std::wstring& title,
+                         const std::wstring& path, int page);  // a ready-made document as a new tab (OCR copy, recovery)
     void drawBookmarkTitleDialog();                        // add / rename a bookmark (engine addBookmark/renameBookmark)
     void drawAnnotNoteDialog();                            // add / edit / reply to a comment (engine addAnnotation / setAnnotationContents / addAnnotationReply)
     void openAnnotNoteDialog(int page, float vx, float vy);          // new sticky note at a point
@@ -345,7 +382,7 @@ private:
     void showPanel(RightPanelKind kind);
 
     // ---- dialogs ------------------------------------------------------------------
-    enum class DialogKind : uint8_t { None, About, Preferences, Properties, Password, GoToPage, Shortcuts, UnsavedChanges, RevertConfirm, EditTextLine, AddText, HeaderFooter, Watermark, Background, Bates, WordCount, PageNumber, BookmarkTitle, AnnotNote };
+    enum class DialogKind : uint8_t { None, About, Preferences, Properties, Password, GoToPage, Shortcuts, UnsavedChanges, RevertConfirm, EditTextLine, AddText, HeaderFooter, Watermark, Background, Bates, WordCount, PageNumber, BookmarkTitle, AnnotNote, Ocr };
     struct Dialog {
         DialogKind kind = DialogKind::None;
         D2D_RECT_F rect{};
@@ -456,10 +493,18 @@ private:
     bool m_overLink = false;         // the pointer is over a link: hand cursor
     int m_overLinkIndex = -1;        // ... its index in the tab's links
     D2D_RECT_F m_pageRect{};                // the current page's rect in window DIPs (for the banner / hit tests)
-    bool m_showBanner = false;
-    std::wstring m_bannerText;
-    bool m_bannerDismissed = false;
+    // The notice banner itself lives on its tab (DocumentTab::bannerText/bannerDismissed):
+    // a shell-global banner showed the previous document's notice over the next one.
     int m_highlightFields = 0;              // count of fields to outline when the banner's button was used
+    // Crash recovery (shell.cpp): the snapshot folder and manifest, created lazily.
+    std::wstring m_recoveryDir;
+    std::wstring m_recoveryManifest;
+    int m_recoveryCounter = 0;
+    // OCR dialog (shell_cmds.cpp): the chosen tessdata folder ("" = auto: exe\tessdata,
+    // the exe folder, then TESSDATA_PREFIX) and, for a multiple-files run, the picked files.
+    std::wstring m_ocrDataDir;
+    bool m_ocrMultiple = false;
+    std::vector<std::wstring> m_ocrFiles;
 
     // Palette / find / popups.
     D2D_RECT_F m_paletteDragStart{};

@@ -70,6 +70,7 @@ void Shell::openDialog(DialogKind kind)
     case DialogKind::PageNumber:     m_dialog.rect = Ui::rect((m_width - 460) * 0.5f, (m_height - 300) * 0.5f, 460, 300); break;
     case DialogKind::BookmarkTitle:  m_dialog.rect = Ui::rect((m_width - 420) * 0.5f, (m_height - 190) * 0.5f, 420, 190); break;
     case DialogKind::AnnotNote:      m_dialog.rect = Ui::rect((m_width - 440) * 0.5f, (m_height - 240) * 0.5f, 440, 240); break;
+    case DialogKind::Ocr:            m_dialog.rect = Ui::rect((m_width - 520) * 0.5f, (m_height - 340) * 0.5f, 520, 340); break;
     case DialogKind::None:        break;
     }
     m_ui->blur();
@@ -116,6 +117,7 @@ void Shell::drawDialogs()
     case DialogKind::PageNumber:     drawPageNumberDialog(); break;
     case DialogKind::BookmarkTitle:  drawBookmarkTitleDialog(); break;
     case DialogKind::AnnotNote:      drawAnnotNoteDialog(); break;
+    case DialogKind::Ocr:            drawOcrDialog(); break;
     case DialogKind::None:         break;
     }
     if (m_input.escape) {
@@ -313,6 +315,19 @@ void Shell::drawPreferencesDialog()
         m_settings.restoreSession = prefSwitch(ui, m_theme, "pref-session", bx, y, bw, L"Reopen documents from the last session",
                                                L"Files that were open when PDFbin closed open again.", m_settings.restoreSession);
         y += rowStep;
+        m_settings.crashRecovery = prefSwitch(ui, m_theme, "pref-crashrecovery", bx, y, bw, L"Recover documents after a crash",
+                                              L"Unsaved changes are kept in a temporary recovery folder and reopened on the next start.",
+                                              m_settings.crashRecovery);
+        y += rowStep;
+        if (m_settings.crashRecovery != before.crashRecovery) {
+            if (!m_settings.crashRecovery) {
+                clearRecoverySnapshots();          // off: no snapshots kept
+            } else {
+                for (DocumentTab& tab : m_tabs)
+                    markRecoveryPending(tab);
+                writeRecoveryManifest();
+            }
+        }
         m_settings.defaultPdfHandler = prefSwitch(ui, m_theme, "pref-defaultpdf", bx, y, bw, L"Open PDF files with PDFbin by default",
                                                    L"Registers PDFbin for .pdf files for this user only. Off removes that registration.",
                                                    m_settings.defaultPdfHandler);
@@ -931,6 +946,68 @@ void Shell::drawBatesDialog()
     }
 }
 
+// Recognize text / OCR (pdfcraft ocr): MuPDF's pdfocr writer drives the Tesseract engine
+// compiled into libmupdf (HAVE_TESSERACT); the language data (<code>.traineddata from the
+// tesseract-ocr tessdata_fast project, fetched by tools\fetch_tessdata.ps1 into
+// build\tessdata and installed to {app}\tessdata) is resolved by findOcrDataDir. The result
+// is a searchable copy - the original document is untouched - opened in a new tab.
+void Shell::drawOcrDialog()
+{
+    Ui& ui = *m_ui;
+    const D2D_RECT_F& r = m_dialog.rect;
+    bool closed = false;
+    const float y0 = dialogHeader(ui, m_theme, r, m_ocrMultiple ? L"Recognize text in multiple files" : L"Recognize text (OCR)", closed);
+    if (closed) { closeDialog(); return; }
+    if (m_ocrMultiple) {
+        ui.text(util::format(L"%d files selected. Each one is recognized and saved where you choose.",
+                             static_cast<int>(m_ocrFiles.size())).c_str(),
+                Ui::rect(r.left + 24, y0, Ui::width(r) - 48, 20), 12.5f, m_theme.text);
+    } else {
+        ui.text(L"Creates a searchable copy: every page is rendered and read with Tesseract (via MuPDF).",
+                Ui::rect(r.left + 24, y0, Ui::width(r) - 48, 20), 12.5f, m_theme.text);
+        ui.text(L"The original document is unchanged; the copy opens in a new tab.",
+                Ui::rect(r.left + 24, y0 + 20, Ui::width(r) - 48, 20), 12.5f, m_theme.text);
+    }
+    bool enter = false;
+    float y = y0 + (m_ocrMultiple ? 30.0f : 50.0f);
+    ui.text(L"Language (Tesseract code):", Ui::rect(r.left + 24, y, 190, 22), 12.5f, m_theme.text);
+    if (!m_ui->isFocused("ocrLang"))
+        m_ui->focus("ocrLang");
+    enter = ui.textField("ocrLang", Ui::rect(r.left + 220, y - 4, 120, 32), m_dialog.field1, L"eng") || enter;
+    ui.text(L"e.g. eng, deu, fra, hin", Ui::rect(r.left + 348, y, 150, 22), 12.5f, m_theme.textSecondary);
+    y += 42.0f;
+    ui.text(L"Resolution (DPI):", Ui::rect(r.left + 24, y, 190, 22), 12.5f, m_theme.text);
+    enter = ui.textField("ocrDpi", Ui::rect(r.left + 220, y - 4, 120, 32), m_dialog.field2, L"300") || enter;
+    ui.text(L"300 suits most scans", Ui::rect(r.left + 348, y, 150, 22), 12.5f, m_theme.textSecondary);
+    y += 42.0f;
+    ui.text(L"Tessdata folder:", Ui::rect(r.left + 24, y, 190, 22), 12.5f, m_theme.text);
+    const D2D_RECT_F dataField = Ui::rect(r.left + 220, y - 4, Ui::width(r) - 220 - 118, 32);
+    enter = ui.textField("ocrData", dataField, m_ocrDataDir, L"Auto (next to PDFbin.exe)") || enter;
+    if (ui.textButton("ocrBrowse", L"Browse\u2026", Ui::rect(r.right - 24 - 110, y - 4, 110, 32), 12.5f, true)) {
+        std::wstring folder;
+        if (pickFolder(folder))
+            m_ocrDataDir = folder;
+    }
+    y += 42.0f;
+    const std::wstring language = m_dialog.field1.empty() ? std::wstring(L"eng") : m_dialog.field1;
+    std::wstring folder;
+    const bool found = findOcrDataDir(language, folder);
+    const std::wstring status = found
+        ? util::format(L"%s.traineddata found in %s", language.c_str(), folder.c_str())
+        : util::format(L"No %s.traineddata found. Run tools\\fetch_tessdata.ps1, "
+                       L"or browse to a tessdata folder (github.com/tesseract-ocr/tessdata_fast).", language.c_str());
+    ui.text(status.c_str(), Ui::rect(r.left + 24, y, Ui::width(r) - 48, 40), 12.0f,
+            found ? m_theme.textSecondary : rgb(0xC42B1C), false, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, true);
+    y += 46.0f;
+    ui.text(L"Recognition runs on this computer and can take a while on large documents; PDFbin is busy until it finishes.",
+            Ui::rect(r.left + 24, y, Ui::width(r) - 48, 40), 12.0f, m_theme.textSecondary, false,
+            DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, true);
+    const int button = dialogButtons(ui, m_theme, r, L"Recognize text", L"Cancel");
+    if (button == 2) { closeDialog(); return; }
+    if (enter || button == 1)
+        runOcr();
+}
+
 // Word count (File > Word count; engine Document::wordCount).
 void Shell::drawWordCountDialog()
 {
@@ -1154,7 +1231,8 @@ bool Shell::pickFileAny(std::wstring& out, const wchar_t* title)
     return ok;
 }
 
-bool Shell::pickSavePath(std::wstring& out, const wchar_t* title, const wchar_t* filter, const wchar_t* defExt)
+bool Shell::pickSavePath(std::wstring& out, const wchar_t* title, const wchar_t* filter, const wchar_t* defExt,
+                         const std::wstring& initialName)
 {
     IFileSaveDialog* dialog = nullptr;
     if (FAILED(CoCreateInstance(CLSID_FileSaveDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dialog))))
@@ -1167,6 +1245,8 @@ bool Shell::pickSavePath(std::wstring& out, const wchar_t* title, const wchar_t*
     dialog->SetTitle(title);
     if (defExt)
         dialog->SetDefaultExtension(defExt);
+    if (!initialName.empty())
+        dialog->SetFileName(initialName.c_str());
     bool ok = false;
     if (SUCCEEDED(dialog->Show(m_hwnd))) {
         IShellItem* item = nullptr;
@@ -1184,6 +1264,210 @@ bool Shell::pickSavePath(std::wstring& out, const wchar_t* title, const wchar_t*
     return ok;
 }
 
+// Scan & OCR > Recognize in multiple files: a multi-select PDF picker (IFileOpenDialog with
+// FOS_ALLOWMULTISELECT, results through IShellItemArray).
+bool Shell::pickPdfFiles(std::vector<std::wstring>& out)
+{
+    out.clear();
+    IFileOpenDialog* dialog = nullptr;
+    if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dialog))))
+        return false;
+    DWORD flags = 0;
+    dialog->GetOptions(&flags);
+    dialog->SetOptions(flags | FOS_ALLOWMULTISELECT | FOS_FILEMUSTEXIST | FOS_PATHMUSTEXIST);
+    COMDLG_FILTERSPEC spec[] = { { L"PDF documents", L"*.pdf" } };
+    dialog->SetFileTypes(1, spec);
+    dialog->SetTitle(L"Recognize text in multiple files");
+    bool ok = false;
+    if (SUCCEEDED(dialog->Show(m_hwnd))) {
+        IShellItemArray* items = nullptr;
+        if (SUCCEEDED(dialog->GetResults(&items)) && items) {
+            DWORD count = 0;
+            if (SUCCEEDED(items->GetCount(&count))) {
+                for (DWORD i = 0; i < count; ++i) {
+                    IShellItem* item = nullptr;
+                    if (FAILED(items->GetItemAt(i, &item)) || !item)
+                        continue;
+                    PWSTR name = nullptr;
+                    if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &name)) && name) {
+                        out.push_back(name);
+                        CoTaskMemFree(name);
+                    }
+                    item->Release();
+                }
+            }
+            items->Release();
+            ok = !out.empty();
+        }
+    }
+    dialog->Release();
+    return ok;
+}
+
+// The OCR dialog's Browse button: pick the tessdata folder itself (FOS_PICKFOLDERS).
+bool Shell::pickFolder(std::wstring& out)
+{
+    IFileOpenDialog* dialog = nullptr;
+    if (FAILED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dialog))))
+        return false;
+    DWORD flags = 0;
+    dialog->GetOptions(&flags);
+    dialog->SetOptions(flags | FOS_PICKFOLDERS | FOS_PATHMUSTEXIST);
+    dialog->SetTitle(L"Tessdata folder (contains eng.traineddata)");
+    bool ok = false;
+    if (SUCCEEDED(dialog->Show(m_hwnd))) {
+        IShellItem* item = nullptr;
+        if (SUCCEEDED(dialog->GetResult(&item)) && item) {
+            PWSTR name = nullptr;
+            if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &name)) && name) {
+                out = name;
+                ok = true;
+                CoTaskMemFree(name);
+            }
+            item->Release();
+        }
+    }
+    dialog->Release();
+    return ok;
+}
+
+// Where the Tesseract data for `language` lives: the folder chosen in the dialog, then
+// tessdata\ next to PDFbin.exe (where fetch_tessdata.ps1 and the installer put it), then the
+// exe folder itself, then $TESSDATA_PREFIX (itself, or its tessdata\ child). `folder` always
+// receives the best candidate; the return says whether <language>.traineddata is really there.
+bool Shell::findOcrDataDir(const std::wstring& language, std::wstring& folder) const
+{
+    const std::wstring file = (language.empty() ? std::wstring(L"eng") : language) + L".traineddata";
+    auto has = [&file](const std::wstring& dir) {
+        return !dir.empty() &&
+               GetFileAttributesW(core::Settings::join(dir, file).c_str()) != INVALID_FILE_ATTRIBUTES;
+    };
+    if (!m_ocrDataDir.empty()) {
+        folder = m_ocrDataDir;
+        return has(folder);
+    }
+    const std::wstring exeDir = executableDirectory();
+    const std::wstring bundled = exeDir.empty() ? std::wstring() : core::Settings::join(exeDir, L"tessdata");
+    if (has(bundled)) {
+        folder = bundled;
+        return true;
+    }
+    if (has(exeDir)) {
+        folder = exeDir;
+        return true;
+    }
+    wchar_t prefix[MAX_PATH]{};
+    const DWORD n = GetEnvironmentVariableW(L"TESSDATA_PREFIX", prefix, MAX_PATH);
+    if (n > 0 && n < MAX_PATH) {
+        const std::wstring dir(prefix, n);
+        const std::wstring nested = core::Settings::join(dir, L"tessdata");
+        if (has(nested)) {
+            folder = nested;
+            return true;
+        }
+        if (has(dir)) {
+            folder = dir;
+            return true;
+        }
+    }
+    folder = bundled;               // the expected place: the dialog's guidance points here
+    return false;
+}
+
+// The OCR dialog's submit. Recognition is synchronous (the engine's MuPDF context is the
+// shell's, shared with rendering), so the wait cursor covers it and the dialog closes first;
+// the engine turns a missing tessdata into its own clear error.
+void Shell::runOcr()
+{
+    const std::string language = m_dialog.field1.empty() ? std::string("eng") : util::wideToUtf8(m_dialog.field1);
+    for (const char c : language) {
+        if (!(c >= 'a' && c <= 'z') && !(c >= 'A' && c <= 'Z') && !(c >= '0' && c <= '9') && c != '_' && c != '-') {
+            toast(util::format(L"\u201C%s\u201D is not a Tesseract language code (letters, digits, '_' and '-' only).",
+                               m_dialog.field1.c_str()));
+            return;                                   // the dialog stays open for correction
+        }
+    }
+    Document::OcrOptions options;
+    options.language = language;
+    int dpi = 300;
+    if (swscanf_s(m_dialog.field2.c_str(), L"%d", &dpi) == 1)
+        options.dpi = std::clamp(dpi, 72, 1200);
+    std::wstring folder;
+    if (findOcrDataDir(util::fromUtf8(language), folder) || !m_ocrDataDir.empty())
+        options.dataDir = util::wideToUtf8(folder);
+    closeDialog();
+
+    const HCURSOR arrow = LoadCursorW(nullptr, IDC_ARROW);
+    auto recognize = [&](Document& source) {
+        SetCursor(LoadCursorW(nullptr, IDC_WAIT));
+        std::unique_ptr<Document> result;
+        try {
+            result = source.ocrDocument(options);
+        } catch (const std::exception&) {
+            SetCursor(arrow);
+            throw;
+        }
+        SetCursor(arrow);
+        return result;
+    };
+
+    if (m_ocrMultiple) {
+        int done = 0, failed = 0;
+        for (const std::wstring& file : m_ocrFiles) {
+            std::unique_ptr<Document> result;
+            try {
+                Document source;
+                source.open(file);
+                if (source.needsPassword()) {
+                    ++failed;                        // encrypted files cannot be prompted for mid-batch
+                    continue;
+                }
+                result = recognize(source);
+            } catch (const std::exception&) {
+                ++failed;
+                continue;
+            }
+            std::wstring name = util::fileNamePart(file);
+            if (util::lower(name).ends_with(L".pdf"))
+                name.resize(name.size() - 4);
+            std::wstring dest;
+            if (!pickSavePath(dest, L"Save recognized PDF", L"*.pdf", L"pdf", name + L" (OCR).pdf"))
+                continue;                            // skipped this file
+            try {
+                result->saveTo(dest);
+                ++done;
+            } catch (const std::exception&) {
+                ++failed;
+            }
+        }
+        toast(util::format(L"Recognized %d file%s.%s", done, done == 1 ? L"" : L"s",
+                           failed > 0 ? util::format(L" %d could not be recognized.", failed).c_str() : L""));
+        invalidate();
+        return;
+    }
+
+    DocumentTab* tab = activeTab();
+    if (!tab || !tab->document)
+        return;
+    const std::wstring title = tab->title + L" (OCR)";
+    const int page = tab->page;
+    std::unique_ptr<Document> result;
+    try {
+        result = recognize(*tab->document);
+    } catch (const std::exception& e) {
+        toast(util::fromUtf8(e.what()));
+        return;
+    }
+    openDocumentTab(std::move(result), title, L"", page);
+    if (DocumentTab* opened = activeTab()) {
+        opened->recoveryPending = true;
+        opened->recoveryDirtyTick = GetTickCount64();
+    }
+    toast(L"Text recognized: the searchable copy opened in a new tab. "
+          L"Save it with File > Save As to keep it.");
+    invalidate();
+}
+
 // Edit > Attach file (engine Document::addAttachment): pick any file, read it, attach under its name.
 bool Shell::attachFileFromDisk()
 {
@@ -1193,12 +1477,11 @@ bool Shell::attachFileFromDisk()
     std::wstring path;
     if (!pickFileAny(path, L"Attach file"))
         return false;
-    std::ifstream f(path, std::ios::binary);
-    if (!f) {
+    std::vector<uint8_t> bytes;
+    if (!readAllBytes(path, bytes)) {
         toast(L"Could not read that file.");
         return false;
     }
-    const std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
     const std::string name = util::wideToUtf8(util::fileNamePart(path));
     const std::string mime = Document::mimeTypeForName(name);
     const bool ok = applyPageEdit(*tab, "Attach file", Document::Right::Assemble,
@@ -1278,15 +1561,23 @@ void Shell::activateTab(size_t index)
 
 // pdfcraft `sync_dirty`: the tab's modified marker follows the document's journal against the
 // last saved position. Every command that can change the document calls this afterwards.
+// A tab whose base is not a file (recovery snapshot, OCR copy) counts as modified until it is
+// saved, its journal notwithstanding: tabUnsaved is what the close guard asks.
+bool Shell::tabUnsaved(const DocumentTab& tab) const noexcept
+{
+    return tab.modified || tab.unsavedBase || (tab.document && tab.document->isDirty());
+}
+
 void Shell::syncModified(DocumentTab& tab)
 {
-    tab.modified = tab.document && tab.document->isDirty();
+    tab.modified = tab.unsavedBase || (tab.document && tab.document->isDirty());
 }
 
 void Shell::eraseTab(size_t index)
 {
     if (index >= m_tabs.size())
         return;
+    const std::wstring recoveryId = m_tabs[index].recoveryId;
     m_tabs.erase(m_tabs.begin() + static_cast<std::ptrdiff_t>(index));
     // The active tab moves with the shift (a tab before it closed), or is lost at the end.
     if (m_active > index)
@@ -1294,6 +1585,9 @@ void Shell::eraseTab(size_t index)
     else if (m_active >= m_tabs.size())
         m_active = m_tabs.size();         // no active tab; hasDocument() is false
     m_pages.clear(); m_thumbs.clear();    // the caches key pages by document pointer
+    // A closed tab must not be recovered: its snapshot goes, and the manifest follows suit.
+    deleteRecoverySnapshot(recoveryId);
+    writeRecoveryManifest();
 }
 
 void Shell::closeTab(size_t index)
@@ -1302,7 +1596,7 @@ void Shell::closeTab(size_t index)
         return;
     const DocumentTab& tab = m_tabs[index];
     // pdfcraft `request_close_tab`: a document with unsaved changes asks first.
-    if (tab.document && tab.document->isDirty()) {
+    if (tabUnsaved(tab)) {
         m_pendingClose = PendingClose::CloseTab;
         m_closeTarget = index;
         m_unsavedError.clear();
@@ -1321,6 +1615,13 @@ void Shell::noteTabSaved(DocumentTab& tab, const std::wstring& path)
         tab.title = util::fileNamePart(path);
     }
     tab.modified = false;
+    tab.unsavedBase = false;              // the document's file is its base now
+    tab.recoveryPending = false;
+    if (tab.recoverySnapshot) {           // the saved file supersedes the recovery snapshot
+        deleteRecoverySnapshot(tab.recoveryId);
+        tab.recoverySnapshot = false;
+    }
+    writeRecoveryManifest();              // the manifest's path for this tab is the saved file
     updateTitle();
 }
 
@@ -1404,6 +1705,13 @@ void Shell::revertDocument(DocumentTab& tab)
     findReset();
     tab.page = 0;
     tab.modified = false;
+    tab.unsavedBase = false;              // back to the file's state, snapshot and all
+    tab.recoveryPending = false;
+    if (tab.recoverySnapshot) {
+        deleteRecoverySnapshot(tab.recoveryId);
+        tab.recoverySnapshot = false;
+    }
+    writeRecoveryManifest();
     goToPage(0);
     updateTitle();
     invalidate();
@@ -1422,7 +1730,7 @@ void Shell::beginClose(PendingClose action, size_t target)
             if (i == keep)
                 continue;
             const DocumentTab& tab = m_tabs[i];
-            if (tab.document && tab.document->isDirty())
+            if (tabUnsaved(tab))
                 continue;                    // asked about below
             eraseTab(i);
             if (keep != SIZE_MAX && i < keep)
@@ -1441,7 +1749,7 @@ void Shell::askNextUnsaved()
         if (m_pendingClose == PendingClose::CloseTab && i != m_closeTarget)
             continue;
         const DocumentTab& tab = m_tabs[i];
-        if (!tab.document || !tab.document->isDirty())
+        if (!tab.document || !tabUnsaved(tab))
             continue;
         m_unsavedTab = i;
         activateTab(i);                      // the question brings the document forward
@@ -1460,6 +1768,8 @@ void Shell::finishPendingClose()
     if (action == PendingClose::Quit) {
         // The window was asked to close with every unsaved document dealt with: quit.
         persistSettings();
+        clearRecoverySnapshots();   // a clean quit leaves nothing to recover (after persist:
+                                    // it rewrites the manifest this is about to delete)
         m_running = false;
         DestroyWindow(m_hwnd);
         m_hwnd = nullptr;
@@ -1580,6 +1890,41 @@ void Shell::drawRevertConfirmDialog()
         closeDialog();
 }
 
+// A ready-made document as a new tab (an OCR copy, a recovered snapshot): openPath's tail
+// without the file, the recents, or the history write - callers that restore several tabs at
+// start-up write the recovery manifest (and history) once, after the last one.
+void Shell::openDocumentTab(std::unique_ptr<Document> doc, const std::wstring& title, const std::wstring& path, int page)
+{
+    if (!doc)
+        return;
+    DocumentTab tab;
+    tab.path = path;
+    tab.title = title;
+    tab.document = std::move(doc);
+    tab.unsavedBase = path.empty();        // a copy with no file counts as modified until saved
+    tab.modified = tab.unsavedBase;
+    const bool needsPassword = tab.document->needsPassword();
+    assignRecoveryId(tab);
+    rebuildTabModel(tab);
+    m_tabs.push_back(std::move(tab));
+    m_active = m_tabs.size() - 1;
+    m_allToolsView = false;
+    if (DocumentTab* opened = activeTab()) {
+        applyOpenDefaults(*opened);
+        if (opened->document)
+            opened->document->setJavaScriptEnabled(m_settings.documentJavaScript);
+        if (m_settings.defaultZoom == 1)
+            runCommand(CommandId::ViewFitOnePage);
+    }
+    updateTitle();
+    goToPage(page);
+    if (needsPassword) {
+        m_dialog.pendingPath = path;
+        openDialog(DialogKind::Password);
+    }
+    invalidate();
+}
+
 void Shell::openPath(const std::wstring& path)
 {
     auto doc = std::make_unique<Document>();
@@ -1594,12 +1939,15 @@ void Shell::openPath(const std::wstring& path)
     tab.title = util::fileNamePart(path);
     tab.document = std::move(doc);
     const bool needsPassword = tab.document->needsPassword();
+    assignRecoveryId(tab);
     rebuildTabModel(tab);
     // Preferences > General: "Open files in a new tab" - off replaces the current tab.
     const bool replace = !m_settings.openInNewTab && m_active < m_tabs.size() && m_tabs[m_active].document;
     if (replace) {
+        const std::wstring replacedId = m_tabs[m_active].recoveryId;
         m_pages.clear(); m_thumbs.clear();                       // the cache keys pages by document pointer
         m_tabs[m_active] = std::move(tab);
+        deleteRecoverySnapshot(replacedId);                      // the replaced tab is gone, snapshot too
     } else {
         m_tabs.push_back(std::move(tab));
         m_active = m_tabs.size() - 1;
@@ -1786,6 +2134,7 @@ bool Shell::commandNeedsDocument(CommandId id) const noexcept
     case CommandId::AnnotSummary: case CommandId::RedactMarkText: case CommandId::RedactApply:
     case CommandId::RedactClear: case CommandId::RedactSanitize: case CommandId::RedactRemoveHidden:
     case CommandId::RedactAudit:
+    case CommandId::ScanRecognize: case CommandId::ScanEnhanceScanned:
         return true;
     default:
         return false;
@@ -1861,6 +2210,7 @@ bool Shell::applyPageEdit(DocumentTab& tab, const char* label, Document::Right r
     if (tab.document->pageCount() > 0 && tab.page >= tab.document->pageCount())
         tab.page = tab.document->pageCount() - 1;
     syncModified(tab);
+    markRecoveryPending(tab);   // the edit is crash-recoverable once the snapshot flushes
     updateTitle();
     return true;
 }
@@ -1917,6 +2267,7 @@ void Shell::runCommand(CommandId command)
                 clearSelection(*tab);
                 findReset();
                 syncModified(*tab);
+                markRecoveryPending(*tab);
                 updateTitle();
             }
         }
@@ -2193,11 +2544,9 @@ void Shell::runCommand(CommandId command)
             std::wstring dest;
             if (pickSavePath(dest, L"Export annotations", L"*.xfdf", L"xfdf")) {
                 const std::string xfdf = tab->document->exportAnnotationsXfdf();
-                std::ofstream f(dest, std::ios::binary);
-                if (f) {
-                    f.write(xfdf.data(), static_cast<std::streamsize>(xfdf.size()));
+                if (writeAllBytes(dest, std::vector<uint8_t>(xfdf.begin(), xfdf.end())))
                     toast(util::format(L"Exported annotations to %s", util::fileNamePart(dest).c_str()));
-                } else
+                else
                     toast(L"Could not write that file.");
             }
         }
@@ -2208,12 +2557,12 @@ void Shell::runCommand(CommandId command)
         if (tab && tab->document) {
             std::wstring path;
             if (pickFileAny(path, L"Import annotations (XFDF)")) {
-                std::ifstream f(path, std::ios::binary);
-                if (!f) {
+                std::vector<uint8_t> bytes;
+                if (!readAllBytes(path, bytes)) {
                     toast(L"Could not read that file.");
                     break;
                 }
-                const std::string xfdf((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+                const std::string xfdf(bytes.begin(), bytes.end());
                 int added = 0;
                 applyPageEdit(*tab, "Import annotations", Document::Right::Annotate,
                               [&](Document& doc) { added = doc.importAnnotationsXfdf(xfdf); });
@@ -2243,6 +2592,73 @@ void Shell::runCommand(CommandId command)
     case CommandId::EditBates:
         openDialog(DialogKind::Bates);
         break;
+    // Scan & OCR: recognize (the dialog, runOcr) and the two enhancements. The recognized
+    // and enhanced copies open in new tabs; the files picked here are already on disk.
+    case CommandId::ScanRecognize:
+        if (hasDocument()) {
+            m_ocrMultiple = false;
+            m_ocrFiles.clear();
+            openDialog(DialogKind::Ocr);
+            m_dialog.field1 = L"eng";
+            m_dialog.field2 = L"300";
+        }
+        break;
+    case CommandId::ScanRecognizeMultiple:
+        if (pickPdfFiles(m_ocrFiles)) {
+            m_ocrMultiple = true;
+            openDialog(DialogKind::Ocr);
+            m_dialog.field1 = L"eng";
+            m_dialog.field2 = L"300";
+        }
+        break;
+    case CommandId::ScanEnhanceScanned: {
+        DocumentTab* tab = activeTab();
+        if (!tab || !tab->document)
+            break;
+        const std::wstring title = tab->title + L" (enhanced)";
+        const int page = tab->page;
+        const HCURSOR arrow = LoadCursorW(nullptr, IDC_ARROW);
+        SetCursor(LoadCursorW(nullptr, IDC_WAIT));
+        std::unique_ptr<Document> result;
+        try {
+            result = tab->document->enhanceScannedDocument(300);
+        } catch (const std::exception& e) {
+            SetCursor(arrow);
+            toast(util::fromUtf8(e.what()));
+            break;
+        }
+        SetCursor(arrow);
+        openDocumentTab(std::move(result), title, L"", page);
+        if (DocumentTab* opened = activeTab()) {
+            opened->recoveryPending = true;
+            opened->recoveryDirtyTick = GetTickCount64();
+        }
+        toast(L"Enhanced copy opened in a new tab. Save it with File > Save As to keep it.");
+        break;
+    }
+    case CommandId::ScanEnhanceImage: {
+        std::wstring path;
+        if (!pickFileAny(path, L"Enhance camera image"))
+            break;
+        std::vector<uint8_t> bytes;
+        if (!readAllBytes(path, bytes)) {
+            toast(L"Could not read that image.");
+            break;
+        }
+        std::vector<uint8_t> png;
+        try {
+            png = Document::enhanceImageBytes(bytes);   // grayscale, deskew, contrast (engine)
+        } catch (const std::exception& e) {
+            toast(util::fromUtf8(e.what()));
+            break;
+        }
+        std::wstring dest;
+        if (pickSavePath(dest, L"Save enhanced image", L"*.png", L"png") && writeAllBytes(dest, png))
+            toast(util::format(L"Enhanced image saved to %s", util::fileNamePart(dest).c_str()));
+        else if (!dest.empty())
+            toast(L"Could not write that file.");
+        break;
+    }
     case CommandId::EditCopy:
         copySelection();
         break;

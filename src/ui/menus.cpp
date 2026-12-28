@@ -154,6 +154,12 @@ std::vector<Menu> buildMenus()
         item(L"Background\u2026", CommandId::EditBackground),
         item(L"Bates numbering\u2026", CommandId::EditBates),
         sep(),
+        menu(L"Scan & OCR", { item(L"Recognize text in this file\u2026", CommandId::ScanRecognize),
+                             item(L"Recognize text in multiple files\u2026", CommandId::ScanRecognizeMultiple),
+                             sep(),
+                             item(L"Enhance scanned document", CommandId::ScanEnhanceScanned),
+                             item(L"Enhance camera image\u2026", CommandId::ScanEnhanceImage) }),
+        sep(),
         item(L"Preferences\u2026", CommandId::EditPreferences, shortcutFor(CommandId::EditPreferences)),
     };
     menus.push_back(std::move(edit));

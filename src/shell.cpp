@@ -144,7 +144,11 @@ int Shell::run(int showCommand)
     createWindow(showCommand);
     if (!m_hwnd)
         return 1;
-    if (m_initialFile.empty() && m_settings.restoreSession)
+    // A previous run that did not close cleanly (crash, kill, power loss) left its recovery
+    // snapshots behind: reopen them before considering the plain session restore, whose
+    // files the recovered tabs already cover.
+    const bool recovered = restoreRecoveredDocuments();
+    if (!recovered && m_initialFile.empty() && m_settings.restoreSession)
         restoreSession();
     m_running = true;
     MSG msg{};
@@ -198,6 +202,14 @@ void Shell::createWindow(int showCommand)
     if (!m_hwnd)
         return;
     SetWindowLongPtrW(m_hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
+    DragAcceptFiles(m_hwnd, TRUE);   // PDF files dropped from Explorer open here (WM_DROPFILES)
+    // UIPI: if this process runs unelevated but Explorer/the source runs elevated, the
+    // drop messages are filtered out unless explicitly allowed. WM_COPYDATA (0x004A) is
+    // used by some Explorer versions to offer the drop; WM_COPYGLOBALDATA (0x0049) is its
+    // elevated-payload companion. Allowing them only affects what we already handle.
+    ChangeWindowMessageFilterEx(m_hwnd, WM_DROPFILES, MSGFLT_ALLOW, nullptr);
+    ChangeWindowMessageFilterEx(m_hwnd, WM_COPYDATA, MSGFLT_ALLOW, nullptr);
+    ChangeWindowMessageFilterEx(m_hwnd, 0x0049 /* WM_COPYGLOBALDATA */, MSGFLT_ALLOW, nullptr);
 
     // Let the DWM draw the frame around our client-side title bar.
     const BOOL useDark = m_systemDark ? TRUE : FALSE;
@@ -234,16 +246,6 @@ bool pointIn(const D2D_RECT_F& r, float x, float y) noexcept
     return x >= r.left && x < r.right && y >= r.top && y < r.bottom;
 }
 
-// The folder of the running PDFbin.exe.
-std::wstring executableDirectory()
-{
-    wchar_t path[MAX_PATH]{};
-    const DWORD n = GetModuleFileNameW(nullptr, path, MAX_PATH);
-    if (n == 0 || n >= MAX_PATH)
-        return std::wstring();
-    return core::Settings::directoryOf(path);
-}
-
 // True when a file can be created in `directory` (Program Files is read-only for standard users
 // unless the installer granted write access).
 bool directoryWritable(const std::wstring& directory)
@@ -267,6 +269,56 @@ std::wstring roamingDirectory()
 }
 
 } // namespace
+
+// The folder of the running PDFbin.exe (declared in shell_internal.h: beside it can live
+// tessdata\ for OCR, and settings.ini/history.ini when the folder is writable).
+std::wstring executableDirectory()
+{
+    wchar_t path[MAX_PATH]{};
+    const DWORD n = GetModuleFileNameW(nullptr, path, MAX_PATH);
+    if (n == 0 || n >= MAX_PATH)
+        return std::wstring();
+    return core::Settings::directoryOf(path);
+}
+
+bool writeAllBytes(const std::wstring& path, const std::vector<uint8_t>& bytes)
+{
+    const HANDLE file = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE)
+        return false;
+    bool ok = true;
+    size_t done = 0;
+    while (ok && done < bytes.size()) {
+        const DWORD chunk = static_cast<DWORD>(std::min<size_t>(bytes.size() - done, 1u << 20));
+        DWORD written = 0;
+        ok = WriteFile(file, bytes.data() + done, chunk, &written, nullptr) && written == chunk;
+        done += written;
+    }
+    CloseHandle(file);
+    return ok;
+}
+
+bool readAllBytes(const std::wstring& path, std::vector<uint8_t>& bytes)
+{
+    bytes.clear();
+    const HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE)
+        return false;
+    bool ok = true;
+    uint8_t buffer[64 * 1024];
+    for (;;) {
+        DWORD got = 0;
+        if (!ReadFile(file, buffer, sizeof(buffer), &got, nullptr)) {
+            ok = false;               // a plain file reports EOF as a zero read, below
+            break;
+        }
+        if (got == 0)
+            break;
+        bytes.insert(bytes.end(), buffer, buffer + got);
+    }
+    CloseHandle(file);
+    return ok;
+}
 
 void Shell::loadSettings()
 {
@@ -329,6 +381,7 @@ void Shell::loadSettings()
 
 void Shell::persistSettings()
 {
+    writeRecoveryManifest();   // the open tabs, kept in step with history.ini below
     m_settings.theme = static_cast<int>(m_themeChoice);
     m_settings.railOnRight = m_railOnRight;
     m_settings.toolsPane = m_toolsPaneOpen;
@@ -459,6 +512,266 @@ void Shell::restoreSession()
     const int active = store.integer("Session", "Active", opened - 1);
     if (active >= 0 && active < static_cast<int>(m_tabs.size()))
         activateTab(static_cast<size_t>(active));
+}
+
+// ---- crash recovery --------------------------------------------------------------------------
+//
+// A clean quit clears the recovery folder (finishPendingClose), so anything left in it at
+// start-up means the last run died without closing: a crash, a kill, a power loss. During the
+// session every edit marks its tab pending; the 500 ms timer (WM_TIMER) flushes a snapshot of
+// the working file (Document::workingFileBytes, which keeps the document's encryption) to
+// %TEMP%\PDFbin\recovery\<id>.pdf once edits have been quiet for 2 s, and recovery.ini lists
+// every open tab (path, title, page, snapshot id) so even a clean document's place is kept.
+// Snapshots cannot be taken from an exception filter - MuPDF may hold locks mid-crash - which
+// is why they are written ahead, while the app is healthy. The one loss window is the last
+// 2 s of edits before a hard kill, the same trade every autosave makes.
+
+std::wstring Shell::recoveryDirectory()
+{
+    if (!m_recoveryDir.empty())
+        return m_recoveryDir;
+    wchar_t buffer[MAX_PATH]{};
+    const DWORD n = GetTempPathW(MAX_PATH, buffer);
+    if (n == 0 || n >= MAX_PATH)
+        return std::wstring();
+    std::wstring base(buffer, n);
+    while (!base.empty() && (base.back() == L'\\' || base.back() == L'/'))
+        base.pop_back();
+    const std::wstring dir = core::Settings::join(core::Settings::join(base, L"PDFbin"), L"recovery");
+    CreateDirectoryW(core::Settings::join(base, L"PDFbin").c_str(), nullptr);   // already there: fine
+    CreateDirectoryW(dir.c_str(), nullptr);
+    m_recoveryDir = dir;
+    m_recoveryManifest = core::Settings::join(dir, L"recovery.ini");
+    return dir;
+}
+
+void Shell::assignRecoveryId(DocumentTab& tab)
+{
+    if (!tab.recoveryId.empty())
+        return;
+    uint32_t hash = 2166136261u;                                    // FNV-1a over path + title
+    for (const wchar_t c : tab.path + tab.title) {
+        hash ^= static_cast<uint32_t>(c);
+        hash *= 16777619u;
+    }
+    tab.recoveryId = util::format(L"tab-%d-%llu-%08x", ++m_recoveryCounter,
+                                  static_cast<unsigned long long>(GetTickCount64()), hash);
+}
+
+void Shell::markRecoveryPending(DocumentTab& tab)
+{
+    if (!m_settings.crashRecovery)
+        return;
+    tab.recoveryPending = true;
+    tab.recoveryDirtyTick = GetTickCount64();
+}
+
+namespace {
+
+// recovery\<id>.pdf for a tab's snapshot id ("" when there is no folder or no id).
+std::wstring snapshotFile(const std::wstring& directory, const std::wstring& id)
+{
+    return id.empty() ? std::wstring() : core::Settings::join(directory, id + L".pdf");
+}
+
+bool snapshotExists(const std::wstring& directory, const std::wstring& id)
+{
+    const std::wstring file = snapshotFile(directory, id);
+    return !file.empty() && GetFileAttributesW(file.c_str()) != INVALID_FILE_ATTRIBUTES;
+}
+
+} // namespace
+
+bool Shell::writeRecoverySnapshot(DocumentTab& tab)
+{
+    if (!tab.document || !tab.document->isOpen())
+        return false;
+    assignRecoveryId(tab);
+    const std::wstring directory = recoveryDirectory();
+    if (directory.empty())
+        return false;
+    std::vector<uint8_t> bytes;
+    try {
+        bytes = tab.document->workingFileBytes();
+    } catch (const std::exception&) {
+        return false;                                             // the timer retries quietly next edit
+    }
+    if (bytes.empty())
+        return false;
+    // A temporary sibling first, then an atomic replace: a crash mid-write keeps the old snapshot.
+    const std::wstring temporary = core::Settings::join(directory, tab.recoveryId + L".pdf.tmp");
+    const std::wstring finalFile = snapshotFile(directory, tab.recoveryId);
+    if (!writeAllBytes(temporary, bytes))
+        return false;
+    if (!MoveFileExW(temporary.c_str(), finalFile.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+        DeleteFileW(temporary.c_str());
+        return false;
+    }
+    tab.recoverySnapshot = true;
+    return true;
+}
+
+void Shell::flushRecoverySnapshots(bool force)
+{
+    if (!m_settings.crashRecovery || m_tabs.empty())
+        return;
+    const ULONGLONG now = GetTickCount64();
+    const std::wstring directory = recoveryDirectory();
+    if (directory.empty())
+        return;
+    bool manifestDirty = false;
+    for (DocumentTab& tab : m_tabs) {
+        if (!tab.document || !tab.document->isOpen())
+            continue;
+        const bool needsSnapshot = tab.unsavedBase || tab.path.empty() || tab.document->isDirty();
+        if (needsSnapshot) {
+            const bool due = tab.recoveryPending && (force || now - tab.recoveryDirtyTick >= 2000);
+            if (due) {
+                if (writeRecoverySnapshot(tab))
+                    manifestDirty = true;
+                tab.recoveryPending = false;      // written, or failed: do not retry every tick
+            } else if (!tab.recoveryPending && !tab.recoverySnapshot) {
+                // A tab that never marked itself pending (created by a path that did not go
+                // through applyPageEdit/openDocumentTab): snapshot it now rather than never.
+                if (writeRecoverySnapshot(tab))
+                    manifestDirty = true;
+            }
+        } else if (tab.recoverySnapshot) {
+            // Back to clean (undo to the saved state, a save): the file on disk is the truth
+            // now, and a stale snapshot would resurrect undone edits after a crash.
+            deleteRecoverySnapshot(tab.recoveryId);
+            tab.recoverySnapshot = false;
+            tab.recoveryPending = false;
+            manifestDirty = true;
+        }
+        if (tab.recoveryPage != tab.page)
+            manifestDirty = true;
+    }
+    if (manifestDirty)
+        writeRecoveryManifest();
+}
+
+void Shell::writeRecoveryManifest()
+{
+    if (!m_settings.crashRecovery)
+        return;
+    const std::wstring directory = recoveryDirectory();
+    if (directory.empty())
+        return;
+    core::Settings store;
+    store.setInteger("Recovery", "Count", static_cast<int>(m_tabs.size()));
+    for (size_t i = 0; i < m_tabs.size(); ++i) {
+        DocumentTab& tab = m_tabs[i];
+        assignRecoveryId(tab);
+        const std::string n = std::to_string(i);
+        store.setText("Recovery", ("Path" + n).c_str(), tab.path);
+        store.setText("Recovery", ("Title" + n).c_str(), tab.title);
+        store.setInteger("Recovery", ("Page" + n).c_str(), tab.page);
+        store.setText("Recovery", ("Snapshot" + n).c_str(), tab.recoveryId);
+        tab.recoveryPage = tab.page;
+    }
+    store.setInteger("Recovery", "Active", m_active < m_tabs.size() ? static_cast<int>(m_active) : 0);
+    store.saveTo(m_recoveryManifest);
+}
+
+void Shell::deleteRecoverySnapshot(const std::wstring& id)
+{
+    if (id.empty())
+        return;
+    const std::wstring directory = recoveryDirectory();
+    if (directory.empty())
+        return;
+    DeleteFileW(snapshotFile(directory, id).c_str());
+    DeleteFileW(core::Settings::join(directory, id + L".pdf.tmp").c_str());
+}
+
+void Shell::clearRecoverySnapshots()
+{
+    const std::wstring directory = recoveryDirectory();
+    if (directory.empty())
+        return;
+    // Every snapshot the manifest knows of, plus the open tabs' own (belt and braces).
+    core::Settings store;
+    if (store.loadFrom(m_recoveryManifest)) {
+        const int count = std::clamp(store.integer("Recovery", "Count", 0), 0, 32);
+        for (int i = 0; i < count; ++i)
+            deleteRecoverySnapshot(store.text("Recovery", ("Snapshot" + std::to_string(i)).c_str()));
+    }
+    for (const DocumentTab& tab : m_tabs)
+        deleteRecoverySnapshot(tab.recoveryId);
+    DeleteFileW(m_recoveryManifest.c_str());
+}
+
+bool Shell::restoreRecoveredDocuments()
+{
+    if (!m_settings.crashRecovery)
+        return false;
+    const std::wstring directory = recoveryDirectory();
+    if (directory.empty() || GetFileAttributesW(m_recoveryManifest.c_str()) == INVALID_FILE_ATTRIBUTES)
+        return false;                                             // nothing left by an unclean exit
+    core::Settings store;
+    if (!store.loadFrom(m_recoveryManifest))
+        return false;
+    struct Entry {
+        std::wstring path, title, snapshot;
+        int page = 0;
+    };
+    // Read every entry before opening any tab: opening writes manifests again, and an
+    // interrupted restore must not lose the entries it has not reached yet.
+    std::vector<Entry> entries;
+    const int count = std::clamp(store.integer("Recovery", "Count", 0), 0, 32);
+    for (int i = 0; i < count; ++i) {
+        const std::string n = std::to_string(i);
+        entries.push_back(Entry{ store.text("Recovery", ("Path" + n).c_str()),
+                                 store.text("Recovery", ("Title" + n).c_str()),
+                                 store.text("Recovery", ("Snapshot" + n).c_str()),
+                                 store.integer("Recovery", ("Page" + n).c_str(), 0) });
+    }
+    int opened = 0;
+    for (const Entry& entry : entries) {
+        std::unique_ptr<Document> doc;
+        bool fromSnapshot = false;
+        std::vector<uint8_t> bytes;
+        if (snapshotExists(directory, entry.snapshot) && readAllBytes(snapshotFile(directory, entry.snapshot), bytes) && !bytes.empty()) {
+            try {
+                doc = Document::fromBytes(bytes);                 // the unsaved working state
+                fromSnapshot = true;
+            } catch (const std::exception&) {
+                doc.reset();                                      // a torn snapshot: fall through to the file
+            }
+        }
+        if (!doc && !entry.path.empty() && GetFileAttributesW(entry.path.c_str()) != INVALID_FILE_ATTRIBUTES) {
+            try {
+                doc = std::make_unique<Document>();
+                doc->open(entry.path);
+            } catch (const std::exception&) {
+                doc.reset();
+            }
+        }
+        if (!doc)
+            continue;                                             // file gone and no snapshot: nothing to recover
+        std::wstring title = entry.title.empty() ? util::fileNamePart(entry.path) : entry.title;
+        if (fromSnapshot && title.find(L" (recovered)") == std::wstring::npos)
+            title += L" (recovered)";
+        openDocumentTab(std::move(doc), title, entry.path, entry.page);
+        if (DocumentTab* tab = activeTab()) {
+            if (!entry.snapshot.empty())
+                tab->recoveryId = entry.snapshot;                 // keep writing to the same snapshot file
+            tab->unsavedBase = fromSnapshot;
+            tab->recoverySnapshot = fromSnapshot;
+            tab->recoveryPending = false;
+            if (fromSnapshot)
+                tab->modified = true;                             // differs from the file until saved
+        }
+        ++opened;
+    }
+    if (opened == 0)
+        return false;
+    writeRecoveryManifest();
+    toast(util::format(L"Recovered %d document%s from the last PDFbin session. "
+                       L"Unsaved changes are kept in the recovered tabs; save to keep them in their files.",
+                       opened, opened == 1 ? L"" : L"s"));
+    return true;
 }
 
 LRESULT CALLBACK Shell::wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) noexcept
@@ -606,6 +919,8 @@ LRESULT Shell::handleMessage(UINT msg, WPARAM wParam, LPARAM lParam)
     case WM_ACTIVATE:
         if (LOWORD(wParam) != WA_INACTIVE)
             invalidate();
+        else
+            flushRecoverySnapshots(true);   // leaving the app: snapshots go out now, not in 2 s
         return 0;
     case WM_SETTINGCHANGE:
         // Windows' "Choose your mode" (light / dark apps) broadcasts this; follow it when the
@@ -631,6 +946,7 @@ LRESULT Shell::handleMessage(UINT msg, WPARAM wParam, LPARAM lParam)
             // Cursor blink / toast expiry.
             if (!m_toasts.empty() || m_ui->isFocused("page") || m_ui->isFocused("zoom"))
                 invalidate();
+            flushRecoverySnapshots();   // crash-recovery snapshots that fell due (2 s quiet)
             SetTimer(m_hwnd, 1, 500, nullptr);
         }
         return 0;
@@ -719,6 +1035,7 @@ LRESULT Shell::handleMessage(UINT msg, WPARAM wParam, LPARAM lParam)
             // over another layer, the canvas tool does not see it).
             const bool covered = m_popup.has_value() || m_dialog.kind != DialogKind::None ||
                                  (m_findOpen && pointIn(findBarRect(), x, y)) ||
+                                 (bannerVisible() && pointIn(bannerRect(), x, y)) ||
                                  (m_mode != Mode::Read && !m_fullScreen && pointIn(m_palette, x, y)) ||
                                  (m_selMenuVisible && pointIn(m_selMenu, x, y)) ||
                                  (m_aiPopup && pointIn(m_aiPopupRect, x, y));
@@ -932,9 +1249,39 @@ LRESULT Shell::handleMessage(UINT msg, WPARAM wParam, LPARAM lParam)
         invalidate();
         return 0;
     }
+    case WM_DROPFILES: {
+        // Files dropped from Explorer (DragAcceptFiles in createWindow). Only PDFs open -
+        // Document::open is the PDF mime - anything else is counted and reported once.
+        const HDROP drop = reinterpret_cast<HDROP>(wParam);
+        const UINT count = DragQueryFileW(drop, 0xFFFFFFFF, nullptr, 0);
+        int opened = 0, skipped = 0;
+        for (UINT i = 0; i < count; ++i) {
+            const UINT length = DragQueryFileW(drop, i, nullptr, 0);
+            std::wstring path(length + 1, L'\0');
+            const UINT copied = length > 0 ? DragQueryFileW(drop, i, path.data(), length + 1) : 0;
+            path.resize(copied);   // the copied count excludes the null terminator
+            const size_t dot = path.find_last_of(L'.');
+            const bool isPdf = dot != std::wstring::npos && util::lower(path.substr(dot + 1)) == L"pdf" &&
+                               (GetFileAttributesW(path.c_str()) & FILE_ATTRIBUTE_DIRECTORY) == 0;
+            if (isPdf) {
+                openPath(path);
+                ++opened;
+            } else {
+                ++skipped;
+            }
+        }
+        DragFinish(drop);
+        if (skipped > 0)
+            toast(opened > 0 ? util::format(L"Opened %d PDF%s; %d other file%s skipped.",
+                                            opened, opened == 1 ? L"" : L"s", skipped, skipped == 1 ? L"" : L"s")
+                             : L"Only PDF files can be dropped on PDFbin.");
+        invalidate();
+        return 0;
+    }
     case WM_CLOSE:
         // pdfcraft's close guard, quit scope: clean tabs close at once, every unsaved
         // document asks before the window goes away.
+        flushRecoverySnapshots(true);   // if the quit is cancelled, the snapshots are fresh
         beginClose(PendingClose::Quit);
         return 0;
     case WM_DESTROY:

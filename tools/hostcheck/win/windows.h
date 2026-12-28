@@ -1075,9 +1075,14 @@ WINAPI DWORD SizeofResource(HINSTANCE, HRSRC);
 WINAPI BOOL FreeResource(HGLOBAL);
 WINAPI int LoadStringW(HINSTANCE, UINT, LPWSTR, int);
 WINAPI void DragAcceptFiles(HWND, BOOL);
+#define MSGFLT_ALLOW 1
+WINAPI BOOL ChangeWindowMessageFilterEx(HWND, UINT, DWORD, PVOID);
 WINAPI UINT DragQueryFileW(HDROP, UINT, LPWSTR, UINT);
 WINAPI void DragFinish(HDROP);
 WINAPI HINSTANCE ShellExecuteW(HWND, LPCWSTR, LPCWSTR, LPCWSTR, LPCWSTR, int);
+#define SHCNE_ASSOCCHANGED 0x08000000L
+#define SHCNF_IDLIST 0x0000
+WINAPI void SHChangeNotify(LONG, UINT, const void*, const void*);
 WINAPI BOOL Shell_NotifyIconW(DWORD, PVOID);
 WINAPI HRESULT SHGetKnownFolderPath(REFCLSID, DWORD, HANDLE, PWSTR*);
 WINAPI BOOL SHGetSpecialFolderPathW(HWND, LPWSTR, int, BOOL);
@@ -1147,6 +1152,7 @@ WINAPI LONG RegQueryValueExW(HKEY, LPCWSTR, LPDWORD, LPDWORD, LPBYTE, LPDWORD);
 WINAPI LONG RegSetValueExW(HKEY, LPCWSTR, DWORD, DWORD, const BYTE*, DWORD);
 WINAPI LONG RegDeleteValueW(HKEY, LPCWSTR);
 WINAPI LONG RegDeleteKeyW(HKEY, LPCWSTR);
+WINAPI LONG RegDeleteTreeW(HKEY, LPCWSTR);
 WINAPI LONG RegEnumKeyExW(HKEY, DWORD, LPWSTR, LPDWORD, LPDWORD, LPWSTR, LPDWORD, FILETIME*);
 WINAPI LONG RegEnumValueW(HKEY, DWORD, LPWSTR, LPDWORD, LPDWORD, LPDWORD, LPBYTE, LPDWORD);
 WINAPI LONG RegQueryInfoKeyW(HKEY, LPWSTR, LPDWORD, LPDWORD, LPDWORD, LPDWORD, LPDWORD, LPDWORD, LPDWORD, LPDWORD, LPDWORD, FILETIME*);
@@ -1848,7 +1854,7 @@ typedef DWORD FILEOPENDIALOGOPTIONS;
 struct IShellItem : IUnknown { virtual HRESULT BindToHandler(IUnknown*, const GUID&, REFIID, void**) = 0; virtual HRESULT GetParent(IShellItem**) = 0; virtual HRESULT GetDisplayName(SIGDN, LPWSTR*) = 0; virtual HRESULT GetAttributes(UINT, UINT*) = 0; virtual HRESULT Compare(IShellItem, UINT, INT*) = 0; };
 struct IModalWindow : IUnknown { virtual HRESULT Show(HWND) = 0; };
 struct IFileDialog : IModalWindow { virtual HRESULT SetFileTypes(UINT, const COMDLG_FILTERSPEC*) = 0; virtual HRESULT SetFileTypeIndex(UINT) = 0; virtual HRESULT GetFileTypeIndex(UINT*) = 0; virtual HRESULT Advise(IFileDialogEvents*, DWORD*) = 0; virtual HRESULT Unadvise(DWORD) = 0; virtual HRESULT SetOptions(FILEOPENDIALOGOPTIONS) = 0; virtual HRESULT GetOptions(FILEOPENDIALOGOPTIONS*) = 0; virtual HRESULT SetDefaultFolder(IShellItem*) = 0; virtual HRESULT SetFolder(IShellItem*) = 0; virtual HRESULT GetFolder(IShellItem**) = 0; virtual HRESULT GetCurrentSelection(IShellItem**) = 0; virtual HRESULT SetFileName(LPCWSTR) = 0; virtual HRESULT GetFileName(LPWSTR*) = 0; virtual HRESULT SetTitle(LPCWSTR) = 0; virtual HRESULT SetOkButtonLabel(LPCWSTR) = 0; virtual HRESULT SetFileNameLabel(LPCWSTR) = 0; virtual HRESULT GetResult(IShellItem**) = 0; virtual HRESULT AddPlace(IShellItem*, UINT) = 0; virtual HRESULT SetDefaultExtension(LPCWSTR) = 0; virtual HRESULT Close(INT) = 0; virtual HRESULT SetClientGuid(const GUID&) = 0; virtual HRESULT ClearClientData() = 0; virtual HRESULT SetFilter(IUnknown*) = 0; };
-struct IShellItemArray : IUnknown { };
+struct IShellItemArray : IUnknown { virtual HRESULT GetCount(DWORD*) = 0; virtual HRESULT GetItemAt(DWORD, IShellItem**) = 0; };
 struct IFileOpenDialog : IFileDialog { virtual HRESULT GetResults(IShellItemArray**) = 0; virtual HRESULT GetSelectedItems(IShellItemArray**) = 0; };
 struct IFileSaveDialog : IFileDialog { virtual HRESULT SetSaveAsItem(IShellItem*) = 0; };
 struct IFileDialogEvents : IUnknown { };

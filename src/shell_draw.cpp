@@ -564,7 +564,17 @@ static CommandId commandForToolItem(const char* groupId, const char* label)
         return CommandId::ToolFreeText;
     if (l == "Flatten")
         return CommandId::AnnotFlatten;
-    (void)groupId;
+    // Scan & OCR (the scan group): the items were placeholders until the OCR wiring landed.
+    if (groupId && std::string(groupId) == "scan") {
+        if (l == "Recognize in this file")
+            return CommandId::ScanRecognize;
+        if (l == "Recognize in multiple files")
+            return CommandId::ScanRecognizeMultiple;
+        if (l == "Enhance scanned file")
+            return CommandId::ScanEnhanceScanned;
+        if (l == "Enhance camera image")
+            return CommandId::ScanEnhanceImage;
+    }
     return CommandId::None;
 }
 

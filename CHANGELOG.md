@@ -3,6 +3,103 @@
 All notable changes to PDFbin, newest first. Every change to the source tree bumps the build
 number in `src/version.h` and adds an entry here (see `docs/VERSIONING.md`).
 
+## 1.0.0 (build 30) - 2026-12-28
+
+Five fixes from user reports (crash recovery, OCR, the notice banner, Ctrl+wheel zoom,
+drag-and-drop), abbreviated **CR · OCR · BNR · ZOOM · DND** below. The shell-internal
+hostcheck now compiles every translation unit (26/26 app, 15/15 engine): the two TUs that
+used `std::fstream` with a wide path (MSVC-only) go through new Win32 byte helpers
+(`writeAllBytes`/`readAllBytes` in `src/shell.cpp`), and the Windows stub gained the
+`RegDeleteTreeW` / `SHChangeNotify` / `IShellItemArray` declarations the shell already used.
+
+### Added - crash recovery (CR): unsaved work survives a crash
+- **PDFbin snapshots the working state of unsaved documents into `%TEMP%\PDFbin\recovery\`**
+  (`shell.cpp`, the engine's `Document::workingFileBytes` - a full write that keeps the
+  document's encryption, so a protected document never reaches the temp folder as plaintext)
+  plus a `recovery.ini` manifest listing every open tab (path, title, page, snapshot id).
+  Every edit through `applyPageEdit` and Undo/Redo marks its tab pending; the 500 ms timer
+  flushes the snapshot once edits have been quiet for 2 s (leaving the window flushes at
+  once). Snapshots are written beside their final name (`.pdf.tmp`) and atomically moved into
+  place, so a crash mid-write keeps the previous snapshot. Undoing back to the saved state,
+  saving, reverting and closing a tab each retire the tab's snapshot - the file on disk is
+  the truth again, and a stale snapshot can never resurrect undone edits.
+- **The next launch recovers a crashed session.** A clean quit clears the recovery folder
+  (`finishPendingClose`), so anything left in it at start-up means the previous run died:
+  each tab reopens from its snapshot where one exists (titled \u201c\u2026 (recovered)\u201d, counting
+  as modified until saved back to its file), else from its original path at the saved page,
+  and a toast says so. Recovery runs before the "reopen last session" setting, whose files
+  the recovered tabs already cover. This is the write-ahead answer to a hard crash: a
+  snapshot cannot be taken from an exception filter with MuPDF locks held, so it is taken
+  while the app is healthy, like Acrobat's autosave. The one loss window is the last ~2 s of
+  edits before a kill. Preferences > General gains **"Recover documents after a crash"**
+  (on by default; off clears the snapshots and keeps none).
+
+### Added - OCR (OCR): the MuPDF/Tesseract engine is wired to the shell
+- **Edit > Scan & OCR** (and the Scan & OCR tool group's items, which used to toast
+  "not available in this build yet"): *Recognize text in this file\u2026*,
+  *Recognize text in multiple files\u2026*, *Enhance scanned document*,
+  *Enhance camera image\u2026*. Recognition is `Document::ocrDocument` - MuPDF's pdfocr writer
+  over the Tesseract + Leptonica libraries already linked from `libmupdf` (MuPDF's Windows
+  solution builds them with `HAVE_TESSERACT`) - and produces a **searchable copy in a new
+  tab**; the original is untouched, and the copy counts as modified until saved. Multiple
+  files are recognized one by one, each saved where the user chooses (`<name> (OCR).pdf`
+  pre-filled); encrypted files are skipped and counted in the summary toast. Enhancement is
+  the engine's deskew/contrast pass (`enhanceScannedDocument` / `enhanceImageBytes`),
+  likewise as a new tab / a saved PNG.
+- **The OCR dialog** takes the Tesseract language code (default `eng`) and resolution
+  (default 300 dpi), and shows whether the data was found. The folder is resolved in order:
+  the dialog's folder (type it or Browse\u2026), `tessdata\` beside `PDFbin.exe`, beside the
+  exe itself, then `$TESSDATA_PREFIX`. A missing language says so in the dialog instead of
+  failing later.
+- **Language data is fetched, not committed**: `tools/fetch_tessdata.ps1` downloads
+  `eng.traineddata` (or `-Language <code>`) from the tesseract-ocr **tessdata_fast** project
+  - the traineddata companion of the <https://github.com/tesseract-ocr/tesseract> engine
+  MuPDF vendors - into `build\tessdata\`, and the installer ships it as `{app}\tessdata\`
+  when present (optional at install time; the runtime guidance covers its absence).
+
+### Fixed - the notice banner (BNR): its \u00d7 works, and it says what it is for
+- **The banner's \u00d7 (and "Highlight fields") could not be clicked.** The banner is drawn
+  over the page area, but the page area's press handling ran first in the frame and consumed
+  the press (`pressedOn`), so the banner's button never became the active widget and its
+  release did nothing. The banner now counts as a floater like the find bar and palette:
+  presses over it never start a page gesture, and the cursor stays an arrow over it. The
+  banner state is also per tab now - a shell-global banner showed the previous document's
+  notice (and its dismissal) over the next one - and a dismissal survives the rebuilds an
+  edit causes.
+- **What the popup is for:** it is pdfcraft's notice banner (`docs/UI_SPEC.md` \u00a72.3.2) - a
+  one-line heads-up about the document, dismissible with the \u00d7 and there until dismissed.
+  Its three forms are: N interactive form fields (with Highlight fields), an encrypted
+  document, and a **tagged PDF** - one whose catalog `MarkInfo/Marked` is true, i.e. it
+  carries a structure tree giving screen readers the true reading order and headings instead
+  of page geometry. Tagged is good news, so the text now says that in full ("Tagged PDF \u2014
+  a reading order for screen readers is available.") instead of the cryptic "This document
+  is tagged." An untagged document - no structure tree - shows no banner at all; most PDFs
+  are untagged, and the accessibility tools (Prepare for accessibility) are where that is
+  worked on, not a banner on every open.
+
+### Fixed - Ctrl+wheel zoom (ZOOM)
+- **Ctrl + mouse wheel now zooms** about the pointer (1.1\u00d7 a notch, wheel up zooms in),
+  the Acrobat/browser convention. It previously scrolled sideways - which is what Shift
+  (and now Ctrl+Shift) still does - and only Alt+wheel zoomed. Alt+wheel keeps zooming
+  (pdfcraft's scheme, Ctrl may join it) and Shift+Alt+wheel keeps stepping the zoom ladder.
+
+### Fixed - drag and drop (DND)
+- **Dropping a PDF from Explorer now opens it.** The window never called
+  `DragAcceptFiles` and had no `WM_DROPFILES` handler, despite the README's promise.
+  `createWindow` accepts drops; the handler opens every dropped `.pdf` in a tab (the
+  engine's `open` is PDF-only, so other files are counted and reported once, not with an
+  error box each) and finishes the drop properly. `ChangeWindowMessageFilterEx`
+  (MSGFLT_ALLOW for `WM_DROPFILES`/`WM_COPYDATA`/`WM_COPYGLOBALDATA`) keeps drops working
+  when the source Explorer runs elevated and PDFbin does not (UIPI).
+
+### Verification
+- `tools/hostcheck/check.sh`: **26 app TUs + 15 engine TUs compile clean** (the two shell
+  TUs that failed on Linux before this build are fixed by the byte helpers and stub
+  declarations above), 0 strong duplicate symbols; the only unresolved shell references are
+  the WebView2 `wv::` helpers, whose TU the script does not list.
+- Portable suite (`geom_tests` built on the host): all checks pass, including the new
+  `CrashRecovery` settings round-trip.
+
 ## 1.0.0 (build 29) - 2026-12-25
 
 - WebView2 support: PDFbin now bundles a fixed-version Microsoft Edge WebView2 runtime

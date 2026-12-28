@@ -20,7 +20,7 @@
 #define MyName      "PDFbin"
 #define MyPublisher "PDFbin contributors"
 #define MyVersion   "1.0.0"
-#define MyBuild     "29"
+#define MyBuild     "30"
 #define MyExe       "..\build\x64\Release\PDFbin.exe"
 
 [Setup]
@@ -87,6 +87,11 @@ Source: "..\third_party\mupdf\COPYING"; DestDir: "{app}"; DestName: "MuPDF-LICEN
 ; The app loads it from {app}\WebView2\<version>\WebView2Loader.dll (see src\webview2.cpp).
 ; No skipifsourcedoesntexist: the installer build must FAIL if the runtime was not fetched.
 Source: "..\build\webview2\**"; DestDir: "{app}\WebView2"; Flags: recursesubdirs ignoreversion
+; OCR language data (tessdata, e.g. eng.traineddata from the tesseract-ocr tessdata_fast
+; project), fetched into build\tessdata by tools\fetch_tessdata.ps1. The MuPDF pdfocr writer
+; is pointed at {app}\tessdata by the shell (see src\shell_cmds.cpp). Optional at install
+; time: without it, OCR still runs when a tessdata folder is found or chosen by the user.
+Source: "..\build\tessdata\**"; DestDir: "{app}\tessdata"; Flags: recursesubdirs ignoreversion skipifsourcedoesntexist
 
 [Icons]
 Name: "{group}\{#MyName}"; Filename: "{app}\{#MyName}.exe"; Comment: "PDF reader and editor"

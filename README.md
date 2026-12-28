@@ -62,6 +62,19 @@ You can also pass a PDF on the command line, drop one on the window, or use File
 The Release build also copies the Visual C++ runtime DLLs next to the exe (app-local
 deployment), so the `build\\x64\\Release` folder is a complete, self-contained program folder.
 
+**OCR language data (optional):** recognizing scanned text (Edit > Scan & OCR) runs MuPDF's
+Tesseract engine, which needs a `<language>.traineddata` file. Run
+`tools\\fetch_tessdata.ps1` once to download `eng.traineddata` from the tesseract-ocr
+[tessdata_fast](https://github.com/tesseract-ocr/tessdata_fast) project into
+`build\\tessdata\\` (the installer ships it as `tessdata\\` beside the exe); other languages
+work with `-Language <code>`, and the OCR dialog can also browse to any tessdata folder.
+Without data, OCR says where to put it instead of failing.
+
+**Crash recovery:** unsaved work is snapshotted into `%TEMP%\\PDFbin\\recovery\\` as you edit.
+A clean quit clears it; if PDFbin crashes, the next launch reopens the recovered tabs
+(unsaved changes included, marked modified until saved). Turn it off in
+Edit > Preferences > General ("Recover documents after a crash").
+
 ## Settings
 
 PDFbin keeps **`settings.ini`** (preferences, window placement) and **`history.ini`** (open

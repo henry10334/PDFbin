@@ -84,6 +84,7 @@ int runSettingsTests()
         AppSettings a;
         a.theme = 2;
         a.openInNewTab = false;
+        a.crashRecovery = false;
         a.defaultZoom = 1;
         a.defaultDisplay = 1;
         a.continuousScrolling = false;

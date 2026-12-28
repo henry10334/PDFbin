@@ -538,15 +538,38 @@ void Shell::rebuildTabModel(DocumentTab& tab)
     tab.layers = tab.document->layers();
     tab.sizes.clear();
     tab.sizesRotation = -1;
-    // pdfcraft's notice banner: "This document contains N interactive form fields." …
-    m_bannerDismissed = false;
-    m_showBanner = !tab.fields.empty();
-    if (m_showBanner)
-        m_bannerText = util::format(L"This document contains %d interactive form fields.", static_cast<int>(tab.fields.size()));
+    // pdfcraft's notice banner, per tab: "This document contains N interactive form fields." …
+    // A tagged PDF carries a structure tree (MarkInfo/Marked): screen readers follow its reading
+    // order and headings instead of guessing from the page geometry, which is purely good news -
+    // the banner says so in those words rather than "is tagged", which reads like a problem.
+    // A dismissal survives the rebuilds an edit causes (same text), resetting only when the
+    // notice itself changes.
+    std::wstring banner;
+    if (!tab.fields.empty())
+        banner = util::format(L"This document contains %d interactive form fields.", static_cast<int>(tab.fields.size()));
     else if (tab.document->isEncrypted())
-        m_showBanner = true, m_bannerText = L"This document is encrypted.";
+        banner = L"This document is encrypted.";
     else if (tab.document->isTagged())
-        m_showBanner = true, m_bannerText = L"This document is tagged.";
+        banner = L"Tagged PDF \u2014 a reading order for screen readers is available.";
+    if (banner != tab.bannerText) {
+        tab.bannerText = banner;
+        tab.bannerDismissed = false;
+    }
+}
+
+bool Shell::bannerVisible() const noexcept
+{
+    const DocumentTab* tab = activeTab();
+    return tab && !tab->bannerText.empty() && !tab->bannerDismissed;
+}
+
+D2D_RECT_F Shell::bannerRect() const noexcept
+{
+    if (!bannerVisible())
+        return D2D_RECT_F{};
+    const float areaW = Ui::width(m_pageArea);
+    const float bw = std::min(640.0f, std::max(1.0f, areaW - 80.0f));
+    return Ui::rect(m_pageArea.left + (areaW - bw) * 0.5f, m_pageArea.top + 12, bw, 36);
 }
 
 // ---- page area ----------------------------------------------------------------------------
@@ -561,16 +584,18 @@ void Shell::drawPageArea()
         return;
     }
     const int count = tab->document->pageCount();
-    const float areaW = Ui::width(m_pageArea), areaH = Ui::height(m_pageArea);
+    const float areaH = Ui::height(m_pageArea);
     // The layout at the view's fit or zoom (view.rs `Geometry::build`).
     rebuildLayout(*tab);
 
     // Wheel over the page area (not over the find bar), as pdfcraft's canvas (craft-libs
     // navigate/wheel.rs, `WheelScheme::Scroll`, the reader's): a plain wheel scrolls (the wheel
-    // line, 100 points a notch, by the scroll speed); Shift or Ctrl + wheel scrolls sideways; Alt +
-    // wheel zooms 1.1 a notch about the pointer (Ctrl may join the Alt); Shift + Alt + wheel steps
-    // the zoom ladder a rung a notch about the pointer, the part of a notch a trackpad has not
-    // finished kept for the next (`snap`). Not continuous, a plain wheel at the row's edge turns
+    // line, 100 points a notch, by the scroll speed); Ctrl + wheel zooms 1.1 a notch about the
+    // pointer, as in Acrobat and the browsers (Alt + wheel does the same, pdfcraft's scheme, and
+    // the two may join); Shift + wheel - and Ctrl + Shift + wheel - scrolls sideways; Shift + Alt
+    // + wheel steps the zoom ladder a rung a notch about the pointer, the part of a notch a
+    // trackpad has not finished kept for the next (`snap`). Not continuous, a plain wheel at the
+    // row's edge turns
     // the page instead (`wheel_turn` over `edge_ahead`, read at the offset the frame starts with:
     // a share that pans a long page to its edge does not also turn), a whole notch at a time.
     if (!m_findOpen || !ui.inside(findBarRect())) {
@@ -593,6 +618,10 @@ void Shell::drawPageArea()
                     const float factor = std::pow(1.1f, wheel);
                     zoomAbout(factor, true);
                 }
+            } else if (ctrl && !shift) {
+                // Ctrl + wheel: zoom about the pointer (wheel up zooms in), 1.1 a notch.
+                tab->wheelCarry = 0.0f;
+                zoomAbout(std::pow(1.1f, wheel), true);
             } else if (shift || ctrl) {
                 tab->wheelCarry = 0.0f;
                 tab->scrollX -= wheel * wheelLine();
@@ -629,7 +658,13 @@ void Shell::drawPageArea()
     // nothing drawn later acts on the same click - except the cards floating over the canvas (the
     // tool palette, the find bar), which are drawn after the pages and take their own input.
     const bool paletteShown = m_mode != Mode::Read && !m_fullScreen;
+    // The notice banner floats over the page too: the page area must not take the press meant
+    // for its × (or its "Highlight fields"), or the press is consumed here and the banner's
+    // button never becomes the active widget - the × looked dead. bannerRect() is {} when no
+    // banner shows, and inside({}) is never true.
+    const D2D_RECT_F banner = bannerRect();
     const bool overFloater = (paletteShown && ui.inside(m_palette)) || (m_findOpen && ui.inside(findBarRect()))
+                             || ui.inside(banner)
                              || (m_selMenuVisible && ui.inside(m_selMenu)) || (m_aiPopup && ui.inside(m_aiPopupRect));
     D2D_RECT_F pointerRect{};
     const int pointerPage = overFloater ? -1 : pageUnder(*tab, m_input.x, m_input.y, pointerRect);
@@ -658,7 +693,7 @@ void Shell::drawPageArea()
     }
     const bool panTool = m_tool == Tool::Hand || m_spaceHeld;
     const bool onLink = m_overLink && m_overLinkIndex >= 0 && m_overLinkIndex < static_cast<int>(tab->links.size());
-    if (m_tbActive && m_tool != Tool::EditText && ui.pressedOn("tbaway", m_pageArea))
+    if (m_tbActive && m_tool != Tool::EditText && !overFloater && ui.pressedOn("tbaway", m_pageArea))
         commitTextBox();                              // a press with any other tool commits the box
     else if (overFloater) {
         if (tab->gesture.active && !m_input.down)
@@ -874,13 +909,12 @@ void Shell::drawPageArea()
         ui.fill(Ui::rect(m_pageArea.right - 10, y, 6, thumb), c, 3.0f);
     }
 
-    // Notice banner.
-    if (m_showBanner && !m_bannerDismissed) {
-        const float bw = std::min(640.0f, areaW - 80.0f);
-        const D2D_RECT_F banner = Ui::rect(m_pageArea.left + (areaW - bw) * 0.5f, m_pageArea.top + 12, bw, 36);
+    // Notice banner (its tab's text; bannerRect() already accounted for the dismissal).
+    if (bannerVisible()) {
         ui.fill(banner, m_theme.bannerBg, 8.0f);
         ui.stroke(banner, m_theme.bannerBorder, 1.0f, 8.0f);
-        ui.text(m_bannerText.c_str(), Ui::rect(banner.left + 14, banner.top, bw - 160, 36), 12.0f, m_theme.bannerText);
+        const float bw = Ui::width(banner);
+        ui.text(tab->bannerText.c_str(), Ui::rect(banner.left + 14, banner.top, bw - (!tab->fields.empty() ? 160.0f : 60.0f), 36), 12.0f, m_theme.bannerText);
         if (!tab->fields.empty()) {
             const D2D_RECT_F hl = Ui::rect(banner.right - 150, banner.top + 6, 104, 24);
             ui.text(L"Highlight fields", hl, 12.0f, m_theme.link, true, DWRITE_TEXT_ALIGNMENT_CENTER);
@@ -889,7 +923,7 @@ void Shell::drawPageArea()
         }
         const D2D_RECT_F dismiss = Ui::rect(banner.right - 36, banner.top + 6, 24, 24);
         if (ui.iconButton("bannerx", "x", dismiss, m_theme.bannerText, false, 14.0f, 4.0f))
-            m_bannerDismissed = true;
+            tab->bannerDismissed = true;
     }
 
     // Field highlight overlay (Highlight fields): outline every widget's rect.
@@ -1285,19 +1319,17 @@ void Shell::drawRightPanel()
                         std::wstring dest;
                         if (pickSavePath(dest, L"Export annotations", L"*.xfdf", L"xfdf")) {
                             const std::string xfdf = t2->document->exportAnnotationsXfdf();
-                            std::ofstream f(dest, std::ios::binary);
-                            if (f) {
-                                f.write(xfdf.data(), static_cast<std::streamsize>(xfdf.size()));
+                            if (writeAllBytes(dest, std::vector<uint8_t>(xfdf.begin(), xfdf.end())))
                                 toast(util::format(L"Exported annotations to %s", util::fileNamePart(dest).c_str()));
-                            } else
+                            else
                                 toast(L"Could not write that file.");
                         }
                     } else if (sid == "annimport") {
                         std::wstring path;
                         if (pickFileAny(path, L"Import annotations (XFDF)")) {
-                            std::ifstream f(path, std::ios::binary);
-                            if (f) {
-                                const std::string xfdf((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+                            std::vector<uint8_t> bytes;
+                            if (readAllBytes(path, bytes)) {
+                                const std::string xfdf(bytes.begin(), bytes.end());
                                 int added = 0;
                                 applyPageEdit(*t2, "Import annotations", Document::Right::Annotate,
                                               [&](Document& doc) { added = doc.importAnnotationsXfdf(xfdf); });
@@ -1377,7 +1409,7 @@ void Shell::drawRightPanel()
             if (!a.contents.empty())
                 ui.text(util::fromUtf8(a.contents).c_str(), Ui::rect(nameRect.left, row.top + 36, Ui::width(nameRect) - 78, h - 36), 12.0f, m_theme.text,
                         false, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, true);
-            if (r - 1 < static_cast<int>(details.size())) {
+            if (r > 0 && r - 1 < details.size()) {   // r counts rows shown so far; details line up by index
                 const Document::AnnotRef ref = details[r - 1].ref;
                 const D2D_RECT_F rep = Ui::rect(row.right - 76, row.top + 3, 24, 24);
                 if (ui.iconButton(("annrep" + std::to_string(r)).c_str(), "message-circle-reply", rep, m_theme.textSecondary, false, 13.0f, 3.0f))
@@ -1528,11 +1560,9 @@ void Shell::drawRightPanel()
                 if (pickSavePath(dest, L"Save attachment", L"*.*", nullptr)) {
                     try {
                         const std::vector<uint8_t> bytes = tab->document->attachmentContents(key);
-                        std::ofstream f(dest, std::ios::binary);
-                        if (f) {
-                            f.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+                        if (writeAllBytes(dest, bytes))
                             toast(util::format(L"Saved %s", util::fileNamePart(dest).c_str()));
-                        } else
+                        else
                             toast(L"Could not write that file.");
                     } catch (...) {
                         toast(L"Could not read the attachment.");
