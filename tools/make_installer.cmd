@@ -23,9 +23,9 @@ if not exist "%ROOT%\build\x64\Release\PDFbin.exe" (
     pause
     exit /b 1
 )
-if not exist "%ROOT%\build\webview2" (
-    echo Fetching the bundled WebView2 runtime into build\webview2 ...
-    powershell -NoProfile -ExecutionPolicy Bypass -File "%ROOT%\tools\fetch_webview2_runtime.ps1" -OutDir "%ROOT%\build\webview2" || echo WARNING: WebView2 runtime bundling failed - the app will use the external-browser fallback.
+if not exist "%ROOT%\build\webview2\WebView2Loader.dll" (
+    echo Fetching the WebView2 loader + Evergreen bootstrapper into build\webview2 ...
+    powershell -NoProfile -ExecutionPolicy Bypass -File "%ROOT%\tools\fetch_webview2_evergreen.ps1" -OutDir "%ROOT%\build\webview2" || echo WARNING: WebView2 loader fetch failed - the installer build will fail until build\webview2\WebView2Loader.dll exists.
 )
 echo Compiling the installer with %ISSCC% ...
 "%ISSCC%" "%ROOT%\installer\PDFbin.iss"

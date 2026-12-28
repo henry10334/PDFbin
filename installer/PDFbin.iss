@@ -20,7 +20,7 @@
 #define MyName      "PDFbin"
 #define MyPublisher "PDFbin contributors"
 #define MyVersion   "1.0.0"
-#define MyBuild     "30"
+#define MyBuild     "31"
 #define MyExe       "..\build\x64\Release\PDFbin.exe"
 
 [Setup]
@@ -81,12 +81,22 @@ Source: "..\NOTICE.md"; DestDir: "{app}"; DestName: "NOTICE.txt"; Flags: ignorev
 Source: "..\CHANGELOG.md"; DestDir: "{app}"; DestName: "CHANGELOG.txt"; Flags: ignoreversion skipifsourcedoesntexist
 ; MuPDF's own licence text (AGPL-3.0), shipped with the program as the AGPL requires.
 Source: "..\third_party\mupdf\COPYING"; DestDir: "{app}"; DestName: "MuPDF-LICENSE.txt"; Flags: ignoreversion skipifsourcedoesntexist
-; Bundled fixed-version WebView2 runtime (build\webview2\<version>\, fetched by
-; tools\fetch_webview2_runtime.ps1). Microsoft permits redistributing the runtime with
-; the app, so the in-app AI panel works on PCs with no WebView2 runtime installed.
-; The app loads it from {app}\WebView2\<version>\WebView2Loader.dll (see src\webview2.cpp).
-; No skipifsourcedoesntexist: the installer build must FAIL if the runtime was not fetched.
-Source: "..\build\webview2\**"; DestDir: "{app}\WebView2"; Flags: recursesubdirs ignoreversion
+; WebView2 in Evergreen mode (build 31+): the installer ships only the ~160 KB x64
+; WebView2Loader.dll beside the exe (fetched into build\webview2 by
+; tools\fetch_webview2_evergreen.ps1). The loader then finds the machine's shared
+; Evergreen runtime through the registry - Windows 11 ships it and Microsoft updates it
+; in place - so the in-app AI/search overlay needs no 250 MB bundled runtime. Older
+; installs carrying a fixed-version runtime under {app}\WebView2\<version>\ still work:
+; src\webview2.cpp recognizes that layout after the beside-exe loader.
+; No skipifsourcedoesntexist on the loader: the installer build must FAIL if it was not
+; fetched (without it the overlay cannot even look for a runtime).
+Source: "..\build\webview2\WebView2Loader.dll"; DestDir: "{app}"; Flags: ignoreversion
+; Microsoft's ~2 MB Evergreen Bootstrapper, run post-install ONLY on machines with no
+; WebView2 runtime (see [Code] below). It downloads the runtime from Microsoft, so those
+; installs need internet access; run from this elevated setup it installs per-machine.
+; Optional at install time: without it, a runtime-less machine simply keeps the overlay
+; unavailable and the app falls back to the external browser.
+Source: "..\build\webview2\MicrosoftEdgeWebview2Setup.exe"; DestDir: "{app}"; DestName: "WebView2Bootstrapper.exe"; Flags: ignoreversion skipifsourcedoesntexist
 ; OCR language data (tessdata, e.g. eng.traineddata from the tesseract-ocr tessdata_fast
 ; project), fetched into build\tessdata by tools\fetch_tessdata.ps1. The MuPDF pdfocr writer
 ; is pointed at {app}\tessdata by the shell (see src\shell_cmds.cpp). Optional at install
@@ -113,4 +123,40 @@ Root: HKLM; Subkey: "Software\{#MyName}\Capabilities\FileAssociations"; ValueTyp
 Root: HKLM; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueName: "{#MyName}"; ValueData: "Software\{#MyName}\Capabilities"; Flags: uninsdeletevalue; Tasks: register
 
 [Run]
+; Evergreen WebView2 runtime, only when the machine has none (NeedsWebView2Bootstrapper
+; in [Code]): run the ~2 MB bootstrapper silently (it fetches the runtime from Microsoft),
+; then delete it - it is the installer's tool, not part of the installed app. On machines
+; that already have the runtime (Windows 11, most Windows 10) both entries are skipped
+; and [UninstallDelete] still removes a leftover bootstrapper if setup was interrupted.
+Filename: "{app}\WebView2Bootstrapper.exe"; Parameters: "/silent /install"; Flags: runhidden waituntilterminated; Check: NeedsWebView2Bootstrapper
+Filename: "{cmd}"; Parameters: "/C del /F /Q ""{app}\WebView2Bootstrapper.exe"""; Flags: runhidden; Check: BootstrapperPresent
 Filename: "{app}\{#MyName}.exe"; Description: "{cm:LaunchProgram,{#StringChange(MyName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent
+
+[UninstallDelete]
+Type: files; Name: "{app}\WebView2Bootstrapper.exe"
+
+[Code]
+function EdgeUpdatePv(RootKey: Integer; Subkey: String): Boolean;
+var
+  Pv: String;
+begin
+  Result := RegQueryStringValue(RootKey, Subkey, 'pv', Pv) and (Pv <> '');
+end;
+
+function BootstrapperPresent: Boolean;
+begin
+  Result := FileExists(ExpandConstant('{app}\WebView2Bootstrapper.exe'));
+end;
+
+{ True when no Evergreen WebView2 runtime is registered (per-machine HKLM - the native
+  view for this 64-bit setup, plus the WOW6432Node view - or per-user HKCU) AND the
+  bootstrapper was bundled. When both are false/true the [Run] entries above do nothing:
+  a machine that already has the runtime never touches the network. }
+function NeedsWebView2Bootstrapper: Boolean;
+const
+  Key = 'SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}';
+  KeyWow6432 = 'SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}';
+begin
+  Result := not EdgeUpdatePv(HKLM, Key) and not EdgeUpdatePv(HKLM, KeyWow6432) and
+            not EdgeUpdatePv(HKCU, Key) and BootstrapperPresent;
+end;

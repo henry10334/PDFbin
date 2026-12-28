@@ -1,9 +1,12 @@
 // PDFbin - an embedded Chromium view (Microsoft WebView2) for the in-app web/AI search.
 //
-// The Edge WebView2 runtime is used in Evergreen mode: WebView2Loader.dll is loaded dynamically
-// from the installed runtime's folder (found via the EdgeUpdate registry key or by scanning the
-// Application directory), so the app needs no import library and bundles nothing; when no
-// runtime is present, available() is false and the caller falls back to the external browser.
+// The Edge WebView2 runtime is used in Evergreen mode: the installer ships only the ~160 KB
+// WebView2Loader.dll beside the exe, and the loader finds the machine's Evergreen runtime
+// through the EdgeUpdate registry key (Windows 11 ships it; Microsoft updates it in place).
+// webview2.cpp loads the loader dynamically (no import library); a fixed-version runtime
+// folder under <exe>\WebView2\ (pre-Evergreen installs) and the installed runtime's own
+// folder remain fallbacks. When no runtime is present at all, available() is false and the
+// caller falls back to the external browser.
 // The COM interface declarations come from third_party/webview2/WebView2.h (the official SDK
 // header). No WebView2 IIDs are needed: every interface is obtained through the completion
 // handlers' Invoke parameters, and QueryInterface only ever answers IID_IUnknown.

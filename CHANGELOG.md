@@ -3,6 +3,47 @@
 All notable changes to PDFbin, newest first. Every change to the source tree bumps the build
 number in `src/version.h` and adds an entry here (see `docs/VERSIONING.md`).
 
+## 1.0.0 (build 31) - 2026-12-28
+
+### Changed - WebView2 ships Evergreen, not a bundled 250 MB runtime
+- **The installer no longer bundles the fixed-version WebView2 runtime** (over 250 MB
+  inside every install and portable zip - Microsoft's own figure for the fixed-version
+  binaries). The in-app web/AI overlay now runs in **Evergreen** mode: the installer
+  ships only the ~160 KB x64 `WebView2Loader.dll` beside `PDFbin.exe` (fetched from the
+  `Microsoft.Web.WebView2` SDK package by the new `tools/fetch_webview2_evergreen.ps1`),
+  and the loader finds the machine's shared Evergreen runtime through the EdgeUpdate
+  registry key. Windows 11 ships that runtime and Microsoft updates it in place; most
+  Windows 10 PCs have it via Windows Update. To keep the old "works on a PC with no
+  runtime" guarantee, the installer also carries Microsoft's ~2 MB Evergreen
+  Bootstrapper and runs it silently post-install only when no runtime is registered
+  (HKLM/HKCU EdgeUpdate `pv` check in `installer/PDFbin.iss`), deleting it afterwards.
+  That path needs internet at install time; without it (or without the bootstrapper)
+  `wv::available()` is false and search falls back to the external browser, as before.
+  `tools/fetch_webview2_runtime.ps1` is kept for fixed-version bundles, and
+  `src/webview2.cpp` still recognizes a `{app}\WebView2\<version>\` folder.
+- **Evergreen-path code fixes** (`src/webview2.cpp`): `available()` consulted the cached
+  `g_loader`, which the beside-exe branch never set - it could report "no runtime" with
+  a good loader sitting next to the exe. The loader is cached on every successful load
+  and `available()` uses the returned module; the registry branch now prepends each
+  Application base to the `pv` version (it previously pushed a bare version string).
+  The no-runtime panel text (`src/shell_select.cpp`) no longer mentions a bundled
+  `WebView2\` folder.
+- **About the "~10 MB WebView2 package":** that is roughly the size of the
+  `Microsoft.Web.WebView2` *SDK* NuGet package (loader DLLs/libs for x86/x64/ARM64,
+  headers, build targets) - the Chromium runtime is not in it, so it cannot run a
+  search overlay by itself. What makes the overlay work at ~2 MB total is the loader
+  plus the system Evergreen runtime (or the bootstrapper fetching that runtime on
+  first install).
+- CI (`.github/workflows/build.yml`) and `tools/make_installer.cmd` now fetch the
+  Evergreen pieces; the portable artifact gets the loader beside the exe. Total WebView2
+  payload in the installer: ~2 MB instead of ~250 MB.
+
+### Verification
+- Hostcheck + portable tests as in build 30 (`src/shell_select.cpp` text compiles
+  clean; `src/webview2.cpp` is not part of the hostcheck, and the installer/CI/fetch
+  scripts only run on Windows). Remaining manual check: a Windows build + install on a
+  machine/VM with no WebView2 runtime, to watch the bootstrapper path fire.
+
 ## 1.0.0 (build 30) - 2026-12-28
 
 Five fixes from user reports (crash recovery, OCR, the notice banner, Ctrl+wheel zoom,

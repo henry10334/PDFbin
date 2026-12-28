@@ -75,19 +75,24 @@ jobs:
         shell: pwsh
         run: msbuild PDFbin.sln /m /p:Configuration=$env:CONFIGURATION /p:Platform=$env:PLATFORM /v:m /nologo
 
-      - name: Bundle the WebView2 fixed-version runtime (required)
+      - name: Fetch the WebView2 loader + Evergreen bootstrapper (loader required)
         shell: pwsh
         run: |
-          # Hard-fails the build if the runtime cannot be fetched - we never ship silently without it.
-          pwsh -NoProfile -File tools/fetch_webview2_runtime.ps1 -OutDir build/webview2 2>&1 | Tee-Object -FilePath wv2-fetch.log
+          # Evergreen mode (build 31+): only the ~160 KB loader ships beside the exe and the
+          # ~2 MB bootstrapper runs at install time on machines with no runtime yet - the
+          # 250 MB fixed-version runtime is no longer bundled. Hard-fails without the loader.
+          pwsh -NoProfile -File tools/fetch_webview2_evergreen.ps1 -OutDir build/webview2 2>&1 | Tee-Object -FilePath wv2-fetch.log
           Write-Host "build\webview2 contents:"
           if (Test-Path build/webview2) { Get-ChildItem build/webview2 -Recurse | Select-Object -First 30 | ForEach-Object FullName } else { Write-Host "(missing)" }
-          if (-not (Test-Path 'build/webview2/*/WebView2Loader.dll')) {
-            throw "Bundled WebView2 runtime missing after fetch step."
+          if (-not (Test-Path 'build/webview2/WebView2Loader.dll')) {
+            throw "WebView2Loader.dll missing after fetch step."
           }
-          Get-ChildItem build/webview2 -Recurse -File | Measure-Object -Property Length -Sum | ForEach-Object {
-            Write-Host ("Bundled WebView2 runtime: {0:N1} MB in build\webview2" -f ($_.Sum / 1MB))
+          Get-ChildItem build/webview2 -File | Measure-Object -Property Length -Sum | ForEach-Object {
+            Write-Host ("WebView2 loader + bootstrapper: {0:N1} MB in build\webview2" -f ($_.Sum / 1MB))
           }
+
+          # Portable artifact: the loader must sit beside PDFbin.exe (Evergreen lookup).
+          Copy-Item build/webview2/WebView2Loader.dll build/x64/Release/ -Force
 
       - name: Install Inno Setup 6
         shell: pwsh

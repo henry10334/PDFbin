@@ -70,6 +70,13 @@ Tesseract engine, which needs a `<language>.traineddata` file. Run
 work with `-Language <code>`, and the OCR dialog can also browse to any tessdata folder.
 Without data, OCR says where to put it instead of failing.
 
+**WebView2 (in-app web/AI search):** the overlay uses the machine's Evergreen WebView2
+runtime (Windows ships and updates it), so the installer ships only the ~160 KB
+`WebView2Loader.dll` plus Microsoft's ~2 MB Evergreen bootstrapper (run at install time
+only on PCs that have no runtime yet). Run `tools\fetch_webview2_evergreen.ps1` once to
+fetch both into `build\webview2\` before building the installer - no 250 MB runtime
+folder is bundled any more.
+
 **Crash recovery:** unsaved work is snapshotted into `%TEMP%\\PDFbin\\recovery\\` as you edit.
 A clean quit clears it; if PDFbin crashes, the next launch reopens the recovered tabs
 (unsaved changes included, marked modified until saved). Turn it off in

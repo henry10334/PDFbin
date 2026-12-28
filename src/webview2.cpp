@@ -47,15 +47,25 @@ void addVersionFolders(const std::wstring& base, std::vector<std::wstring>& vers
     }
 }
 
-// Loads WebView2Loader.dll: first from the app's own folder / PATH, then from the bundled
-// fixed-version runtime (<exe>\WebView2\...), then from the installed Edge WebView2 runtime
-// (registry version, else the newest folder under the Application dir).
+// Loads WebView2Loader.dll, in order:
+//   1. next to the exe (the installer ships the ~160 KB x64 loader there): the loader then
+//      finds the machine's Evergreen runtime through the registry - the normal path.
+//      Windows 11 ships that runtime and Microsoft updates it in place, so nothing else
+//      needs bundling (the old fixed-version runtime folder was 250 MB+ per install).
+//   2. a bundled fixed-version runtime under <exe>\WebView2\... (installs from before the
+//      Evergreen switch, and any portable folder that still carries one).
+//   3. the installed runtime's own folder (registry version, else the newest folder under
+//      the Application dir), whose loader is paired with its explicit browser folder.
 HMODULE loadLoader()
 {
-    if (HMODULE h = LoadLibraryW(L"WebView2Loader.dll"))
-        return h;   // loader next to the exe / on PATH: default (registry) browser lookup
+    if (g_loader)
+        return g_loader;
+    if (HMODULE h = LoadLibraryW(L"WebView2Loader.dll")) {
+        g_loader = h;             // Evergreen: no explicit browser folder (g_browserDir stays empty)
+        return h;
+    }
     std::vector<std::wstring> versions;
-    // Bundled fixed-version runtime shipped inside the PDFbin install folder.
+    // Bundled fixed-version runtime shipped inside the PDFbin install folder (older installs).
     addVersionFolders(exeDir() + L"\\WebView2\\", versions);
     if (const std::wstring direct = exeDir() + L"\\WebView2\\";
         GetFileAttributesW((direct + L"WebView2Loader.dll").c_str()) != INVALID_FILE_ATTRIBUTES)
@@ -63,11 +73,13 @@ HMODULE loadLoader()
     const wchar_t* kEdgeKey = L"SOFTWARE\\Microsoft\\EdgeUpdate\\Clients\\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}";
     const wchar_t* kBases[] = { L"C:\\Program Files (x86)\\Microsoft\\EdgeWebView\\Application\\",
                                 L"C:\\Program Files\\Microsoft\\EdgeWebView\\Application\\" };
-    wchar_t pv[64] = {};
-    DWORD sz = sizeof(pv);
     for (HKEY root : { HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE }) {
-        if (RegGetValueW(root, kEdgeKey, L"pv", RRF_RT_REG_SZ, nullptr, pv, &sz) == ERROR_SUCCESS && pv[0])
-            versions.push_back(pv);
+        wchar_t pv[64] = {};
+        DWORD sz = sizeof(pv);
+        if (RegGetValueW(root, kEdgeKey, L"pv", RRF_RT_REG_SZ, nullptr, pv, &sz) == ERROR_SUCCESS && pv[0]) {
+            for (const wchar_t* base : kBases)
+                versions.push_back(std::wstring(base) + pv);
+        }
     }
     for (const wchar_t* base : kBases)
         addVersionFolders(base, versions);
@@ -76,6 +88,7 @@ HMODULE loadLoader()
     for (const std::wstring& v : versions) {
         const std::wstring p = v + (v.back() == L'\\' ? L"" : L"\\") + L"WebView2Loader.dll";
         if (HMODULE h = LoadLibraryW(p.c_str())) {
+            g_loader = h;
             g_browserDir = v;   // fixed-version runtime: the browser folder must be passed explicitly
             return h;
         }
@@ -210,7 +223,8 @@ bool registerClass(HINSTANCE inst)
 
 bool available()
 {
-    return loadLoader() != nullptr && GetProcAddress(g_loader, "CreateCoreWebView2EnvironmentWithOptions") != nullptr;
+    const HMODULE h = loadLoader();
+    return h && GetProcAddress(h, "CreateCoreWebView2EnvironmentWithOptions") != nullptr;
 }
 
 HWND showPopup(HINSTANCE inst, HWND owner, int x, int y, int w, int h, const std::wstring& url)
