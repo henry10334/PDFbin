@@ -159,10 +159,9 @@ end;
   bootstrapper was bundled. When both are false/true the [Run] entries above do nothing:
   a machine that already has the runtime never touches the network. }
 function NeedsWebView2Bootstrapper: Boolean;
-const
-  Key = 'SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}';
-  KeyWow6432 = 'SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}';
 begin
-  Result := not EdgeUpdatePv(HKLM, Key) and not EdgeUpdatePv(HKLM, KeyWow6432) and
-            not EdgeUpdatePv(HKCU, Key) and BootstrapperPresent;
+  Result := not EdgeUpdatePv(HKLM, 'SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}') and
+            not EdgeUpdatePv(HKLM, 'SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}') and
+            not EdgeUpdatePv(HKCU, 'SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}') and
+            BootstrapperPresent;
 end;

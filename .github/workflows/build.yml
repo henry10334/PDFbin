@@ -136,8 +136,17 @@ jobs:
           )
           $iscc = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
           if (-not $iscc) { throw "ISCC.exe (Inno Setup 6) not found after the chocolatey install." }
-          & $iscc installer\PDFbin.iss
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $output = & $iscc installer\PDFbin.iss 2>&1 | Out-String
+          $code = $LASTEXITCODE
+          # Surface ISCC errors as annotations (visible without downloading the full log).
+          ($output -split "`n") | ForEach-Object { $_.TrimEnd("`r") } | Where-Object { $_ -match '(?i)\berror\b' } | ForEach-Object {
+            Write-Host "::error title=Inno Setup compile::$_"
+          }
+          if ($code -ne 0) {
+            Write-Host "--- ISCC output (tail) ---"
+            Write-Host (($output -split "`n" | Select-Object -Last 15) -join "`n")
+            exit $code
+          }
           Get-ChildItem build\installer\*.exe | Select-Object Name, Length
 
       - name: Upload installer artifact
