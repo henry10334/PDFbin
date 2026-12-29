@@ -153,6 +153,7 @@ void Shell::noteClick()
 
 void Shell::selectPress(DocumentTab& tab, int page, const PageMap& map, bool column, bool shift, int clicks)
 {
+    clearAnnotSelection();   // a text-selection press deselects any annotation
     // craft-libs `TextSelectTool::press`. Off every page, or a page without text: nothing selected.
     if (page < 0) {
         clearSelection(tab);
@@ -969,6 +970,179 @@ void Shell::openAddTextDialog(int page, float vx, float vy)
 
 // The Edit-text tool's image picking: the topmost image whose displayed rect contains the point.
 // Returns true when one was selected (a drag may follow); clears the selection otherwise.
+
+// ---- annotation move/resize (Select/Hand tools) -------------------------------------------
+// A press on an annotation selects it; dragging its body moves it, dragging a handle
+// resizes it. The engine maps the stored geometry (pdfcraft move_annotation / set_rect);
+// here we only track the rectangle and commit on release as one undo step.
+
+void Shell::clearAnnotSelection()
+{
+    m_selAnnot = Document::AnnotRef{};
+    m_selAnnotTab = -1;
+    m_annotDrag = false;
+    m_overAnnotHandle = -1;
+}
+
+bool Shell::annotSelectionValid(const DocumentTab& tab) const
+{
+    return m_selAnnotTab >= 0 && m_selAnnotTab < static_cast<int>(m_tabs.size()) &&
+           &m_tabs[m_selAnnotTab] == &tab && m_selAnnot.page >= 0 && tab.document != nullptr;
+}
+
+void Shell::ensureAnnotCache(DocumentTab& tab, int page)
+{
+    if (!tab.document || tab.annotsPage == page)
+        return;
+    tab.annotsPage = page;
+    tab.annots.clear();
+    try {
+        for (const auto& d : tab.document->annotationDetails())
+            if (d.ref.page == page)
+                tab.annots.push_back(d);
+    } catch (const std::exception&) {
+        tab.annots.clear();
+    }
+}
+
+// What is under the pointer: the selected annotation's handles first, then its body, then
+// (Select tool only) any other annotation, topmost first. Locked and hidden annotations
+// cannot be grabbed.
+bool Shell::annotHitTest(const DocumentTab& tab, int page, const PageMap& map, float sx, float sy,
+                         Document::AnnotRef& ref, int& handle) const
+{
+    handle = 0;
+    if (annotSelectionValid(tab) && m_selAnnot.page == page) {
+        const D2D_RECT_F r = viewRectToScreen(map, m_selAnnotX0, m_selAnnotY0, m_selAnnotX1, m_selAnnotY1);
+        const float hs = 6.0f;
+        const float cx[9] = { 0, r.left, (r.left + r.right) * 0.5f, r.right, r.right, r.right,
+                              (r.left + r.right) * 0.5f, r.left, r.left };
+        const float cy[9] = { 0, r.top, r.top, r.top, (r.top + r.bottom) * 0.5f, r.bottom, r.bottom,
+                              r.bottom, (r.top + r.bottom) * 0.5f };
+        for (int h = 1; h <= 8; ++h) {
+            if (std::fabs(sx - cx[h]) <= hs && std::fabs(sy - cy[h]) <= hs) {
+                ref = m_selAnnot;
+                handle = h;
+                return true;
+            }
+        }
+        if (sx >= r.left && sx <= r.right && sy >= r.top && sy <= r.bottom) {
+            ref = m_selAnnot;
+            return true;
+        }
+        if (m_tool != Tool::Select)
+            return false;   // Hand tool: only the selected annotation is grabbable
+    }
+    if (m_tool != Tool::Select)
+        return false;
+    for (size_t i = tab.annots.size(); i-- > 0;) {
+        const Document::AnnotDetail& d = tab.annots[i];
+        if (d.hidden || d.locked)
+            continue;
+        const D2D_RECT_F r = viewRectToScreen(map, d.x0, d.y0, d.x1, d.y1);
+        if (sx >= r.left && sx <= r.right && sy >= r.top && sy <= r.bottom) {
+            ref = d.ref;
+            return true;
+        }
+    }
+    return false;
+}
+
+void Shell::annotPress(DocumentTab& tab, int page, const D2D_RECT_F& pageRect, float sx, float sy)
+{
+    ensureAnnotCache(tab, page);
+    const PageMap map = pageMapFor(tab, page, pageRect);
+    Document::AnnotRef ref;
+    int handle = 0;
+    if (!annotHitTest(tab, page, map, sx, sy, ref, handle))
+        return;
+    const Document::AnnotDetail* found = nullptr;
+    for (const auto& d : tab.annots) {
+        if (d.ref.page == ref.page && d.ref.index == ref.index) {
+            found = &d;
+            break;
+        }
+    }
+    if (!found)
+        return;
+    clearSelection(tab);
+    m_selAnnot = ref;
+    m_selAnnotTab = m_active;
+    m_selAnnotX0 = found->x0; m_selAnnotY0 = found->y0; m_selAnnotX1 = found->x1; m_selAnnotY1 = found->y1;
+    m_annotLiveX0 = m_selAnnotX0; m_annotLiveY0 = m_selAnnotY0; m_annotLiveX1 = m_selAnnotX1; m_annotLiveY1 = m_selAnnotY1;
+    float vx = 0, vy = 0;
+    screenToView(map, sx, sy, vx, vy);
+    m_annotPressX = vx; m_annotPressY = vy;
+    m_annotHandle = handle;
+    m_annotDrag = true;
+}
+
+void Shell::annotDragTo(float vx, float vy)
+{
+    const float dx = vx - m_annotPressX, dy = vy - m_annotPressY;
+    float x0 = m_selAnnotX0, y0 = m_selAnnotY0, x1 = m_selAnnotX1, y1 = m_selAnnotY1;
+    switch (m_annotHandle) {
+    case 0: x0 += dx; x1 += dx; y0 += dy; y1 += dy; break;
+    case 1: x0 += dx; y0 += dy; break;
+    case 2: y0 += dy; break;
+    case 3: x1 += dx; y0 += dy; break;
+    case 4: x1 += dx; break;
+    case 5: x1 += dx; y1 += dy; break;
+    case 6: y1 += dy; break;
+    case 7: x0 += dx; y1 += dy; break;
+    default: x0 += dx; break;
+    }
+    if (x0 > x1) std::swap(x0, x1);
+    if (y0 > y1) std::swap(y0, y1);
+    if (x1 - x0 < 2.0f) x1 = x0 + 2.0f;
+    if (y1 - y0 < 2.0f) y1 = y0 + 2.0f;
+    m_annotLiveX0 = x0; m_annotLiveY0 = y0; m_annotLiveX1 = x1; m_annotLiveY1 = y1;
+}
+
+void Shell::commitAnnotDrag(DocumentTab& tab)
+{
+    if (!annotSelectionValid(tab))
+        return;
+    auto nearEq = [](float a, float b) { return std::fabs(a - b) < 0.25f; };
+    if (nearEq(m_annotLiveX0, m_selAnnotX0) && nearEq(m_annotLiveY0, m_selAnnotY0) &&
+        nearEq(m_annotLiveX1, m_selAnnotX1) && nearEq(m_annotLiveY1, m_selAnnotY1))
+        return;   // a click: selection only, nothing moved
+    const Document::AnnotRef ref = m_selAnnot;
+    const float x0 = m_annotLiveX0, y0 = m_annotLiveY0, x1 = m_annotLiveX1, y1 = m_annotLiveY1;
+    m_keepAnnotSel = true;
+    const bool ok = applyPageEdit(tab, m_annotHandle == 0 ? "Move annotation" : "Resize annotation",
+                                  Document::Right::Annotate,
+                                  [ref, x0, y0, x1, y1](Document& doc) { doc.setAnnotationRect(ref, x0, y0, x1, y1); });
+    m_keepAnnotSel = false;
+    if (ok) {
+        m_selAnnotX0 = x0; m_selAnnotY0 = y0; m_selAnnotX1 = x1; m_selAnnotY1 = y1;
+        tab.annotsPage = -1;   // reload lazily on the next hover
+    }
+}
+
+// The selected annotation's outline + resize handles (while dragging, at the live rect).
+void Shell::drawSelectedAnnot(Ui& ui, const DocumentTab& tab, int page, const PageMap& map)
+{
+    if (!annotSelectionValid(tab) || m_selAnnot.page != page)
+        return;
+    const D2D_RECT_F r = viewRectToScreen(map,
+                                          m_annotDrag ? m_annotLiveX0 : m_selAnnotX0,
+                                          m_annotDrag ? m_annotLiveY0 : m_selAnnotY0,
+                                          m_annotDrag ? m_annotLiveX1 : m_selAnnotX1,
+                                          m_annotDrag ? m_annotLiveY1 : m_selAnnotY1);
+    ui.stroke(r, m_theme.accent, 1.5f, 0.0f);
+    const float hs = 4.0f;
+    const float cx[8] = { r.left, (r.left + r.right) * 0.5f, r.right, r.right, r.right,
+                          (r.left + r.right) * 0.5f, r.left, r.left };
+    const float cy[8] = { r.top, r.top, r.top, (r.top + r.bottom) * 0.5f, r.bottom, r.bottom,
+                          r.bottom, (r.top + r.bottom) * 0.5f };
+    for (int i = 0; i < 8; ++i) {
+        const D2D_RECT_F h = Ui::rect(cx[i] - hs, cy[i] - hs, hs * 2, hs * 2);
+        ui.fill(h, m_theme.fieldBg, 1.0f);
+        ui.stroke(h, m_theme.accent, 1.0f, 1.0f);
+    }
+}
+
 bool Shell::pickImageAt(DocumentTab& tab, int page, float vx, float vy)
 {
     m_selImagePage = -1;

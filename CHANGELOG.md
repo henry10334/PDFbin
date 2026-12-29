@@ -3,6 +3,24 @@
 All notable changes to PDFbin, newest first. Every change to the source tree bumps the build
 number in `src/version.h` and adds an entry here (see `docs/VERSIONING.md`).
 
+## 1.0.0 (build 40) - 2026-12-28
+
+### Added - annotation move/resize + stamp palette
+- **Move & resize annotations**: with the Select tool, click an annotation to select it
+  (accent outline + handles), drag its body to move it, drag a corner/edge handle to
+  resize it. The Hand tool drags the selected annotation too; arrow keys nudge it 1 pt
+  (Shift = 10 pt) and Delete removes it. Everything commits as one undo step on release.
+  Geometry is type-aware (pdfcraft's move/resize mechanism, ported to MuPDF's setters):
+  text-markup quad points, line ends + callout line, polygon/polyline vertices and ink
+  strokes are mapped from the old rectangle to the new one; stamps, shapes, free text and
+  sticky notes move by /Rect (a note's pop-up follows it); locked annotations refuse.
+- **Stamp palette**: the Stamp tool now opens a picker with the 16 standard rubber stamps
+  (ISO 32000-2 Table 184: Approved, Confidential, TopSecret, Draft, ...) plus a custom-text
+  field. Placed stamps carry a drawn appearance - tinted rounded frame with a bold label
+  in the stamp's colour - instead of a bare /Name, so they render in every viewer and
+  scale along when resized (previously a stamp without an appearance stream could be
+  invisible).
+
 ## 1.0.0 (build 39) - 2026-12-28
 
 ### Added - real PDF signing (OpenSSL) and working JavaScript

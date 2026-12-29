@@ -256,7 +256,7 @@ void Shell::openDialog(DialogKind kind)
     case DialogKind::ReadingOptions: m_dialog.rect = Ui::rect((m_width - 420) * 0.5f, (m_height - 240) * 0.5f, 420, 240); break;
     case DialogKind::SetAltText:     m_dialog.rect = Ui::rect((m_width - 440) * 0.5f, (m_height - 300) * 0.5f, 440, 300); break;
     case DialogKind::AddLink:        m_dialog.rect = Ui::rect((m_width - 440) * 0.5f, (m_height - 240) * 0.5f, 440, 240); break;
-    case DialogKind::StampName:      m_dialog.rect = Ui::rect((m_width - 400) * 0.5f, (m_height - 200) * 0.5f, 400, 200); break;
+    case DialogKind::StampName:      m_dialog.rect = Ui::rect((m_width - 440) * 0.5f, (m_height - 470) * 0.5f, 440, 470); break;
     case DialogKind::AnnotProps:     m_dialog.rect = Ui::rect((m_width - 440) * 0.5f, (m_height - 400) * 0.5f, 440, 400); break;
     case DialogKind::AttachmentDesc: m_dialog.rect = Ui::rect((m_width - 440) * 0.5f, (m_height - 220) * 0.5f, 440, 220); break;
     case DialogKind::NewTextDoc:     m_dialog.rect = Ui::rect((m_width - 480) * 0.5f, (m_height - 280) * 0.5f, 480, 280); break;
@@ -3006,14 +3006,38 @@ void Shell::drawAddLinkDialog()
 
 void Shell::drawStampNameDialog()
 {
+    // The stamp palette (pdfcraft's stamp palette): the standard names of ISO 32000-2
+    // Table 184 as pickable chips, plus a free-text field for a custom stamp. Choosing
+    // either arms the Stamp tool; the placement click/drag drops the stamp, drawn with
+    // its own appearance (see makeStampAppearance in the engine).
     Ui& ui = *m_ui;
     const D2D_RECT_F& r = m_dialog.rect;
     bool closed = false;
     const float y0 = dialogHeader(ui, m_theme, r, L"Stamp", closed);
     if (closed) { closeDialog(); return; }
-    ui.text(L"Stamp text (for example Approved, Reviewed, Draft):", Ui::rect(r.left + 24, y0, Ui::width(r) - 48, 22), 12.5f, m_theme.text, false, DWRITE_TEXT_ALIGNMENT_LEADING);
-    if (!m_ui->isFocused("stampname")) m_ui->focus("stampname");
-    const bool enter = ui.textField("stampname", Ui::rect(r.left + 24, y0 + 28, Ui::width(r) - 48, 32), m_stampName, L"Approved");
+    const float x = r.left + 24, w = Ui::width(r) - 48;
+    ui.text(L"Choose a stamp, then click the page to place it:", Ui::rect(x, y0, w, 20), 12.5f, m_theme.text, false, DWRITE_TEXT_ALIGNMENT_LEADING);
+    int count = 0;
+    const Document::StampStyle* stamps = Document::standardStamps(&count);
+    const float colW = (w - 10.0f) * 0.5f, rowH = 32.0f;
+    const float y = y0 + 28;
+    for (int i = 0; i < count; ++i) {
+        const D2D_RECT_F chip = Ui::rect(x + (i % 2) * (colW + 10.0f), y + (i / 2) * (rowH + 8.0f), colW, rowH);
+        ui.fill(chip, m_theme.fieldBg, 6.0f);
+        ui.stroke(chip, m_theme.accent, 1.25f, 6.0f);
+        ui.text(util::fromUtf8(stamps[i].label).c_str(), chip, 11.5f, m_theme.text, true, DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+        const std::string id = std::string("stamp") + stamps[i].name;
+        if (ui.clicked(id.c_str(), chip)) {
+            m_stampName = util::fromUtf8(stamps[i].name);
+            closeDialog();
+            m_tool = Tool::Stamp;
+            toast(L"Click the page to place the stamp.");
+            return;
+        }
+    }
+    const float yField = y + ((count + 1) / 2) * (rowH + 8.0f) + 8;
+    ui.text(L"Or type custom stamp text:", Ui::rect(x, yField, w, 20), 12.0f, m_theme.textSecondary, false, DWRITE_TEXT_ALIGNMENT_LEADING);
+    const bool enter = ui.textField("stampname", Ui::rect(x, yField + 24, w, 32), m_stampName, L"Approved");
     const int button = dialogButtons(ui, m_theme, r, L"Place stamp", L"Cancel");
     if (button == 2) { closeDialog(); return; }
     if (enter || button == 1) {
@@ -4477,6 +4501,8 @@ bool Shell::applyPageEdit(DocumentTab& tab, const char* label, Document::Right r
     rebuildTabModel(tab);                // annotations, bookmarks, labels, fields, layers
     tab.linksPage = -1;
     tab.links.clear();
+    tab.annotsPage = -1;
+    tab.annots.clear();
     clearSelection(tab);
     findReset();
     if (tab.document->pageCount() > 0 && tab.page >= tab.document->pageCount())
@@ -4484,6 +4510,8 @@ bool Shell::applyPageEdit(DocumentTab& tab, const char* label, Document::Right r
     syncModified(tab);
     markRecoveryPending(tab);   // the edit is crash-recoverable once the snapshot flushes
     updateTitle();
+    if (!m_keepAnnotSel)
+        clearAnnotSelection();
     return true;
 }
 
@@ -4536,6 +4564,9 @@ void Shell::runCommand(CommandId command)
                 rebuildTabModel(*tab);               // annotations, bookmarks, labels, fields, layers
                 tab->linksPage = -1;
                 tab->links.clear();
+                tab->annotsPage = -1;
+                tab->annots.clear();
+                clearAnnotSelection();
                 clearSelection(*tab);
                 findReset();
                 syncModified(*tab);

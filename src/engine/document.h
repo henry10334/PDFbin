@@ -668,6 +668,15 @@ public:
     void setAnnotationColor(AnnotRef ref, bool has, const float rgb[3]);
     void setAnnotationOpacity(AnnotRef ref, float opacity);
     void setAnnotationHidden(AnnotRef ref, bool hidden);
+    // Move and/or resize an annotation to a new rectangle (page points as displayed). Geometry
+    // held outside /Rect (quad points, line ends, vertices, ink strokes) is mapped from the old
+    // rectangle to the new one; stamps and shapes keep their appearance (scaled into /Rect).
+    // Locked annotations refuse. Throws on failure (the undo wrapper reports it).
+    void setAnnotationRect(AnnotRef ref, float x0, float y0, float x1, float y1);
+    // The standard rubber-stamp names (ISO 32000-2 Table 184) with display label and colour,
+    // for the stamp palette and for drawing placed stamps' appearances.
+    struct StampStyle { const char* name; const char* label; float rgb[3]; };
+    static const StampStyle* standardStamps(int* count);
     // A reply is its own note annotation linked to the original with /IRT (ISO 32000-2).
     AnnotRef addAnnotationReply(AnnotRef parent, const std::string& text, const std::string& author);
     void flattenAnnotations();                                 // bake comments into the pages

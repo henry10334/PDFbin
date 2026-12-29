@@ -27,6 +27,8 @@ namespace pdfbin {
 using mupdf::Error;
 using mupdf::guarded;
 using pagewrite::annotAt;
+
+static void makeStampAppearance(fz_context* c, pdf_document* doc, pdf_annot* annot, const std::string& name, const float fallbackRgb[3]);
 using pagewrite::annotCountOn;
 using pagewrite::loadPageRaw;
 using organize::fail;
@@ -636,6 +638,12 @@ Document::AnnotRef Document::addAnnotation(int page, const AnnotSpec& spec)
                 break;
             }
             pdf_update_annot(c, annot);
+            if (spec.kind == AnnotKind::Stamp) {
+                // MuPDF does not draw stamp appearances for us: build one (frame + label).
+                const std::string stampName = spec.name.empty() ? "Approved" : spec.name;
+                const float stampRgb[3] = { spec.color[0], spec.color[1], spec.color[2] };
+                makeStampAppearance(c, doc, annot, stampName, stampRgb);
+            }
         });
         ref.index = before;
     });
@@ -766,6 +774,267 @@ void Document::setAnnotationHidden(AnnotRef ref, bool hidden)
                 flags |= PDF_ANNOT_IS_PRINT;
             pdf_set_annot_flags(c, annot, flags);
             pdf_update_annot(c, annot);
+        });
+    });
+}
+
+// The standard rubber-stamp names (ISO 32000-2 Table 184) with display label and colour.
+// Colours follow pdfcraft's StampKind palette (green/red/orange/blue by meaning).
+static const Document::StampStyle kStandardStamps[] = {
+    { "Approved", "APPROVED", { 0.13f, 0.55f, 0.13f } },
+    { "AsIs", "AS IS", { 0.45f, 0.45f, 0.45f } },
+    { "Confidential", "CONFIDENTIAL", { 0.80f, 0.10f, 0.10f } },
+    { "Denied", "DENIED", { 0.80f, 0.10f, 0.10f } },
+    { "Departmental", "DEPARTMENTAL", { 0.10f, 0.30f, 0.70f } },
+    { "Draft", "DRAFT", { 0.55f, 0.30f, 0.30f } },
+    { "Experimental", "EXPERIMENTAL", { 0.85f, 0.35f, 0.05f } },
+    { "Expired", "EXPIRED", { 0.60f, 0.10f, 0.10f } },
+    { "Final", "FINAL", { 0.10f, 0.30f, 0.70f } },
+    { "ForComment", "FOR COMMENT", { 0.10f, 0.30f, 0.70f } },
+    { "ForPublicRelease", "FOR PUBLIC RELEASE", { 0.13f, 0.55f, 0.13f } },
+    { "NotApproved", "NOT APPROVED", { 0.80f, 0.10f, 0.10f } },
+    { "NotForPublicRelease", "NOT FOR PUBLIC RELEASE", { 0.80f, 0.10f, 0.10f } },
+    { "Reviewed", "REVIEWED", { 0.10f, 0.30f, 0.70f } },
+    { "Sold", "SOLD", { 0.13f, 0.55f, 0.13f } },
+    { "TopSecret", "TOP SECRET", { 0.60f, 0.10f, 0.10f } },
+};
+
+const Document::StampStyle* Document::standardStamps(int* count)
+{
+    if (count)
+        *count = static_cast<int>(sizeof(kStandardStamps) / sizeof(kStandardStamps[0]));
+    return kStandardStamps;
+}
+
+// Draws a rubber-stamp appearance (pdfcraft's stamp(): tinted rounded frame + bold label)
+// into the annotation, in absolute default-user-space coordinates with an identity matrix,
+// so the stamp renders identically everywhere - viewers scale the form's /BBox into /Rect
+// when the stamp is later moved or resized. MuPDF does not generate stamp appearances, so a
+// name-only stamp would be invisible; standard names take their table label/colour, any
+// other text is upper-cased and tinted with the caller's colour.
+static void makeStampAppearance(fz_context* c, pdf_document* doc, pdf_annot* annot, const std::string& name, const float fallbackRgb[3])
+{
+    const Document::StampStyle* st = nullptr;
+    for (const auto& s : kStandardStamps)
+        if (name == s.name) { st = &s; break; }
+    std::string label = st ? st->label : name;
+    float col[3];
+    if (st) { col[0] = st->rgb[0]; col[1] = st->rgb[1]; col[2] = st->rgb[2]; }
+    else { col[0] = fallbackRgb[0]; col[1] = fallbackRgb[1]; col[2] = fallbackRgb[2]; }
+    if (label.size() > 40)
+        label.resize(40);
+    for (char& ch : label) {
+        unsigned char u = static_cast<unsigned char>(ch);
+        if (u >= 'a' && u <= 'z') u = static_cast<unsigned char>(u - 'a' + 'A');
+        if (u < 32 || u > 126) u = '?';
+        ch = static_cast<char>(u);
+    }
+    const fz_rect rb = pdf_dict_get_rect(c, pdf_annot_obj(c, annot), PDF_NAME(Rect));
+    const float w = rb.x1 - rb.x0, h = rb.y1 - rb.y0;
+    if (w < 4.0f || h < 4.0f)
+        return;
+    const float lw = std::clamp(h * 0.07f, 1.0f, 3.0f);
+    const float inset = lw * 0.5f + 0.5f;
+    const float a0 = rb.x0 + inset, b0 = rb.y0 + inset, a1 = rb.x1 - inset, b1 = rb.y1 - inset;
+    const float rr = std::min(h * 0.2f, 8.0f), kk = 0.55228475f * rr;
+    const float tint0 = 1.0f - (1.0f - col[0]) * 0.12f, tint1 = 1.0f - (1.0f - col[1]) * 0.12f, tint2 = 1.0f - (1.0f - col[2]) * 0.12f;
+
+    // Fit the label: one line at ~half the stamp height, else two lines (split at the middle
+    // space) or a shrink-to-fit single line. Advance estimate: 0.74 em per cap/digit glyph.
+    auto estW = [](const std::string& s, float sz) { return 0.74f * sz * static_cast<float>(s.size()); };
+    std::vector<std::string> lines{ label };
+    float size = h * 0.52f;
+    const float maxW = w - 12.0f;
+    if (estW(label, size) > maxW && maxW > 4.0f) {
+        size_t best = std::string::npos;
+        int bestDist = 1 << 30;
+        for (size_t i = 0; i < label.size(); ++i) {
+            if (label[i] != ' ')
+                continue;
+            const int d = std::abs(static_cast<int>(i) - static_cast<int>(label.size()) / 2);
+            if (d < bestDist) { bestDist = d; best = i; }
+        }
+        if (best != std::string::npos) {
+            lines = { label.substr(0, best), label.substr(best + 1) };
+            size = std::min(h * 0.40f, maxW / (0.74f * static_cast<float>(std::max(lines[0].size(), lines[1].size()))));
+        } else {
+            size = maxW / (0.74f * static_cast<float>(label.size()));
+        }
+    }
+    if (size < 5.0f)
+        size = 5.0f;
+
+    fz_buffer* buf = fz_new_buffer(c, 1024);
+    fz_append_printf(c, buf, "%g %g %g rg\n%g %g %g RG\n%g w\n",
+                     tint0, tint1, tint2, col[0], col[1], col[2], lw);
+    fz_append_printf(c, buf,
+                     "%g %g m %g %g l %g %g %g %g %g %g c %g %g l %g %g %g %g %g %g c "
+                     "%g %g l %g %g %g %g %g %g c %g %g l %g %g %g %g %g %g c h B\n",
+                     a0 + rr, b0, a1 - rr, b0,
+                     a1 - rr + kk, b0, a1, b0 + rr - kk, a1, b0 + rr,
+                     a1, b1 - rr,
+                     a1, b1 - rr + kk, a1 - kk, b1, a1 - rr, b1,
+                     a0 + rr, b1,
+                     a0 + rr - kk, b1, a0, b1 - rr + kk, a0, b1 - rr,
+                     a0, b0 + rr,
+                     a0, b0 + rr - kk, a0 + kk, b0, a0 + rr, b0);
+    const float lh = size * 1.12f;
+    const float totalH = size * 0.72f + (static_cast<float>(lines.size()) - 1.0f) * lh;
+    float ty = rb.y0 + (h - totalH) * 0.5f + size * 0.72f;
+    fz_append_printf(c, buf, "BT\n/HelvB %g Tf\n%g %g %g rg\n", size, col[0], col[1], col[2]);
+    for (const std::string& line : lines) {
+        const float tx = rb.x0 + (w - estW(line, size)) * 0.5f;
+        fz_append_printf(c, buf, "1 0 0 1 %g %g Tm\n", tx, ty);
+        std::string literal = "(";
+        for (char ch : line) {
+            if (ch == '\\' || ch == '(' || ch == ')')
+                literal += '\\';
+            literal += ch;
+        }
+        literal += ") Tj\n";
+        fz_append_data(c, buf, literal.data(), literal.size());
+        ty -= lh;
+    }
+    fz_append_data(c, buf, "ET\n", 3);
+
+    pdf_obj* res = pdf_new_dict(c, doc, 2);
+    pdf_obj* fonts = pdf_new_dict(c, doc, 1);
+    pdf_obj* font = pdf_new_dict(c, doc, 4);
+    pdf_dict_put_name(c, font, PDF_NAME(Type), "Font");
+    pdf_dict_put_name(c, font, PDF_NAME(Subtype), "Type1");
+    pdf_dict_put_name(c, font, PDF_NAME(BaseFont), "Helvetica-Bold");
+    pdf_dict_put_name(c, font, PDF_NAME(Encoding), "WinAnsiEncoding");
+    pdf_dict_put_drop(c, fonts, pdf_new_name(c, "HelvB"), font);
+    pdf_dict_put_drop(c, res, pdf_new_name(c, "Font"), fonts);
+    pdf_set_annot_appearance(c, annot, "N", nullptr, fz_identity, rb, res, buf);
+    pdf_drop_obj(c, res);
+    fz_drop_buffer(c, buf);
+}
+
+// Moves/resizes an annotation to a new rectangle (displayed page points). Rect-authoritative
+// subtypes go through pdf_set_annot_rect (MuPDF handles /RD insets and callout lines, and
+// moves a sticky note's pop-up with it); geometry-held subtypes (text markup quads, lines,
+// polygon/polyline vertices, ink strokes) have every stored point mapped from the old
+// rectangle to the new one first - pdfcraft's move_annotation/set_rect, via MuPDF's setters
+// instead of raw dictionary writes, so /Rect and the appearance are regenerated by
+// pdf_update_annot. Stamps keep their appearance stream, scaled by viewers into the new rect.
+void Document::setAnnotationRect(AnnotRef ref, float x0, float y0, float x1, float y1)
+{
+    runEdit("Move annotation", Right::Annotate, [&] {
+        fz_context* ctx = ctxOf(*m_impl);
+        pdf_document* doc = docOf(*m_impl);
+        pdf_page* pg = loadPageRaw(ctx, doc, ref.page);
+        mupdf::PageRef keep(ctx, &pg->super);
+        pdf_annot* annot = annotAt(ctx, pg, ref.index);
+        if (!annot)
+            fail("the annotation was not found");
+        guarded(ctx, [&](fz_context* c) {
+            if (pdf_annot_flags(c, annot) & PDF_ANNOT_IS_LOCKED)
+                fz_throw(c, FZ_ERROR_GENERIC, "the annotation is locked");
+            const fz_rect oldR = pdf_annot_rect(c, annot);
+            const fz_rect newR = fz_make_rect(std::min(x0, x1), std::min(y0, y1), std::max(x0, x1), std::max(y0, y1));
+            const float ow = oldR.x1 - oldR.x0, oh = oldR.y1 - oldR.y0;
+            const float nw = newR.x1 - newR.x0, nh = newR.y1 - newR.y0;
+            if (nw < 0.5f || nh < 0.5f)
+                fz_throw(c, FZ_ERROR_GENERIC, "the rectangle is too small");
+            auto mapPt = [&](fz_point p) {
+                const float mx = ow > 0.01f ? newR.x0 + (p.x - oldR.x0) * nw / ow : p.x + (newR.x0 - oldR.x0);
+                const float my = oh > 0.01f ? newR.y0 + (p.y - oldR.y0) * nh / oh : p.y + (newR.y0 - oldR.y0);
+                return fz_make_point(mx, my);
+            };
+            const int type = pdf_annot_type(c, annot);
+            switch (type) {
+            case PDF_ANNOT_TEXT: case PDF_ANNOT_FREE_TEXT: case PDF_ANNOT_SQUARE:
+            case PDF_ANNOT_CIRCLE: case PDF_ANNOT_STAMP: case PDF_ANNOT_CARET:
+            case PDF_ANNOT_REDACT: case PDF_ANNOT_FILE_ATTACHMENT: case PDF_ANNOT_SOUND:
+            case PDF_ANNOT_MOVIE: case PDF_ANNOT_RICH_MEDIA: case PDF_ANNOT_3D:
+                pdf_set_annot_rect(c, annot, newR);
+                if (type == PDF_ANNOT_TEXT) {
+                    const fz_rect pr = pdf_annot_popup(c, annot);
+                    if (pr.x1 > pr.x0 && pr.y1 > pr.y0) {
+                        const float dx = newR.x0 - oldR.x0, dy = newR.y0 - oldR.y0;
+                        pdf_set_annot_popup(c, annot, fz_make_rect(pr.x0 + dx, pr.y0 + dy, pr.x1 + dx, pr.y1 + dy));
+                    }
+                }
+                break;
+            case PDF_ANNOT_HIGHLIGHT: case PDF_ANNOT_UNDERLINE: case PDF_ANNOT_SQUIGGLY:
+            case PDF_ANNOT_STRIKE_OUT: {
+                const int n = pdf_annot_quad_point_count(c, annot);
+                if (n <= 0)
+                    fz_throw(c, FZ_ERROR_GENERIC, "the annotation has no quad points");
+                std::vector<fz_quad> quads;
+                quads.reserve(static_cast<size_t>(n));
+                for (int i = 0; i < n; ++i) {
+                    const fz_quad q = pdf_annot_quad_point(c, annot, i);
+                    fz_quad m;
+                    m.ul = mapPt(q.ul); m.ur = mapPt(q.ur); m.ll = mapPt(q.ll); m.lr = mapPt(q.lr);
+                    quads.push_back(m);
+                }
+                pdf_set_annot_quad_points(c, annot, n, quads.data());
+                break;
+            }
+            case PDF_ANNOT_LINE: {
+                fz_point a, b;
+                pdf_annot_line(c, annot, &a, &b);
+                pdf_set_annot_line(c, annot, mapPt(a), mapPt(b));
+                // The callout line (/CL, two points in default space) follows under the same map.
+                fz_matrix ctm, inv;
+                pdf_page_transform(c, pg, NULL, &ctm);
+                inv = fz_invert_matrix(ctm);
+                pdf_obj* obj = pdf_annot_obj(c, annot);
+                pdf_obj* cl = pdf_resolve_indirect(c, pdf_dict_get(c, obj, PDF_NAME(CL)));
+                if (cl && pdf_is_array(c, cl) && pdf_array_len(c, cl) >= 4) {
+                    pdf_obj* arr = pdf_dict_put_array(c, obj, PDF_NAME(CL), 2);
+                    for (int i = 0; i < 2; ++i) {
+                        fz_point p = fz_make_point(pdf_to_real(c, pdf_array_get(c, cl, i * 2)),
+                                                   pdf_to_real(c, pdf_array_get(c, cl, i * 2 + 1)));
+                        p = fz_transform_point(mapPt(fz_transform_point(p, ctm)), inv);
+                        pdf_array_push_real(c, arr, p.x);
+                        pdf_array_push_real(c, arr, p.y);
+                    }
+                }
+                break;
+            }
+            case PDF_ANNOT_POLYGON: case PDF_ANNOT_POLY_LINE: {
+                // No vertices getter in the public API: read /Vertices (default space) directly.
+                fz_matrix ctm, inv;
+                pdf_page_transform(c, pg, NULL, &ctm);
+                inv = fz_invert_matrix(ctm);
+                pdf_obj* obj = pdf_annot_obj(c, annot);
+                pdf_obj* verts = pdf_resolve_indirect(c, pdf_dict_get(c, obj, PDF_NAME(Vertices)));
+                if (!verts || !pdf_is_array(c, verts) || pdf_array_len(c, verts) < 2)
+                    fz_throw(c, FZ_ERROR_GENERIC, "the annotation has no vertices");
+                const int n = pdf_array_len(c, verts) / 2;
+                std::vector<fz_point> pts;
+                pts.reserve(static_cast<size_t>(n));
+                for (int i = 0; i < n; ++i) {
+                    fz_point p = fz_make_point(pdf_to_real(c, pdf_array_get(c, verts, i * 2)),
+                                               pdf_to_real(c, pdf_array_get(c, verts, i * 2 + 1)));
+                    pts.push_back(mapPt(fz_transform_point(p, ctm)));
+                }
+                pdf_set_annot_vertices(c, annot, n, pts.data());
+                break;
+            }
+            case PDF_ANNOT_INK: {
+                const int strokes = pdf_annot_ink_list_count(c, annot);
+                if (strokes <= 0)
+                    fz_throw(c, FZ_ERROR_GENERIC, "the annotation has no ink strokes");
+                std::vector<int> counts;
+                std::vector<fz_point> pts;
+                for (int i = 0; i < strokes; ++i) {
+                    const int n = pdf_annot_ink_list_stroke_count(c, annot, i);
+                    counts.push_back(n);
+                    for (int k = 0; k < n; ++k)
+                        pts.push_back(mapPt(pdf_annot_ink_list_stroke_vertex(c, annot, i, k)));
+                }
+                pdf_set_annot_ink_list(c, annot, strokes, counts.data(), pts.data());
+                break;
+            }
+            default:
+                fz_throw(c, FZ_ERROR_GENERIC, "this annotation cannot be moved or resized");
+            }
+            if (type != PDF_ANNOT_STAMP)
+                pdf_update_annot(c, annot);
         });
     });
 }

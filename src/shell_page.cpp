@@ -692,6 +692,17 @@ void Shell::drawPageArea()
             }
         }
     }
+    // Annotation hover (move/resize): what is under the pointer feeds the cursor and the
+    // press branch below. The Select tool grabs any annotation; the Hand tool only the
+    // already-selected one (anything else stays a pan).
+    m_overAnnotHandle = -1;
+    if (pointerPage >= 0 && !m_tbActive && !m_annotDrag && (m_tool == Tool::Select || m_tool == Tool::Hand)) {
+        ensureAnnotCache(*tab, pointerPage);
+        Document::AnnotRef href;
+        int hhandle = 0;
+        if (annotHitTest(*tab, pointerPage, pageMapFor(*tab, pointerPage, pointerRect), m_input.x, m_input.y, href, hhandle))
+            m_overAnnotHandle = hhandle;
+    }
     const bool panTool = m_tool == Tool::Hand || m_spaceHeld;
     const bool onLink = m_overLink && m_overLinkIndex >= 0 && m_overLinkIndex < static_cast<int>(tab->links.size());
     if (m_tbActive && m_tool != Tool::EditText && !overFloater && ui.pressedOn("tbaway", m_pageArea))
@@ -701,6 +712,10 @@ void Shell::drawPageArea()
             selectRelease(*tab);                   // a drag that ends over a floating card still settles
     } else if (onLink && ui.pressedOn("pagelink", m_pageArea)) {
         openLink(tab->links[static_cast<size_t>(m_overLinkIndex)]);
+    } else if (!panTool && m_tool == Tool::Select && m_overAnnotHandle >= 0 && ui.pressedOn("pageannot", m_pageArea)) {
+        annotPress(*tab, pointerPage, pointerRect, m_input.x, m_input.y);
+    } else if (panTool && m_tool == Tool::Hand && !m_spaceHeld && m_overAnnotHandle >= 0 && ui.pressedOn("pageannot", m_pageArea)) {
+        annotPress(*tab, pointerPage, pointerRect, m_input.x, m_input.y);
     } else if (!panTool && (m_tool == Tool::Select || m_tool == Tool::Highlight || m_tool == Tool::RedactMark)
                && ui.pressedOn("pagesel", m_pageArea)) {
         noteClick();
@@ -780,6 +795,20 @@ void Shell::drawPageArea()
         } else {
             m_imgDragging = false;
             commitImageMove(*tab);                     // dropped: move the image, one undo step
+        }
+    } else if (m_annotDrag) {
+        if (m_input.down) {
+            D2D_RECT_F overRect{};
+            const int over = pageUnder(*tab, m_input.x, m_input.y, overRect);
+            if (over >= 0 && over == m_selAnnot.page) {
+                const PageMap map = pageMapFor(*tab, over, overRect);
+                float vx = 0, vy = 0;
+                screenToView(map, m_input.x, m_input.y, vx, vy);
+                annotDragTo(vx, vy);
+            }
+        } else {
+            m_annotDrag = false;
+            commitAnnotDrag(*tab);                     // dropped: move/resize the annotation, one undo step
         }
     } else if (m_drawing) {
         D2D_RECT_F overRect{};
@@ -901,6 +930,8 @@ void Shell::drawPageArea()
             paintSelection(ui, *tab, p, pageMapFor(*tab, p, pageRect));
         if (m_selImagePage == p)                       // the Edit-text tool's selected image
             drawSelectedImage(ui, *tab, p, pageMapFor(*tab, p, pageRect));
+        if (annotSelectionValid(*tab) && m_selAnnot.page == p)
+            drawSelectedAnnot(ui, *tab, p, pageMapFor(*tab, p, pageRect));
         if (p == tab->page)
             m_pageRect = pageRect;
     }

@@ -116,6 +116,9 @@ struct DocumentTab {
     // Links of `linksPage` (loaded on demand) and the Select tool's text selection (shell_select.h).
     int linksPage = -1;
     std::vector<LinkInfo> links;
+    // Annotation details of `annotsPage` (loaded on demand, for move/resize hit-testing).
+    int annotsPage = -1;
+    std::vector<Document::AnnotDetail> annots;
     std::optional<TextSelection> selection;        // the selected glyphs, if any
     bool selectAll = false;                        // Select All over the whole document (no highlight)
     TextSelectGesture gesture;                     // the drag in progress
@@ -339,6 +342,16 @@ private:
     void commitImageMove(DocumentTab& tab);            // finish a dragged image (one undo step)
     void deleteSelectedImage();                        // Delete key with an image selected
     void drawSelectedImage(ui::Ui& ui, const DocumentTab& tab, int page, const PageMap& map);
+    // Annotation move/resize (Select/Hand tools): cache, hit-test, drag, commit, overlay.
+    void drawSelectedAnnot(ui::Ui& ui, const DocumentTab& tab, int page, const PageMap& map);
+    void ensureAnnotCache(DocumentTab& tab, int page);
+    bool annotHitTest(const DocumentTab& tab, int page, const PageMap& map, float sx, float sy,
+                      Document::AnnotRef& ref, int& handle) const;
+    void annotPress(DocumentTab& tab, int page, const D2D_RECT_F& pageRect, float sx, float sy);
+    void annotDragTo(float vx, float vy);
+    void commitAnnotDrag(DocumentTab& tab);
+    void clearAnnotSelection();
+    bool annotSelectionValid(const DocumentTab& tab) const;
     D2D_RECT_F m_selMenu{};                            // the mini-menu's rect (hit-tested as a floater)
     bool m_selMenuVisible = false;
     bool m_aiPopup = false;                            // the web/AI search popup is showing
@@ -462,6 +475,17 @@ private:
     float m_imgDragX = 0, m_imgDragY = 0;              // view point where the image drag started
     float m_imgCurX = 0, m_imgCurY = 0;                // view point the drag has reached
     std::array<float, 4> m_imgOrigRect{};              // the image's rect in view points when picked
+    // The selected annotation (Select/Hand tools): tab index + AnnotRef + rect snapshot in
+    // view points. Dragging it (body) or its handles moves/resizes it on release.
+    Document::AnnotRef m_selAnnot{};
+    int m_selAnnotTab = -1;
+    float m_selAnnotX0 = 0, m_selAnnotY0 = 0, m_selAnnotX1 = 0, m_selAnnotY1 = 0;
+    bool m_annotDrag = false;
+    int m_annotHandle = 0;                             // 0 = body, 1..8 = NW,N,NE,E,SE,S,SW,W
+    float m_annotPressX = 0, m_annotPressY = 0;        // view point where the drag started
+    float m_annotLiveX0 = 0, m_annotLiveY0 = 0, m_annotLiveX1 = 0, m_annotLiveY1 = 0;
+    int m_overAnnotHandle = -1;                        // hover hit (cursor), -1 = none
+    bool m_keepAnnotSel = false;                       // applyPageEdit keeps the selection (our own move)
     void drawThumbnailsPanel(DocumentTab& tab, const D2D_RECT_F& body, float w);
     // ---- page view (pdfcraft canvas/PageView port; shell_page.cpp) ------------------------------
     layout::LayoutOptions layoutOptions(const DocumentTab& tab) const noexcept;

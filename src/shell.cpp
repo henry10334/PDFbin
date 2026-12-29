@@ -1094,7 +1094,17 @@ LRESULT Shell::handleMessage(UINT msg, WPARAM wParam, LPARAM lParam)
                     }
                 }
             }
-            const wchar_t* cursor = hand ? IDC_HAND : onSplit ? IDC_SIZEWE : cross ? IDC_CROSS : text ? IDC_IBEAM : IDC_ARROW;
+            const wchar_t* annotCursor = nullptr;
+            if (!covered && m_overAnnotHandle >= 0) {
+                switch (m_overAnnotHandle) {
+                case 0: annotCursor = IDC_SIZEALL; break;
+                case 1: case 5: annotCursor = IDC_SIZENWSE; break;
+                case 3: case 7: annotCursor = IDC_SIZENESW; break;
+                case 2: case 6: annotCursor = IDC_SIZENS; break;
+                default: annotCursor = IDC_SIZEWE; break;
+                }
+            }
+            const wchar_t* cursor = hand ? IDC_HAND : annotCursor ? annotCursor : onSplit ? IDC_SIZEWE : cross ? IDC_CROSS : text ? IDC_IBEAM : IDC_ARROW;
             SetCursor(LoadCursorW(nullptr, cursor));
             return TRUE;
         }
@@ -1229,6 +1239,12 @@ LRESULT Shell::handleMessage(UINT msg, WPARAM wParam, LPARAM lParam)
             }
         } else if (key == VK_DELETE && !m_ui->hasFocus() && m_selImagePage >= 0) {
             deleteSelectedImage();                     // Delete removes the picked image (Edit-text tool)
+        } else if (key == VK_DELETE && !m_ui->hasFocus() && hasDocument() && annotSelectionValid(*activeTab())) {
+            DocumentTab* tab = activeTab();
+            const Document::AnnotRef ref = m_selAnnot;
+            clearAnnotSelection();
+            applyPageEdit(*tab, "Delete annotation", Document::Right::Annotate,
+                          [ref](Document& doc) { doc.deleteAnnotation(ref); });
         }
         // A focused text field takes the editing keys (craft-libs `EditCommands` and the caret
         // moves, `behavior` `intent.rs`): while a field has the focus they are its keys, not the
@@ -1433,6 +1449,26 @@ bool Shell::handleAccelerators(int key, bool ctrl, bool shift, bool alt)
         }
         if (m_ui->isFocused("find") || m_ui->isFocused("replace") || m_ui->isFocused("page") || m_ui->isFocused("zoom"))
             return false;
+        if (m_dialog.kind == DialogKind::None && !m_tbActive && !m_ui->hasFocus() && annotSelectionValid(*tab)) {
+            // Arrows nudge the selected annotation (1 pt, Shift = 10 pt); the page does not turn.
+            const float step = shift ? 10.0f : 1.0f;
+            float dx = 0, dy = 0;
+            if (key == VK_LEFT) dx = -step;
+            else if (key == VK_RIGHT) dx = step;
+            else if (key == VK_UP) dy = -step;
+            else dy = step;
+            const Document::AnnotRef ref = m_selAnnot;
+            const float nx0 = m_selAnnotX0 + dx, ny0 = m_selAnnotY0 + dy, nx1 = m_selAnnotX1 + dx, ny1 = m_selAnnotY1 + dy;
+            m_keepAnnotSel = true;
+            const bool ok = applyPageEdit(*tab, "Move annotation", Document::Right::Annotate,
+                                          [ref, nx0, ny0, nx1, ny1](Document& doc) { doc.setAnnotationRect(ref, nx0, ny0, nx1, ny1); });
+            m_keepAnnotSel = false;
+            if (ok) {
+                m_selAnnotX0 = nx0; m_selAnnotY0 = ny0; m_selAnnotX1 = nx1; m_selAnnotY1 = ny1;
+                tab->annotsPage = -1;
+            }
+            return true;
+        }
         const bool forward = key == VK_RIGHT || key == VK_DOWN;
         const bool across = key == VK_LEFT || key == VK_RIGHT;
         if (shift && ctrl && !across) {
