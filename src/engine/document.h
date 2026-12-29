@@ -33,6 +33,21 @@ namespace meta {
 }
 
 // One rendered page: premultiplied BGRA, rows top-down, `stride` bytes per row.
+/// One page's /Trans entry plus /Dur (ISO 32000-2 12.4.4), mirroring pdfcraft's
+/// PageTransition (crates/render/src/inspect/model.rs) and its lenient parse:
+/// each value outside the spec's choices falls back to that entry's default.
+struct PageTransitionInfo {
+    int page = -1;
+    std::string style;       // /Trans /S name; empty = the page has only /Dur
+    float duration = 1.0f;   // /Trans /D seconds (default 1)
+    bool horizontal = true;  // /Dm /H (true) or /V (Split, Blinds)
+    bool inward = true;      // /M /I (true) or /O (Split, Box, Fly)
+    int direction = 0;       // /Di degrees 0/90/180/270/315; -1 = /None (Fly only)
+    float scale = 1.0f;      // /Trans /SS, the Fly scale
+    bool hasDisplay = false; // /Dur present
+    float display = 0.0f;    // /Dur seconds the page shows before advancing
+};
+
 struct PageBitmap {
     int width = 0;
     int height = 0;
@@ -210,6 +225,9 @@ public:
     // Rasterises page `pageIndex` at `pixelsPerPoint` into a premultiplied BGRA bitmap with a
     // transparent background (draw it over a white "paper" rectangle). Throws mupdf::Error.
     // `nightMode` maps the page to light text on a dark background (luminance-based, keeps alpha).
+    // /Trans + /Dur of every page that has either; pages with neither are skipped.
+    std::vector<PageTransitionInfo> transitions();
+
     PageBitmap renderPage(int pageIndex, double pixelsPerPoint, bool nightMode = false) const;
     // Rasterises the part of page `pageIndex` inside `rect` (display page points, the space
     // pageBounds reports) at `pixelsPerPoint` — the tile renderer's region draw (build 45).

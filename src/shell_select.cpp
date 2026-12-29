@@ -151,6 +151,130 @@ void Shell::noteClick()
     m_lastClickY = m_input.y;
 }
 
+void Shell::ensureTransitions(DocumentTab& tab)
+{
+    if (tab.transitionsDoc == tab.document.get()) return;
+    tab.transitionsDoc = tab.document.get();
+    tab.transitions.clear();
+    if (tab.document) {
+        try {
+            tab.transitions = tab.document->transitions();
+        } catch (...) {
+            tab.transitions.clear();
+        }
+    }
+}
+
+void Shell::presenterStep()
+{
+    if (!m_fullScreen || !m_settings.pageTransitions) return;
+    DocumentTab* tab = activeTab();
+    if (!tab || !tab->document || !tab->document->isOpen()) return;
+    const ULONGLONG now = GetTickCount64();
+    // A click's deferred turn (300 ms, the double-click time), fired by the timer.
+    if (m_presentPendingAtMs) {
+        if (now < m_presentPendingAtMs) return;
+        const bool forward = m_presentPendingForward;
+        m_presentPendingAtMs = 0;
+        if (m_presentPage >= 0) {
+            const int target = m_presentPage + (forward ? 1 : -1);
+            if (target >= 0 && target < tab->document->pageCount()) {
+                turnRow(*tab, forward, false);
+                invalidate();
+            }
+        }
+        return;
+    }
+    // /Dur auto-advance, counted from the end of the transition (or settling):
+    // single page, unrotated, not continuous, like the transitions themselves.
+    if (m_presentPage < 0 || m_turnFromPage >= 0) return;
+    if (tab->continuous || tab->rotation != 0 || tab->display != layout::Display::Single) return;
+    ensureTransitions(*tab);
+    for (const auto& e : tab->transitions) {
+        if (e.page == m_presentPage && e.hasDisplay && e.display > 0.0f) {
+            if (m_presentPage + 1 < tab->document->pageCount()
+                && now - m_presentAdvancedAtMs >= static_cast<ULONGLONG>(e.display * 1000.0f)) {
+                turnRow(*tab, true, false);
+                invalidate();
+            }
+            break;
+        }
+    }
+}
+
+bool Shell::presenterTurnInfo(PageTransitionInfo& info, float& progress)
+{
+    progress = -1.0f;
+    if (!m_fullScreen || !m_settings.pageTransitions) return false;
+    DocumentTab* tab = activeTab();
+    if (!tab || !tab->document || !tab->document->isOpen()) return false;
+    ensureTransitions(*tab);
+    const int shown = tab->page;
+    const ULONGLONG now = GetTickCount64();
+    if (m_presentPage < 0) {
+        m_presentPage = shown;
+        m_presentShownAtMs = now;
+        m_presentAdvancedAtMs = now;
+        return false;
+    }
+    if (shown == m_presentPage) {
+        if (m_turnFromPage < 0) return false;
+        const ULONGLONG total = static_cast<ULONGLONG>(m_turnDuration * 1000.0f);
+        const ULONGLONG elapsed = now - m_turnStartMs;
+        if (total == 0 || elapsed >= total) {
+            m_turnFromPage = -1;
+            m_turnFrame = {};
+            m_turnBitmap.Reset();
+            m_turnBitmapPage = -1;
+            m_presentAdvancedAtMs = m_turnStartMs + total;   // /Dur counts from here
+            return false;
+        }
+        progress = static_cast<float>(elapsed) / static_cast<float>(total);
+        info = m_turnInfo;
+        invalidate();   // keep the turn animating frame to frame
+        return true;
+    }
+    // The shown page changed (by any turn source): settle on it, and start a
+    // turn when its /Trans names one - single page, unrotated, not continuous
+    // (pdfcraft's gate). Rasters past the 4096px tile threshold hard-cut.
+    const int prev = m_presentPage;
+    m_presentPage = shown;
+    m_presentShownAtMs = now;
+    m_presentAdvancedAtMs = now;
+    m_presentPendingAtMs = 0;
+    m_turnFromPage = -1;
+    m_turnFrame = {};
+    m_turnBitmap.Reset();
+    m_turnBitmapPage = -1;
+    if (tab->continuous || tab->rotation != 0 || tab->display != layout::Display::Single) return false;
+    const PageTransitionInfo* entry = nullptr;
+    for (const auto& e : tab->transitions)
+        if (e.page == shown) { entry = &e; break; }
+    if (!entry || entry->style.empty()) return false;
+    const float dur = std::min(entry->duration, 10.0f);   // pdfcraft bounds: MAX_TRANSITION
+    if (!(dur > 0.0f)) return false;
+    const float ppp = tab->zoom * 96.0f / 72.0f * m_scale * (static_cast<float>(m_settings.renderScale) / 100.0f);
+    const geom::PageRect inB = tab->document->pageBounds(shown);
+    const geom::PageRect outB = tab->document->pageBounds(prev);
+    const double rasterMax = std::max(std::max(inB.width() * ppp, inB.height() * ppp),
+                                      std::max(outB.width() * ppp, outB.height() * ppp));
+    if (rasterMax > 4096.0) return false;
+    try {
+        m_turnFrame = tab->document->renderPage(prev, ppp);
+    } catch (...) {
+        m_turnFrame = {};
+    }
+    if (m_turnFrame.empty()) return false;
+    m_turnFromPage = prev;
+    m_turnInfo = *entry;
+    m_turnDuration = dur;
+    m_turnStartMs = now;
+    progress = 0.0f;
+    info = m_turnInfo;
+    invalidate();
+    return true;
+}
+
 void Shell::selectPress(DocumentTab& tab, int page, const PageMap& map, bool column, bool shift, int clicks)
 {
     clearAnnotSelection();   // a text-selection press deselects any annotation

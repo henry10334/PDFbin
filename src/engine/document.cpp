@@ -288,6 +288,65 @@ std::string Document::metadata(const char* key) const
     return std::string(buf);
 }
 
+std::vector<PageTransitionInfo> Document::transitions()
+{
+    std::vector<PageTransitionInfo> out;
+    if (!isOpen()) return out;
+    guarded(m_impl->ctx->get(), [&](fz_context* c) {
+        pdf_document* docRaw = pdfOf(m_impl->doc.get());
+        const int count = pdf_count_pages(c, docRaw);
+        auto resolve = [&](pdf_obj* o) { return o ? pdf_resolve_indirect(c, o) : nullptr; };
+        auto nameOf = [&](pdf_obj* dict, const char* key, std::string& into) {
+            pdf_obj* v = resolve(pdf_dict_gets(c, dict, key));
+            if (v && pdf_is_name(c, v)) into = pdf_to_name(c, v);
+        };
+        auto realOf = [&](pdf_obj* dict, const char* key, float& value) {
+            pdf_obj* v = resolve(pdf_dict_gets(c, dict, key));
+            if (v && (pdf_is_int(c, v) || pdf_is_real(c, v)))
+                value = static_cast<float>(pdf_to_real(c, v));
+        };
+        for (int i = 0; i < count; ++i) {
+            pdf_obj* pageObj = resolve(pdf_lookup_page_obj(c, docRaw, i));
+            if (!pageObj) continue;
+            float dur = -1.0f;
+            realOf(pageObj, "Dur", dur);
+            const bool hasDur = dur >= 0.0f;
+            pdf_obj* trans = resolve(pdf_dict_gets(c, pageObj, "Trans"));
+            const bool hasTrans = trans && pdf_is_dict(c, trans);
+            if (!hasTrans && !hasDur) continue;
+            PageTransitionInfo t;
+            t.page = i;
+            t.hasDisplay = hasDur;
+            t.display = hasDur ? std::min(dur, 86400.0f) : 0.0f;
+            if (hasTrans) {
+                nameOf(trans, "S", t.style);
+                float d = 1.0f;
+                realOf(trans, "D", d);
+                t.duration = (d >= 0.0f && d < 1e30f) ? d : 1.0f;
+                std::string dm;
+                nameOf(trans, "Dm", dm);
+                t.horizontal = dm != "V";
+                std::string m;
+                nameOf(trans, "M", m);
+                t.inward = m != "O";
+                t.direction = 0;
+                pdf_obj* di = resolve(pdf_dict_gets(c, trans, "Di"));
+                if (di && pdf_is_name(c, di)) {
+                    if (std::string(pdf_to_name(c, di)) == "None") t.direction = -1;
+                } else if (di && (pdf_is_int(c, di) || pdf_is_real(c, di))) {
+                    const int dv = static_cast<int>(pdf_to_real(c, di));
+                    t.direction = (dv == 90 || dv == 180 || dv == 270 || dv == 315) ? dv : 0;
+                }
+                float ss = 1.0f;
+                realOf(trans, "SS", ss);
+                t.scale = ss > 0.0f ? ss : 1.0f;
+            }
+            out.push_back(t);
+        }
+    });
+    return out;
+}
+
 PageBitmap Document::renderPage(int pageIndex, double pixelsPerPoint, bool nightMode) const
 {
     if (!isOpen())

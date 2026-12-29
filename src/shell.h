@@ -125,6 +125,9 @@ struct DocumentTab {
     std::vector<LayerInfo> layers;
     int selLayerUi = -1;                                 // Layers panel: selected row (index into layers)
     std::vector<std::string> labels;
+    // /Trans + /Dur per page (the presenter, build 46), loaded on demand.
+    std::vector<PageTransitionInfo> transitions;
+    const void* transitionsDoc = nullptr;          // the document `transitions` was loaded for
 };
 
 class Shell {
@@ -241,6 +244,17 @@ private:
     void goToPage(int page);
     // The Select tool (shell_select.cpp): pdfcraft's TextSelectTool.
     void noteClick();
+    // Presenter (build 46): load the tab's /Trans+/Dur cache when its document changed.
+    void ensureTransitions(DocumentTab& tab);
+    // /Dur auto-advance + a click's deferred turn; called from the 500 ms timer.
+    void presenterStep();
+    // Draw-time turn detection: when the shown page changed and its /Trans should
+    // play, returns the info and progress (progress < 0 = no turn this frame).
+    bool presenterTurnInfo(PageTransitionInfo& info, float& progress);
+    // Paints a turn in progress over pageRect: outgoing snapshot + incoming cache
+    // bitmap, piece by piece. False = nothing drawn (caller uses the normal path).
+    bool drawTurnPage(DocumentTab& tab, int pageIndex, const D2D_RECT_F& pageRect,
+                      const PageTransitionInfo& info, float progress, float ppp);
     void clearSelection(DocumentTab& tab) noexcept;
     void selectPress(DocumentTab& tab, int page, const PageMap& map, bool column, bool shift, int clicks);
     std::optional<TextSelection> unitRun(const DocumentTab& tab, const TextSelectGesture& g, int headPage, int hit,
@@ -621,6 +635,24 @@ private:
     bool m_railOnRight = true;
     bool m_fullScreen = false;
     bool m_wasMaximizedBeforeFullScreen = false;
+    // Presenter (full screen, build 46; pdfcraft's canvas/presenter.rs): /Trans
+    // transitions + /Dur auto-advance + pointer hiding. m_presentPage is the page
+    // the engine last settled on (-1 = unsettled); m_turnFrame/m_turnBitmap hold
+    // the outgoing page's pixels/D2D form while a turn plays.
+    int m_presentPage = -1;
+    ULONGLONG m_presentShownAtMs = 0;
+    ULONGLONG m_presentAdvancedAtMs = 0;
+    int m_turnFromPage = -1;
+    PageBitmap m_turnFrame;
+    Microsoft::WRL::ComPtr<ID2D1Bitmap1> m_turnBitmap;
+    int m_turnBitmapPage = -1;
+    ULONGLONG m_turnStartMs = 0;
+    float m_turnDuration = 0.0f;
+    PageTransitionInfo m_turnInfo;
+    ULONGLONG m_presentPendingAtMs = 0;
+    bool m_presentPendingForward = true;
+    ULONGLONG m_lastPointerMoveMs = 0;
+    bool m_pointerHidden = false;
     RECT m_restoreRect{};
 
     // Tabs and modes.

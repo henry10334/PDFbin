@@ -680,6 +680,9 @@ void Shell::drawPreferencesDialog()
         m_settings.nightMode = prefSwitch(ui, m_theme, "pref-night", bx, y, bw, L"Night mode",
                                           L"Light text on dark pages.", m_settings.nightMode);
         y += rowStep;
+        m_settings.pageTransitions = prefSwitch(ui, m_theme, "pref-transitions", bx, y, bw, L"Page transitions",
+                                                L"Play each page's /Trans effect and honour /Dur auto-advance in full screen.", m_settings.pageTransitions);
+        y += rowStep;
         y = prefHeading(ui, m_theme, bx, y, bw, L"MEMORY");
         const int cacheIndex = m_settings.cacheMiB <= 128 ? 0 : m_settings.cacheMiB <= 256 ? 1 : m_settings.cacheMiB <= 512 ? 2 : 3;
         const PrefOption caches[] = { { L"128 MB", nullptr }, { L"256 MB", nullptr }, { L"512 MB", nullptr }, { L"1 GB", nullptr } };
@@ -5368,10 +5371,34 @@ void Shell::runCommand(CommandId command)
             SetWindowPos(m_hwnd, HWND_TOP, mi.rcMonitor.left, mi.rcMonitor.top, mi.rcMonitor.right - mi.rcMonitor.left,
                          mi.rcMonitor.bottom - mi.rcMonitor.top, SWP_FRAMECHANGED | SWP_SHOWWINDOW);
             m_fullScreen = true;
+            m_presentPage = -1;              // the presenter settles on the shown page
+            m_presentShownAtMs = 0;
+            m_presentAdvancedAtMs = 0;
+            m_turnFromPage = -1;
+            m_turnFrame = {};
+            m_turnBitmap.Reset();
+            m_turnBitmapPage = -1;
+            m_presentPendingAtMs = 0;
+            if (m_pointerHidden) {
+                m_pointerHidden = false;
+                ShowCursor(TRUE);
+            }
         } else {
             SetWindowPos(m_hwnd, nullptr, m_restoreRect.left, m_restoreRect.top, m_restoreRect.right - m_restoreRect.left,
                          m_restoreRect.bottom - m_restoreRect.top, SWP_FRAMECHANGED | SWP_NOZORDER);
             m_fullScreen = false;
+            m_presentPage = -1;              // leaving full screen stops the presenter
+            m_presentShownAtMs = 0;
+            m_presentAdvancedAtMs = 0;
+            m_turnFromPage = -1;
+            m_turnFrame = {};
+            m_turnBitmap.Reset();
+            m_turnBitmapPage = -1;
+            m_presentPendingAtMs = 0;
+            if (m_pointerHidden) {
+                m_pointerHidden = false;
+                ShowCursor(TRUE);
+            }
         }
         break;
     }

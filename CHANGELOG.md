@@ -3,6 +3,31 @@
 All notable changes to PDFbin, newest first. Every change to the source tree bumps the build
 number in `src/version.h` and adds an entry here (see `docs/VERSIONING.md`).
 
+## 1.0.0 (build 46) - 2026-12-29
+
+### Added - Presenter: /Trans page transitions + /Dur auto-advance in full screen
+Second of the audit's remaining ports (the tiled renderer was build 45). Full screen is
+now a presenter, ported from pdfcraft's `crates/ui-egui/src/canvas/presenter.rs` together
+with its effect decomposition (`crates/render/src/transition.rs`, now `src/transition_fx.h`):
+
+- When a page with a `/Trans` entry comes into view, its transition plays from the outgoing
+  page's snapshot to the incoming page: Split, Blinds, Box, Wipe (incl. the 315 diagonal),
+  Dissolve, Glitter, Fly, Push, Cover, Uncover, Fade - and Replace (a cut) for unknown
+  styles. The engine reads `/Trans` + `/Dur` per page with pdfcraft's lenient defaults
+  (`PageTransitionInfo`); durations are bounded (10 s transitions, display times counted
+  from the transition's end), and pages whose raster would exceed the 4096px tile
+  threshold hard-cut instead. Transitions play in single-page view only, unrotated and
+  non-continuous, as in pdfcraft.
+- A page with `/Dur` advances by itself once its display time elapses (keys and clicks
+  still turn pages meanwhile); leaving full screen stops the timers.
+- Clicks turn pages in full screen (plain forward, Shift back, deferred 300 ms so a
+  double-click can still cancel - pdfcraft's `click_turn`); Space/Enter forward,
+  Backspace / Shift+Enter back. Links and annotation handles keep their clicks.
+- The pointer hides after 3 s still (pdfcraft's `HIDE_POINTER_AFTER`) and reappears on
+  movement.
+- New preference (Preferences > Rendering): **Page transitions** (on by default); turning
+  it off restores the previous full-screen behaviour exactly.
+
 ## 1.0.0 (build 45) - 2026-12-29
 
 ### Added - Tiled page rendering (pdfcraft canvas model)

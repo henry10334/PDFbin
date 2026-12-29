@@ -43,6 +43,7 @@ void AppSettings::load(const Settings& store)
     colourManagement = store.flag("Rendering", "ColourManagement", d.colourManagement);
     renderScale = clampInt(store.integer("Rendering", "RenderScale", d.renderScale), 100, 200, d.renderScale);
     nightMode = store.flag("Rendering", "NightMode", d.nightMode);
+    pageTransitions = store.flag("Rendering", "PageTransitions", d.pageTransitions);
     cacheMiB = clampInt(store.integer("Rendering", "CacheMiB", d.cacheMiB), 128, 1024, d.cacheMiB);
 
     toolsPane = store.flag("Workspace", "ToolsPane", d.toolsPane);
@@ -82,6 +83,7 @@ void AppSettings::save(Settings& store) const
     store.setFlag("Rendering", "ColourManagement", colourManagement);
     store.setInteger("Rendering", "RenderScale", renderScale);
     store.setFlag("Rendering", "NightMode", nightMode);
+    store.setFlag("Rendering", "PageTransitions", pageTransitions);
     store.setInteger("Rendering", "CacheMiB", cacheMiB);
 
     store.setFlag("Workspace", "ToolsPane", toolsPane);

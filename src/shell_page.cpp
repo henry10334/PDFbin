@@ -1,5 +1,6 @@
 // Shell: page area, tool palette, find bar, right panel, view rail. Part 3 of shell.cpp.
 #include "shell_internal.h"
+#include "transition_fx.h"
 #include "ui/catalog.h"
 #include "util.h"
 #include <algorithm>
@@ -575,6 +576,48 @@ D2D_RECT_F Shell::bannerRect() const noexcept
 
 // ---- page area ----------------------------------------------------------------------------
 
+bool Shell::drawTurnPage(DocumentTab& tab, int pageIndex, const D2D_RECT_F& pageRect,
+                             const PageTransitionInfo& info, float progress, float ppp)
+{
+    using namespace transition;
+    ID2D1DeviceContext* dc = m_graphics.dc();
+    if (!dc || m_turnFrame.empty()) return false;
+    // The outgoing snapshot as a D2D bitmap (same conversion as PageCache::insert),
+    // rebuilt when the turn's origin page changes.
+    if (!m_turnBitmap || m_turnBitmapPage != m_turnFromPage) {
+        const D2D1_BITMAP_PROPERTIES1 props = D2D1::BitmapProperties1(
+            D2D1_BITMAP_OPTIONS_NONE, D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), 96.0f, 96.0f);
+        m_turnBitmap.Reset();
+        if (FAILED(dc->CreateBitmap(D2D1::SizeU(static_cast<UINT32>(m_turnFrame.width), static_cast<UINT32>(m_turnFrame.height)),
+                                    m_turnFrame.pixels.data(), static_cast<UINT32>(m_turnFrame.stride), &props, &m_turnBitmap)))
+            return false;
+        m_turnBitmapPage = m_turnFromPage;
+    }
+    ID2D1Bitmap1* incoming = m_pages.get(dc, *tab.document, pageIndex, ppp);
+    if (!incoming) return false;
+    const EffectParams params{ info.horizontal, info.inward, info.direction, info.scale };
+    const Frame fr = frame(effectFromStyle(info.style.c_str(), params), params, progress);
+    const float boxX = pageRect.left, boxY = pageRect.top;
+    const float boxW = pageRect.right - pageRect.left, boxH = pageRect.bottom - pageRect.top;
+    if (boxW <= 0.0f || boxH <= 0.0f) return false;
+    auto drawPieces = [&](const std::vector<Piece>& pieces, ID2D1Bitmap1* bmp) {
+        const auto px = bmp->GetPixelSize();
+        for (const Piece& pc : pieces) {
+            const D2D_RECT_F src{ pc.src[0] * static_cast<float>(px.width), pc.src[1] * static_cast<float>(px.height),
+                                  pc.src[2] * static_cast<float>(px.width), pc.src[3] * static_cast<float>(px.height) };
+            const D2D_RECT_F dst{ boxX + pc.dst[0] * boxW, boxY + pc.dst[1] * boxH,
+                                  boxX + pc.dst[2] * boxW, boxY + pc.dst[3] * boxH };
+            if (dst.right - dst.left <= 0.0f || dst.bottom - dst.top <= 0.0f) continue;
+            dc->PushAxisAlignedClip(&dst, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+            dc->DrawBitmap(bmp, &dst, pc.alpha, D2D1_INTERPOLATION_MODE_LINEAR, &src, nullptr);
+            dc->PopAxisAlignedClip();
+        }
+    };
+    drawPieces(fr.outgoing, m_turnBitmap.Get());
+    drawPieces(fr.incoming, incoming);
+    return true;
+}
+
 void Shell::drawPageArea()
 {
     Ui& ui = *m_ui;
@@ -716,6 +759,17 @@ void Shell::drawPageArea()
         annotPress(*tab, pointerPage, pointerRect, m_input.x, m_input.y);
     } else if (panTool && m_tool == Tool::Hand && !m_spaceHeld && m_overAnnotHandle >= 0 && ui.pressedOn("pageannot", m_pageArea)) {
         annotPress(*tab, pointerPage, pointerRect, m_input.x, m_input.y);
+    } else if (m_fullScreen && m_settings.pageTransitions && !panTool && ui.pressedOn("pagepresent", m_pageArea)) {
+        // Presenter click (build 46): a plain click turns forward, Shift back,
+        // deferred 300 ms so a double-click's second click can still cancel it
+        // (pdfcraft's click_turn). Links and annotation handles above keep theirs.
+        noteClick();
+        if (m_clickCount < 2) {
+            m_presentPendingAtMs = GetTickCount64() + 300;
+            m_presentPendingForward = (GetKeyState(VK_SHIFT) & 0x8000) == 0;
+        } else {
+            m_presentPendingAtMs = 0;
+        }
     } else if (!panTool && (m_tool == Tool::Select || m_tool == Tool::Highlight || m_tool == Tool::RedactMark)
                && ui.pressedOn("pagesel", m_pageArea)) {
         noteClick();
@@ -898,7 +952,18 @@ void Shell::drawPageArea()
         // pixmap. Rasters at or under the threshold keep the whole-page bitmap below.
         const geom::PageRect bounds = tab->document->pageBounds(p);
         const double rasterMax = std::max(bounds.width() * ppp, bounds.height() * ppp);
-        if (bounds.width() > 0 && rasterMax > 4096.0) {
+        // Presenter: while a /Trans turn plays on the current page, its pieces
+        // replace the page bitmap (build 46, pdfcraft's presenter::frame).
+        bool drewTurn = false;
+        if (p == tab->page) {
+            PageTransitionInfo tinfo;
+            float tprog = -1.0f;
+            if (presenterTurnInfo(tinfo, tprog))
+                drewTurn = drawTurnPage(*tab, p, pageRect, tinfo, tprog, ppp);
+        }
+        if (drewTurn) {
+            // The turn's pieces are on the paper already.
+        } else if (bounds.width() > 0 && rasterMax > 4096.0) {
             const float k = Ui::width(pageRect) / static_cast<float>(bounds.width());   // screen px per point
             // The visible part of the slot, in page points: with the view rotated the slot
             // stays unrotated (the content rotates in place), so inverse-rotate the visible

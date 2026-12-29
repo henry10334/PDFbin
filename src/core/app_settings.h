@@ -35,6 +35,7 @@ struct AppSettings {
     bool colourManagement = true; // ICC colour management
     int renderScale = 100;        // page bitmap resolution: 100 / 150 / 200 %
     bool nightMode = false;       // light text on dark pages
+    bool pageTransitions = true;  // play /Trans + /Dur in full screen (the presenter)
     int cacheMiB = 256;           // MuPDF store: 128 / 256 / 512 / 1024
 
     // Workspace

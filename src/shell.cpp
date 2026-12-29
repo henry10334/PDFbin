@@ -978,6 +978,12 @@ LRESULT Shell::handleMessage(UINT msg, WPARAM wParam, LPARAM lParam)
         return 1;
     case WM_TIMER:
         if (wParam == 1) {
+            presenterStep();   // /Dur auto-advance + a click's deferred turn (build 46)
+            if (m_fullScreen && m_settings.pageTransitions && !m_pointerHidden && m_lastPointerMoveMs != 0
+                && GetTickCount64() - m_lastPointerMoveMs >= 3000) {
+                m_pointerHidden = true;
+                ShowCursor(FALSE);   // pdfcraft HIDE_POINTER_AFTER = 3 s
+            }
             // Cursor blink / toast expiry.
             if (!m_toasts.empty() || m_ui->isFocused("page") || m_ui->isFocused("zoom"))
                 invalidate();
@@ -991,6 +997,12 @@ LRESULT Shell::handleMessage(UINT msg, WPARAM wParam, LPARAM lParam)
         m_input.dy = y - (m_input.y < -1e8f ? y : m_input.y);
         m_input.x = x;
         m_input.y = y;
+        // Presenter: movement wakes a hidden pointer and restarts its hide timer.
+        m_lastPointerMoveMs = GetTickCount64();
+        if (m_pointerHidden) {
+            m_pointerHidden = false;
+            ShowCursor(TRUE);
+        }
         if (m_captionDragging) {
             // Screen coordinates throughout (GetCursorPos / GetWindowRect / SetWindowPos).
             POINT cursor{};
@@ -1228,6 +1240,18 @@ LRESULT Shell::handleMessage(UINT msg, WPARAM wParam, LPARAM lParam)
             } else if (DocumentTab* t = activeTab(); t && (t->selection || t->selectAll || t->gesture.active)) {
                 clearSelection(*t);                      // Escape clears the text selection
                 m_input.escape = false;
+            }
+        } else if (m_fullScreen && m_settings.pageTransitions && (key == VK_SPACE || key == VK_RETURN || key == VK_BACK) && !m_ui->hasFocus()) {
+            // Presenter keys turn pages at once (pdfcraft PRESENT_KEYS + Submit):
+            // Space/Enter forward, Backspace or Shift+Enter back.
+            DocumentTab* tab = activeTab();
+            if (tab && tab->document && tab->document->isOpen() && m_presentPage >= 0) {
+                const bool forward = key != VK_BACK && !shift;
+                const int target = m_presentPage + (forward ? 1 : -1);
+                if (target >= 0 && target < tab->document->pageCount()) {
+                    turnRow(*tab, forward, false);
+                    invalidate();
+                }
             }
         } else if (key == VK_RETURN) {
             m_input.enter = true;
