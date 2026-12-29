@@ -20,6 +20,7 @@ using mupdf::PageRef;
 using mupdf::STextRef;
 using mupdf::LinkRef;
 using mupdf::PixmapRef;
+using mupdf::DeviceRef;
 
 Document::Document() : m_impl(std::make_unique<Impl>()) {}
 Document::~Document() = default;
