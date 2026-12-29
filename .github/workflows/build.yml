@@ -29,7 +29,7 @@ concurrency:
 jobs:
   build:
     runs-on: windows-latest
-    timeout-minutes: 60
+    timeout-minutes: 120
     env:
       CONFIGURATION: Release
       PLATFORM: x64
@@ -75,8 +75,50 @@ jobs:
         id: mupdf-cache
         uses: actions/cache@v4
         with:
-          path: third_party/mupdf/platform/win32/x64/Release
+          path: |
+            third_party/mupdf/platform/win32/x64/Release
+            third_party/mupdf/thirdparty/openssl
           key: mupdf-${{ env.PLATFORM }}-${{ env.CONFIGURATION }}-${{ hashFiles('third_party/mupdf/**') }}
+
+      # libpkcs7 (PDF signing) compiles against OpenSSL: headers under
+      # thirdparty\openssl\include and a static libcrypto.lib. Upstream MuPDF expects
+      # both pre-dropped there; they are build outputs, not committed sources, so CI
+      # downloads OpenSSL 3.5.1, builds it static (no-shared, no-asm) and installs it
+      # (the cache above then carries it across runs). Skipped when the cache restored it.
+      - name: Provide OpenSSL libcrypto (build static if missing)
+        shell: pwsh
+        run: |
+          $dest = 'third_party\mupdf\thirdparty\openssl'
+          $lib = Join-Path $dest 'lib\libcrypto.lib'
+          if (Test-Path $lib) {
+            Write-Host "libcrypto.lib present - skipping the OpenSSL build"
+            exit 0
+          }
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vsPath) { throw "vswhere found no Visual Studio with VC x64 tools." }
+          $vcvars = Join-Path $vsPath 'VC\Auxiliary\Build\vcvars64.bat'
+          $tag = 'openssl-3.5.1'
+          $tgz = Join-Path $env:RUNNER_TEMP "openssl-$tag.tar.gz"
+          curl.exe -sSL -o $tgz "https://codeload.github.com/openssl/openssl/tar.gz/refs/tags/$tag"
+          if ($LASTEXITCODE -ne 0) { throw "Downloading OpenSSL $tag failed." }
+          $srcDir = Join-Path $env:RUNNER_TEMP 'openssl-src'
+          New-Item -ItemType Directory -Force $srcDir | Out-Null
+          tar -xzf $tgz -C $srcDir
+          if ($LASTEXITCODE -ne 0) { throw "Extracting the OpenSSL tarball failed." }
+          $root = (Get-ChildItem $srcDir -Directory | Select-Object -First 1).FullName
+          Push-Location $root
+          cmd /c "call `"$vcvars`" && perl Configure VC-WIN64A no-shared no-asm no-tests && nmake build_sw"
+          $code = $LASTEXITCODE
+          Pop-Location
+          if ($code -ne 0) { throw "The OpenSSL build failed with exit code $code." }
+          New-Item -ItemType Directory -Force (Join-Path $dest 'include') | Out-Null
+          New-Item -ItemType Directory -Force (Join-Path $dest 'lib') | Out-Null
+          Copy-Item -Recurse (Join-Path $root 'include\openssl') (Join-Path $dest 'include\openssl') -Force
+          $crypto = Get-ChildItem $root -Filter 'libcrypto*.lib' | Select-Object -First 1
+          if (-not $crypto) { throw "The OpenSSL build produced no libcrypto*.lib." }
+          Copy-Item $crypto.FullName $lib -Force
+          Write-Host "Installed $($crypto.Name) as $lib"
 
       - name: Build MuPDF libraries (libmupdf and friends, Release x64)
         if: steps.mupdf-cache.outputs.cache-hit != 'true'
@@ -98,6 +140,10 @@ jobs:
             }
           }
           Write-Host "MuPDF libraries present in $dir"
+          if (-not (Test-Path 'third_party\mupdf\thirdparty\openssl\lib\libcrypto.lib')) {
+            throw "libcrypto.lib missing in third_party\mupdf\thirdparty\openssl\lib (the OpenSSL step did not run, or the cache restore was incomplete)."
+          }
+          Write-Host "libcrypto.lib present (PDF signing enabled)"
 
       - name: Build PDFbin (Release x64)
         shell: pwsh

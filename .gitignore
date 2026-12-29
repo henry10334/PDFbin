@@ -12,3 +12,7 @@ ipch/
 # (see docs/BUILDING_VS2026.md), so they are committed like everything else - the
 # GitHub Actions build needs them and downloads nothing. Do not re-add an ignore
 # rule for third_party/mupdf unless you also restore a MuPDF download step.
+
+# OpenSSL headers + libcrypto.lib installed by CI (or a local OpenSSL build) for
+# libpkcs7 - build products in third_party\mupdf\thirdparty\openssl, never committed.
+third_party/mupdf/thirdparty/openssl/

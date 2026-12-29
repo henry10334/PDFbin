@@ -3,6 +3,24 @@
 All notable changes to PDFbin, newest first. Every change to the source tree bumps the build
 number in `src/version.h` and adds an entry here (see `docs/VERSIONING.md`).
 
+## 1.0.0 (build 39) - 2026-12-28
+
+### Added - real PDF signing (OpenSSL) and working JavaScript
+- **Digital signing / signature validation**: the plain `Release|x64` `libpkcs7`
+  configuration now defines `HAVE_LIBCRYPTO` (as upstream MuPDF intends), so the
+  PKCS#7 helper compiles its real OpenSSL implementation instead of the
+  "No OpenSSL support" stub. CI downloads OpenSSL 3.5.1, builds a static libcrypto
+  (`VC-WIN64A no-shared no-asm`) and installs headers + `libcrypto.lib` under
+  `third_party\mupdf\thirdparty\openssl` (cached, not committed); `PDFbin.vcxproj`
+  links `libcrypto.lib`. Sign / Certify / verify now work instead of reporting the
+  feature unavailable. Local builds: see `docs\BUILDING_VS2026.md`.
+- **JavaScript console / document scripts**: MuJS was already compiled in
+  (`FZ_ENABLE_JS` defaults on; libthirdparty carries MuJS), but MuPDF only reports
+  support once a JS interpreter exists for the document, so the engine gate always
+  answered "MuJS was not compiled in". The gate now enables-then-probes (a safe
+  no-op in stub builds), so the console, document-level scripts and form
+  calculations actually run.
+
 ## 1.0.0 (build 38) - 2026-12-29
 
 ### Added - Black (OLED) theme + selectable accent colours

@@ -92,6 +92,12 @@ libmupdf.lib  libthirdparty.lib  libharfbuzz.lib  libextract.lib  libmubarcode.l
 libzxing.lib  libpkcs7.lib  libresources.lib  libtesseract.lib  libleptonica.lib
 ```
 
+`libcrypto.lib` (OpenSSL, used by `libpkcs7` for PDF signing) lives separately in
+`third_party\mupdf\thirdparty\openssl\lib`, with its headers in `...\openssl\include`.
+Those are build outputs, not committed sources: CI downloads OpenSSL 3.5.1, builds a
+static libcrypto and installs them there (see `.github\workflows\build.yml`); for local
+builds see `docs\BUILDING_VS2026.md`.
+
 That is all. Open `PDFbin.sln`, choose **Release | x64**, press F7 / F5.
 
 **Debug builds of PDFbin:** the Debug configuration uses the libraries in

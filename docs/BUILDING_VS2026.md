@@ -56,11 +56,18 @@ anything under `third_party\mupdf`.
 - **Debug builds:** PDFbin's Debug configuration uses MuPDF Debug libraries if you
   built them (`x64\Debug`), otherwise it silently falls back to the Release ones
   (see `src\PDFbin.vcxproj`). Building MuPDF Debug is optional.
-- **Signing / PKCS#7:** the plain `Release|x64` MuPDF configuration builds
-  `libpkcs7` without OpenSSL, so the signing features compile and link but report
-  "No OpenSSL support" if invoked. Enabling real signing requires OpenSSL binaries
-  under `third_party\mupdf\platform\win32\openssl` and the *Extra* configurations —
-  a packaging decision still open (see `docs\PORTING_LEDGER.md`).
+- **Signing / PKCS#7 (OpenSSL):** the plain `Release|x64` MuPDF configuration builds
+  `libpkcs7` **with** OpenSSL (`HAVE_LIBCRYPTO`), exactly as upstream intends - so
+  step 1 needs OpenSSL first: headers under
+  `third_party\mupdf\thirdparty\openssl\include\openssl` and a static `libcrypto.lib`
+  in `third_party\mupdf\thirdparty\openssl\lib`. CI builds OpenSSL 3.5.1 from source
+  and puts them there automatically (and caches them). Locally: download the OpenSSL
+  3.5.1 source, open a Visual Studio developer prompt in it, run
+  `perl Configure VC-WIN64A no-shared no-asm no-tests && nmake build_sw`, then copy
+  `include\openssl` into the folder above and its `libcrypto*.lib` renamed to
+  `libcrypto.lib`. Without them the `libpkcs7` compile fails on the missing
+  `openssl/*.h` headers. (The plain Debug MuPDF configurations still build the stub,
+  so signing reports unavailable in full-Debug builds.)
 - **OCR** works through MuPDF's bundled Tesseract/Leptonica (built in step 1);
   Tesseract language data (`*.traineddata`) is a runtime download, not bundled.
 - If the PDFbin build stops at the pre-build check ("MuPDF has not been built"),
