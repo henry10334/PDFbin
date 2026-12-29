@@ -843,10 +843,32 @@ Document::AnnotRef Document::addFillSignMark(int page, const std::array<float, 4
         AnnotSpec spec;
         spec.x0 = rect[0]; spec.y0 = rect[1]; spec.x1 = rect[2]; spec.y1 = rect[3];
         spec.color[0] = spec.color[1] = spec.color[2] = 0.0f;
-        if (kind == "text" || kind == "date") {
+        // Every Fill & Sign mark carries a private /PBFillSign key naming its kind, so
+        // removal matches the key — never the visible text (see removeFillSignMarks).
+        const auto stamp = [&](const AnnotRef& r) {
+            if (r.index < 0)
+                return;
+            fz_context* ctx = ctxOf(*m_impl);
+            pdf_document* doc = docOf(*m_impl);
+            pdf_page* pg = loadPageRaw(ctx, doc, r.page);
+            mupdf::PageRef keep(ctx, &pg->super);
+            pdf_annot* a = annotAt(ctx, pg, r.index);
+            if (!a)
+                return;
+            guarded(ctx, [&](fz_context* c) {
+                pdf_obj* obj = pdf_resolve_indirect(c, pdf_annot_obj(c, a));
+                if (obj)
+                    pdf_dict_put_name(c, obj, pdf_new_name(c, "PBFillSign"), kind.c_str());
+                pdf_update_annot(c, a);
+            });
+        };
+        if (kind == "text" || kind == "date" || kind == "signature" || kind == "initials") {
             spec.kind = AnnotKind::FreeText;
             spec.contents = (kind == "date" && text.empty()) ? todayText() : text;
+            if (kind == "signature" || kind == "initials")
+                spec.fontSize = 20.0;
             ref = addAnnotation(page, spec);
+            stamp(ref);
         } else if (kind == "check") {
             spec.kind = AnnotKind::Ink;
             spec.borderWidth = 2.0f;
@@ -854,30 +876,75 @@ Document::AnnotRef Document::addFillSignMark(int page, const std::array<float, 4
                             { rect[0] + 0.36f * w, rect[1] + 0.82f * h },
                             { rect[0] + 0.92f * w, rect[1] + 0.14f * h } };
             ref = addAnnotation(page, spec);
+            stamp(ref);
         } else if (kind == "cross") {
             spec.kind = AnnotKind::Ink;
             spec.borderWidth = 2.0f;
             const float ix = 0.12f * w, iy = 0.12f * h;
             spec.points = { { rect[0] + ix, rect[1] + iy }, { rect[2] - ix, rect[3] - iy } };
             ref = addAnnotation(page, spec);
+            stamp(ref);
             spec.points = { { rect[0] + ix, rect[3] - iy }, { rect[2] - ix, rect[1] + iy } };
-            addAnnotation(page, spec);
+            stamp(addAnnotation(page, spec));
         } else if (kind == "dot") {
             spec.kind = AnnotKind::FreeText;
             spec.contents = "\xE2\x80\xA2";  // bullet •
             spec.fontSize = std::max(6.0, static_cast<double>(h));
             ref = addAnnotation(page, spec);
+            stamp(ref);
         } else if (kind == "line") {
             spec.kind = AnnotKind::Line;
             spec.borderWidth = 1.0f;
             const float mid = rect[1] + 0.5f * h;
             spec.points = { { rect[0], mid }, { rect[2], mid } };
             ref = addAnnotation(page, spec);
+            stamp(ref);
         } else {
             fail("unknown Fill & Sign mark: " + kind);
         }
     });
     return ref;
+}
+
+int Document::removeFillSignMarks(const std::string& kind)
+{
+    checkOpenImpl(*m_impl);
+    int removed = 0;
+    runEdit("Remove Fill & Sign marks", Right::Annotate, [&] {
+        fz_context* ctx = ctxOf(*m_impl);
+        pdf_document* doc = docOf(*m_impl);
+        const int count = pageCount();
+        for (int p = 0; p < count; ++p) {
+            pdf_page* pg = loadPageRaw(ctx, doc, p);
+            mupdf::PageRef keep(ctx, &pg->super);
+            for (;;) {
+                pdf_annot* target = nullptr;
+                for (pdf_annot* annot = nullptr;;) {
+                    guarded(ctx, [&](fz_context* c) { annot = annot ? pdf_next_annot(c, annot) : pdf_first_annot(c, pg); });
+                    if (!annot)
+                        break;
+                    bool hit = false;
+                    guarded(ctx, [&](fz_context* c) {
+                        pdf_obj* obj = pdf_resolve_indirect(c, pdf_annot_obj(c, annot));
+                        pdf_obj* key = obj ? pdf_dict_get(c, obj, pdf_new_name(c, "PBFillSign")) : nullptr;
+                        if (key && kind.empty())
+                            hit = true;
+                        else if (key && objText(c, key) == kind)
+                            hit = true;
+                    });
+                    if (hit) {
+                        target = annot;
+                        break;
+                    }
+                }
+                if (!target)
+                    break;
+                guarded(ctx, [&](fz_context* c) { pdf_delete_annot(c, pg, target); });
+                ++removed;
+            }
+        }
+    });
+    return removed;
 }
 
 // ============================================================================================
@@ -1023,59 +1090,231 @@ std::vector<uint8_t> Document::enhanceImageBytes(const std::vector<uint8_t>& ima
 // Measure (pdfcraft measure)
 // ============================================================================================
 
+namespace {
+
+// The angle between the arms vertex->a and vertex->b, degrees, scale-independent.
+double measureAngleDegrees(const std::vector<std::array<float, 2>>& points)
+{
+    const double ax = static_cast<double>(points[0][0]) - points[1][0];
+    const double ay = static_cast<double>(points[0][1]) - points[1][1];
+    const double bx = static_cast<double>(points[2][0]) - points[1][0];
+    const double by = static_cast<double>(points[2][1]) - points[1][1];
+    const double la = std::hypot(ax, ay), lb = std::hypot(bx, by);
+    if (la <= 0.0 || lb <= 0.0)
+        return 0.0;
+    double cosine = (ax * bx + ay * by) / (la * lb);
+    cosine = std::max(-1.0, std::min(1.0, cosine));
+    return std::acos(cosine) * (180.0 / 3.14159265358979323846);
+}
+
+// Kasa algebraic circle fit: centre and mean radius of a circle through the points.
+// Returns false when the points are collinear / degenerate.
+bool fitMeasureCircle(const std::vector<std::array<float, 2>>& points, double& cx, double& cy, double& radius)
+{
+    const double n = static_cast<double>(points.size());
+    if (n < 3)
+        return false;
+    double mx = 0.0, my = 0.0;
+    for (const auto& p : points) {
+        mx += p[0];
+        my += p[1];
+    }
+    mx /= n;
+    my /= n;
+    double suu = 0.0, suv = 0.0, svv = 0.0, suuu = 0.0, svvv = 0.0, suv2 = 0.0, svu2 = 0.0;
+    for (const auto& p : points) {
+        const double u = static_cast<double>(p[0]) - mx;
+        const double v = static_cast<double>(p[1]) - my;
+        suu += u * u;
+        suv += u * v;
+        svv += v * v;
+        suuu += u * u * u;
+        svvv += v * v * v;
+        suv2 += u * v * v;
+        svu2 += v * u * u;
+    }
+    const double det = suu * svv - suv * suv;
+    if (std::fabs(det) < 1e-12)
+        return false;
+    cx = mx + (svv * (suuu + suv2) - suv * (svvv + svu2)) / (2.0 * det);
+    cy = my + (suu * (svvv + svu2) - suv * (suuu + suv2)) / (2.0 * det);
+    double sum = 0.0;
+    for (const auto& p : points) {
+        const double dx = static_cast<double>(p[0]) - cx;
+        const double dy = static_cast<double>(p[1]) - cy;
+        sum += std::sqrt(dx * dx + dy * dy);
+    }
+    radius = sum / n;
+    return std::isfinite(radius) && radius > 0.0;
+}
+
+std::string measureKindName(Document::MeasureKind kind)
+{
+    switch (kind) {
+    case Document::MeasureKind::Perimeter: return "Perimeter";
+    case Document::MeasureKind::Area: return "Area";
+    case Document::MeasureKind::Angle: return "Angle";
+    case Document::MeasureKind::Radius: return "Radius";
+    case Document::MeasureKind::Diameter: return "Diameter";
+    default: return "Distance";
+    }
+}
+
+Document::MeasureKind measureKindFromName(const std::string& name)
+{
+    if (name == "Perimeter") return Document::MeasureKind::Perimeter;
+    if (name == "Area") return Document::MeasureKind::Area;
+    if (name == "Angle") return Document::MeasureKind::Angle;
+    if (name == "Radius") return Document::MeasureKind::Radius;
+    if (name == "Diameter") return Document::MeasureKind::Diameter;
+    return Document::MeasureKind::Distance;
+}
+
+// Resolved scale of a spec: explicit scaleX/scaleY/scaleDenominator win; the legacy
+// ratioNumerator/ratioDenominator fill in when the explicit fields are untouched.
+void measureScaleOf(const Document::MeasureSpec& spec, double& sx, double& sy, double& den)
+{
+    sx = spec.scaleX != 1.0 ? spec.scaleX : spec.ratioNumerator;
+    sy = spec.scaleY != 0.0 ? spec.scaleY : sx;
+    den = spec.scaleDenominator != 1.0 ? spec.scaleDenominator : spec.ratioDenominator;
+}
+
+} // namespace
+
+double Document::measureValueScaled(const MeasureSpec& spec)
+{
+    if (spec.points.size() < 2)
+        fail("a measurement needs at least two points");
+    double sx = 1.0, sy = 1.0, den = 1.0;
+    measureScaleOf(spec, sx, sy, den);
+    if (!(den > 0.0) || sx < 0.0 || sy < 0.0)
+        fail("invalid measurement scale");
+    const double fx = sx / den, fy = sy / den;
+    const auto& pts = spec.points;
+    switch (spec.kind) {
+    case MeasureKind::Angle: {
+        if (pts.size() < 3)
+            fail("an angle measurement needs three points");
+        return measureAngleDegrees(pts);
+    }
+    case MeasureKind::Radius:
+    case MeasureKind::Diameter: {
+        if (pts.size() < 3)
+            fail("a radius measurement needs at least three points");
+        if (std::fabs(sx - sy) > 1e-9 * std::max(std::fabs(sx), std::fabs(sy)))
+            fail("a radius or diameter needs the same scale along X and Y");
+        double cx = 0.0, cy = 0.0, r = 0.0;
+        if (!fitMeasureCircle(pts, cx, cy, r))
+            fail("the points do not define a circle");
+        return r * (spec.kind == MeasureKind::Diameter ? 2.0 : 1.0) * fx;
+    }
+    case MeasureKind::Area: {
+        if (pts.size() < 3)
+            fail("an area measurement needs at least three points");
+        double sum = 0.0;
+        for (size_t i = 0; i < pts.size(); ++i) {
+            const auto& a = pts[i];
+            const auto& b = pts[(i + 1) % pts.size()];
+            sum += static_cast<double>(a[0]) * b[1] - static_cast<double>(b[0]) * a[1];
+        }
+        return std::fabs(sum) * 0.5 * fx * fy * spec.areaFactor;
+    }
+    default: {
+        double raw = 0.0;
+        for (size_t i = 1; i < pts.size(); ++i) {
+            const double dx = (static_cast<double>(pts[i][0]) - pts[i - 1][0]) * fx;
+            const double dy = (static_cast<double>(pts[i][1]) - pts[i - 1][1]) * fy;
+            raw += std::sqrt(dx * dx + dy * dy);
+        }
+        if (spec.kind == MeasureKind::Perimeter && pts.size() > 2) {
+            const double dx = (static_cast<double>(pts.front()[0]) - pts.back()[0]) * fx;
+            const double dy = (static_cast<double>(pts.front()[1]) - pts.back()[1]) * fy;
+            raw += std::sqrt(dx * dx + dy * dy);
+        }
+        return raw;
+    }
+    }
+}
+
 double Document::measureValue(MeasureKind kind, const std::vector<std::array<float, 2>>& points,
                               double ratioNumerator, double ratioDenominator)
 {
     if (points.size() < 2 || ratioDenominator == 0.0)
         return 0.0;
-    double raw = 0.0;
-    if (kind == MeasureKind::Area) {
-        double sum = 0.0;
-        for (size_t i = 0; i < points.size(); ++i) {
-            const auto& a = points[i];
-            const auto& b = points[(i + 1) % points.size()];
-            sum += static_cast<double>(a[0]) * b[1] - static_cast<double>(b[0]) * a[1];
-        }
-        raw = std::fabs(sum) * 0.5;
-    } else {
-        for (size_t i = 1; i < points.size(); ++i) {
-            const double dx = static_cast<double>(points[i][0]) - points[i - 1][0];
-            const double dy = static_cast<double>(points[i][1]) - points[i - 1][1];
-            raw += std::sqrt(dx * dx + dy * dy);
-        }
-        if (kind == MeasureKind::Perimeter && points.size() > 2) {
-            const double dx = static_cast<double>(points.front()[0]) - points.back()[0];
-            const double dy = static_cast<double>(points.front()[1]) - points.back()[1];
-            raw += std::sqrt(dx * dx + dy * dy);
-        }
+    MeasureSpec spec;
+    spec.kind = kind;
+    spec.points = points;
+    spec.ratioNumerator = ratioNumerator;
+    spec.ratioDenominator = ratioDenominator;
+    try {
+        return measureValueScaled(spec);
+    } catch (...) {
+        return 0.0;
     }
-    return raw * ratioNumerator / ratioDenominator;
 }
 
 Document::AnnotRef Document::addMeasurement(int page, const MeasureSpec& spec)
 {
     checkOpenImpl(*m_impl);
-    if (spec.points.size() < 2)
-        fail("a measurement needs at least two points");
-    if (spec.kind == MeasureKind::Area && spec.points.size() < 3)
-        fail("an area measurement needs at least three points");
-    if (!(spec.ratioDenominator > 0.0) || spec.ratioNumerator < 0.0)
-        fail("invalid measurement scale");
-    const double value = measureValue(spec.kind, spec.points, spec.ratioNumerator, spec.ratioDenominator);
-    const std::string label = formatMeasure(value, spec.unit);
+    const double value = measureValueScaled(spec);
+    const std::string kindName = measureKindName(spec.kind);
+    double sx = 1.0, sy = 1.0, den = 1.0;
+    measureScaleOf(spec, sx, sy, den);
+    std::string label;
+    if (spec.kind == MeasureKind::Angle)
+        label = formatMeasure(value, "") + "\xC2\xB0";
+    else if (spec.kind == MeasureKind::Diameter)
+        label = "\xC3\x98 " + formatMeasure(value, spec.unit);
+    else if (spec.kind == MeasureKind::Radius)
+        label = "R " + formatMeasure(value, spec.unit);
+    else
+        label = formatMeasure(value, spec.unit);
+
+    // The geometry drawn on the page: the polyline itself for distance/perimeter/area,
+    // the arc between the arms for an angle, centre-to-rim segment for radius/diameter.
+    std::vector<std::array<float, 2>> drawPts = spec.points;
+    AnnotKind annotKind = spec.kind == MeasureKind::Area ? AnnotKind::Polygon : AnnotKind::PolyLine;
+    if (spec.kind == MeasureKind::Angle) {
+        const auto& a = spec.points[0];
+        const auto& v = spec.points[1];
+        const auto& b = spec.points[2];
+        const double ax = static_cast<double>(a[0]) - v[0], ay = static_cast<double>(a[1]) - v[1];
+        const double bx = static_cast<double>(b[0]) - v[0], by = static_cast<double>(b[1]) - v[1];
+        const double la = std::hypot(ax, ay), lb = std::hypot(bx, by);
+        if (la > 0.0 && lb > 0.0) {
+            const double r = std::max(20.0, 0.5 * std::min(la, lb));
+            double dAng = std::atan2(by, bx) - std::atan2(ay, ax);
+            while (dAng > 3.141592653589793) dAng -= 2.0 * 3.141592653589793;
+            while (dAng < -3.141592653589793) dAng += 2.0 * 3.141592653589793;
+            const int steps = std::max(1, static_cast<int>(std::ceil(std::fabs(dAng) / (3.0 * 3.14159265358979323846 / 180.0))));
+            const double start = std::atan2(ay, ax);
+            drawPts.clear();
+            for (int i = 0; i <= steps; ++i) {
+                const double t = start + dAng * static_cast<double>(i) / static_cast<double>(steps);
+                drawPts.push_back({ static_cast<float>(v[0] + r * std::cos(t)),
+                                    static_cast<float>(v[1] + r * std::sin(t)) });
+            }
+        }
+    } else if (spec.kind == MeasureKind::Radius || spec.kind == MeasureKind::Diameter) {
+        double cx = 0.0, cy = 0.0, r = 0.0;
+        if (fitMeasureCircle(spec.points, cx, cy, r))
+            drawPts = { { static_cast<float>(cx), static_cast<float>(cy) }, spec.points.front() };
+    }
+
     AnnotSpec annot;
-    annot.kind = spec.kind == MeasureKind::Area ? AnnotKind::Polygon : AnnotKind::PolyLine;
-    annot.points = spec.points;
+    annot.kind = annotKind;
+    annot.points = drawPts;
     annot.contents = label;
-    float x0 = spec.points[0][0], y0 = spec.points[0][1], x1 = x0, y1 = y0;
-    for (const auto& pt : spec.points) {
+    float x0 = drawPts[0][0], y0 = drawPts[0][1], x1 = x0, y1 = y0;
+    for (const auto& pt : drawPts) {
         x0 = std::min(x0, pt[0]); y0 = std::min(y0, pt[1]);
         x1 = std::max(x1, pt[0]); y1 = std::max(y1, pt[1]);
     }
     annot.x0 = x0; annot.y0 = y0; annot.x1 = x1; annot.y1 = y1;
     AnnotRef ref;
-    // One edit step: the annotation plus its /Measure dictionary (PDFbin's own scale/value
-    // keys alongside the standard /S /RL and /R entries).
+    // One edit step: the annotation plus its measurement dictionary (the standard /S /RL
+    // and /R entries alongside PDFbin's own scale/value keys, read back by measurements()).
+    // Angles carry no /Measure (the value is scale-free); they keep /PBMeasureKind only.
     runEdit("Add measurement", Right::Annotate, [&] {
         ref = addAnnotation(page, annot);
         fz_context* ctx = ctxOf(*m_impl);
@@ -1087,24 +1326,151 @@ Document::AnnotRef Document::addMeasurement(int page, const MeasureSpec& spec)
             fail("the measurement annotation was not found");
         guarded(ctx, [&](fz_context* c) {
             pdf_obj* obj = pdf_resolve_indirect(c, pdf_annot_obj(c, target));
-            pdf_obj* measure = pdf_new_dict(c, doc, 6);
+            pdf_dict_put_name(c, obj, pdf_new_name(c, "PBMeasureKind"), kindName.c_str());
+            if (spec.kind == MeasureKind::Angle) {
+                pdf_dict_put_drop(c, obj, pdf_new_name(c, "PBValue"), pdf_new_real(c, static_cast<float>(value)));
+                pdf_update_annot(c, target);
+                return;
+            }
+            pdf_obj* measure = pdf_new_dict(c, doc, 10);
             pdf_dict_put_name(c, measure, PDF_NAME(Type), "Measure");
             pdf_dict_put_name(c, measure, PDF_NAME(S), "RL");
-            pdf_obj* ratio = pdf_new_array(c, doc, 2);
-            pdf_array_push_drop(c, ratio, pdf_new_real(c, static_cast<float>(spec.ratioNumerator)));
-            pdf_array_push_drop(c, ratio, pdf_new_real(c, static_cast<float>(spec.ratioDenominator)));
+            pdf_obj* ratio = pdf_new_array(c, doc, 3);
+            pdf_array_push_drop(c, ratio, pdf_new_real(c, static_cast<float>(sx)));
+            pdf_array_push_drop(c, ratio, pdf_new_real(c, static_cast<float>(sy)));
+            pdf_array_push_drop(c, ratio, pdf_new_real(c, static_cast<float>(den)));
             pdf_dict_put_drop(c, measure, PDF_NAME(R), ratio);
             pdf_obj* unit = pdf_new_text_string(c, spec.unit.c_str());
             pdf_dict_put_drop(c, measure, PDF_NAME(U), unit);
             pdf_dict_put_drop(c, measure, pdf_new_name(c, "PBValue"), pdf_new_real(c, static_cast<float>(value)));
-            pdf_dict_put_name(c, measure, pdf_new_name(c, "PBKind"),
-                              spec.kind == MeasureKind::Distance ? "Distance" :
-                              spec.kind == MeasureKind::Perimeter ? "Perimeter" : "Area");
+            pdf_dict_put_name(c, measure, pdf_new_name(c, "PBKind"), kindName.c_str());
+            pdf_dict_put_drop(c, measure, pdf_new_name(c, "PBScaleX"), pdf_new_real(c, static_cast<float>(sx)));
+            pdf_dict_put_drop(c, measure, pdf_new_name(c, "PBScaleY"), pdf_new_real(c, static_cast<float>(sy)));
+            pdf_dict_put_drop(c, measure, pdf_new_name(c, "PBScaleDen"), pdf_new_real(c, static_cast<float>(den)));
+            pdf_dict_put_drop(c, measure, pdf_new_name(c, "PBAreaFactor"), pdf_new_real(c, static_cast<float>(spec.areaFactor)));
             pdf_dict_put_drop(c, obj, pdf_new_name(c, "Measure"), measure);
             pdf_update_annot(c, target);
         });
     });
     return ref;
+}
+
+std::vector<std::array<float, 2>> Document::measureSnapTargets(int page) const
+{
+    std::vector<std::array<float, 2>> out;
+    if (!isOpen() || page < 0 || page >= pageCount())
+        return out;
+    const size_t cap = 200000;
+    if (const auto layer = textLayer(page)) {
+        for (const auto& g : layer->glyphs) {
+            for (int k = 0; k < 4; ++k)
+                out.push_back({ g.qx[k], g.qy[k] });
+            const float mx = (g.x0 + g.x1) * 0.5f;
+            out.push_back({ mx, (g.y0 + g.y1) * 0.5f });
+            out.push_back({ mx, g.y0 });
+            out.push_back({ mx, g.y1 });
+            if (out.size() >= cap)
+                break;
+        }
+    }
+    fz_context* ctx = ctxOf(*m_impl);
+    pdf_document* doc = docOf(*m_impl);
+    pdf_page* pg = loadPageRaw(ctx, doc, page);
+    mupdf::PageRef keep(ctx, &pg->super);
+    for (pdf_annot* annot = nullptr;;) {
+        guarded(ctx, [&](fz_context* c) { annot = annot ? pdf_next_annot(c, annot) : pdf_first_annot(c, pg); });
+        if (!annot)
+            break;
+        guarded(ctx, [&](fz_context* c) {
+            const int n = pdf_annot_vertex_count(c, annot);
+            for (int i = 0; i < n; ++i) {
+                const fz_point pt = pdf_annot_vertex(c, annot, i);
+                out.push_back({ pt.x, pt.y });
+            }
+            const fz_rect r = pdf_annot_rect(c, annot);
+            out.push_back({ r.x0, r.y0 });
+            out.push_back({ r.x1, r.y0 });
+            out.push_back({ r.x0, r.y1 });
+            out.push_back({ r.x1, r.y1 });
+        });
+        if (out.size() >= cap)
+            break;
+    }
+    return out;
+}
+
+std::vector<Document::RedactFinding> Document::auditRedactions() const
+{
+    std::vector<RedactFinding> out;
+    if (!isOpen())
+        return out;
+    fz_context* ctx = ctxOf(*m_impl);
+    pdf_document* doc = docOf(*m_impl);
+    const int count = pageCount();
+    for (int p = 0; p < count; ++p) {
+        std::vector<std::array<float, 4>> marks;
+        pdf_page* pg = loadPageRaw(ctx, doc, p);
+        mupdf::PageRef keep(ctx, &pg->super);
+        for (pdf_annot* annot = nullptr;;) {
+            guarded(ctx, [&](fz_context* c) { annot = annot ? pdf_next_annot(c, annot) : pdf_first_annot(c, pg); });
+            if (!annot)
+                break;
+            if (!isRedactAnnot(ctx, annot))
+                continue;
+            fz_rect r = fz_empty_rect;
+            guarded(ctx, [&](fz_context* c) { r = pdf_annot_rect(c, annot); });
+            const std::array<float, 4> rect = { r.x0, r.y0, r.x1, r.y1 };
+            marks.push_back(rect);
+            out.push_back(RedactFinding{ "unapplied-mark", p, rect, "" });
+        }
+        if (marks.empty())
+            continue;
+        const auto layer = textLayer(p);
+        if (!layer)
+            continue;
+        // Text a mark is about to cover: consecutive covered glyphs on one line form
+        // one finding, carrying the text that would disappear.
+        bool open = false;
+        uint32_t runLine = 0;
+        RedactFinding run;
+        const auto flush = [&]() {
+            if (open && !run.text.empty())
+                out.push_back(run);
+            open = false;
+            run.text.clear();
+        };
+        for (size_t i = 0; i < layer->glyphs.size(); ++i) {
+            const auto& g = layer->glyphs[i];
+            bool covered = false;
+            for (const auto& m : marks) {
+                if (g.x0 >= m[0] - 0.5f && g.y0 >= m[1] - 0.5f && g.x1 <= m[2] + 0.5f && g.y1 <= m[3] + 0.5f) {
+                    covered = true;
+                    break;
+                }
+            }
+            if (!covered || g.text == " ") {
+                flush();
+                continue;
+            }
+            if (open && (layer->lineOf[i] != runLine || run.rect[0] > g.x0 || g.x0 > run.rect[2] + 2.0f))
+                flush();
+            if (!open) {
+                open = true;
+                runLine = layer->lineOf[i];
+                run = RedactFinding{ "covered-text", p, { g.x0, g.y0, g.x1, g.y1 }, "" };
+            } else {
+                run.rect[0] = std::min(run.rect[0], g.x0);
+                run.rect[1] = std::min(run.rect[1], g.y0);
+                run.rect[2] = std::max(run.rect[2], g.x1);
+                run.rect[3] = std::max(run.rect[3], g.y1);
+            }
+            if (i < layer->spaceBefore.size() && layer->spaceBefore[i] && !run.text.empty())
+                run.text += ' ';
+            run.text += g.text;
+        }
+        flush();
+    }
+    return out;
 }
 
 std::vector<Document::MeasurementInfo> Document::measurements() const
@@ -1129,18 +1495,22 @@ std::vector<Document::MeasurementInfo> Document::measurements() const
             info.ref = AnnotRef{ p, index };
             guarded(ctx, [&](fz_context* c) {
                 pdf_obj* obj = pdf_resolve_indirect(c, pdf_annot_obj(c, annot));
+                const std::string objKind = obj ? objText(c, pdf_dict_get(c, obj, pdf_new_name(c, "PBMeasureKind"))) : std::string();
                 pdf_obj* measure = obj ? pdf_resolve_indirect(c, pdf_dict_get(c, obj, pdf_new_name(c, "Measure"))) : nullptr;
-                if (!measure || !pdf_is_dict(c, measure))
+                if (measure && pdf_is_dict(c, measure) && pdf_dict_get(c, measure, pdf_new_name(c, "PBValue"))) {
+                    isMeasure = true;
+                    info.kind = measureKindFromName(objText(c, pdf_dict_get(c, measure, pdf_new_name(c, "PBKind"))));
+                    info.unit = objText(c, pdf_dict_get(c, measure, PDF_NAME(U)));
+                    info.value = static_cast<double>(pdf_to_real(c, pdf_dict_get(c, measure, pdf_new_name(c, "PBValue"))));
+                } else if (!objKind.empty() && pdf_dict_get(c, obj, pdf_new_name(c, "PBValue"))) {
+                    // Angle: scale-free value kept on the annotation itself, no /Measure.
+                    isMeasure = true;
+                    info.kind = measureKindFromName(objKind);
+                    info.unit = info.kind == MeasureKind::Angle ? "\xC2\xB0" : "";
+                    info.value = static_cast<double>(pdf_to_real(c, pdf_dict_get(c, obj, pdf_new_name(c, "PBValue"))));
+                } else {
                     return;
-                if (!pdf_dict_get(c, measure, pdf_new_name(c, "PBValue")))
-                    return;
-                isMeasure = true;
-                const std::string kind = objText(c, pdf_dict_get(c, measure, pdf_new_name(c, "PBKind")));
-                info.kind = kind == "Perimeter" ? MeasureKind::Perimeter
-                          : kind == "Area"      ? MeasureKind::Area
-                                                : MeasureKind::Distance;
-                info.unit = objText(c, pdf_dict_get(c, measure, PDF_NAME(U)));
-                info.value = static_cast<double>(pdf_to_real(c, pdf_dict_get(c, measure, pdf_new_name(c, "PBValue"))));
+                }
                 if (const char* s = pdf_annot_contents(c, annot))
                     info.label = s;
                 if (info.label.empty())
@@ -1159,7 +1529,7 @@ std::string Document::measurementsCsv() const
     for (const MeasurementInfo& m : measurements()) {
         out += std::to_string(m.page + 1);
         out += ',';
-        out += m.kind == MeasureKind::Distance ? "Distance" : m.kind == MeasureKind::Perimeter ? "Perimeter" : "Area";
+        out += measureKindName(m.kind);
         out += ',';
         out += m.label;
         out += ',';

@@ -307,7 +307,12 @@ public:
         static BoxSpec margins(double left, double bottom, double right, double top) { return { Kind::Margins, left, bottom, right, top }; }
     };
     struct PageBoxes { std::array<double, 4> media, crop, bleed, trim, art; };   // effective, x0 y0 x1 y1
+    // Which boxes are actually defined on the page (vs inherited or defaulted).
+    struct PageBoxDefined { bool media = false, crop = false, bleed = false, trim = false, art = false; };
     std::vector<PageBoxes> pageBoxes() const;
+    // Per-page "actually defined on this page object" flags (MediaBox/CropBox inherited
+    // from the Pages tree count as not defined here).
+    std::vector<PageBoxDefined> pageBoxesDefined() const;
     void setPageBox(const std::vector<int>& pages, PageBox which, const BoxSpec& spec);
     // A page's transition and display time (ISO 32000-2 12.4.4): `style` "" = none.
     struct Transition {
@@ -557,7 +562,16 @@ public:
     // image's size at 72 dpi, upright (EXIF orientation applied).
     static std::unique_ptr<Document> fromImageBytes(const std::vector<uint8_t>& bytes, const std::string& name);
     // A document with one page per image file, in order.
+    // Place each image to fill a page sized by its resolution (dpi <= 0 = embedded size).
+    enum class ImagePageMode : uint8_t { Image, Fixed };
+    struct ImageOptions {
+        double dpi = 0.0;                                      // 0 = embedded resolution (or 72 when disabled)
+        bool embeddedResolution = true;
+        ImagePageMode pageMode = ImagePageMode::Image;
+        float fixedWidth = 595.0f, fixedHeight = 842.0f;       // A4 when Fixed
+    };
     static std::unique_ptr<Document> fromImages(const std::vector<std::wstring>& paths);
+    static std::unique_ptr<Document> fromImages(const std::vector<std::wstring>& paths, const ImageOptions& options);
     // A document with `text` set on pages of `width` x `height` points at `fontSize` (pdfcraft
     // create/src/lib.rs `from_text`: the default font, wrapped on word boundaries).
     static std::unique_ptr<Document> fromText(const std::string& utf8, double fontSize = 12.0,
@@ -717,6 +731,9 @@ public:
     // Marks are Redact annotations (addAnnotation with AnnotKind::RedactMark).
     int applyRedactions(const RedactOptions& options);    // marks applied, returns count
     int applyRedactions() { return applyRedactions(RedactOptions{}); }
+    // Removes the Fill & Sign review marks only (matched by the private /PBFillSign key,
+    // never by visible text). Returns how many were removed.
+    int removeFillSignMarks(const std::string& kind = "");
     void clearRedactionMarks();
     int markRedactionsForText(const std::string& needle, bool caseSensitive, int maxPages = -1);
     void sanitizeDocument();                                   // strip JavaScript, actions, embedded files
@@ -773,10 +790,15 @@ public:
     bool ocrDataAvailable(const OcrOptions& options) const;
     bool ocrDataAvailable() const { return ocrDataAvailable(OcrOptions{}); }
 
-    enum class MeasureKind : uint8_t { Distance, Perimeter, Area };
+    enum class MeasureKind : uint8_t { Distance, Perimeter, Area, Angle, Radius, Diameter };
     struct MeasureSpec {
         MeasureKind kind = MeasureKind::Distance;
         std::vector<std::array<float, 2>> points;              // displayed points
+        // Anisotropic scale: points are scaled by (scaleX, scaleY) / scaleDenominator to
+        // reach `unit`. scaleY = 0 resolves to scaleX; area uses scaleX*scaleY*areaFactor.
+        // ratioNumerator/ratioDenominator are the legacy same scale (scaleX = ratioNumerator
+        // when scaleX still holds its default 1.0 and the ratio was changed).
+        double scaleX = 1.0, scaleY = 0.0, scaleDenominator = 1.0, areaFactor = 1.0;
         double ratioNumerator = 1.0, ratioDenominator = 1.0;   // page units per measure unit
         std::string unit = "pt";
     };
@@ -793,6 +815,21 @@ public:
     std::string measurementsCsv() const;
     static double measureValue(MeasureKind kind, const std::vector<std::array<float, 2>>& points,
                                double ratioNumerator, double ratioDenominator);
+    // Anisotropic reading: scaleX/scaleY per page unit, area multiplied by areaFactor.
+    // Angle ignores scale; Radius/Diameter fit a circle to the points (Kasa fit) and
+    // require scaleX == scaleY. Throws on too few points / mixed-axis radius.
+    static double measureValueScaled(const MeasureSpec& spec);
+    // Snap targets for the measure tool: glyph corners and midpoints from the text layer
+    // plus annotation vertex/rect points, in page space. Empty when nothing is findable.
+    std::vector<std::array<float, 2>> measureSnapTargets(int page) const;
+    // Redaction safety audit: finds unapplied marks, and text fully covered by marks.
+    struct RedactFinding {
+        std::string kind;            // "unapplied-mark" | "covered-text" | "already-covered"
+        int page = -1;
+        std::array<float, 4> rect = { 0, 0, 0, 0 };
+        std::string text;
+    };
+    std::vector<RedactFinding> auditRedactions() const;
 
     // =====================================================================================
     // Edit a PDF: content (pdfcraft edit; build 28)
@@ -937,6 +974,10 @@ public:
     // Stamps the PDF/A identification and an OutputIntent (sRGB) so the verify above can pass
     // on the counts MuPDF can control; the caller saves the result to a new file.
     void convertToPdfA(int part = 2, const std::string& conformance = "B");
+    // Deep PDF/A verification: the identification rules plus the document-wide object-graph
+    // checks (metadata stream, title, language, actions, embedded files, device colour
+    // spaces, annotation/widget appearance streams).
+    PdfaReport verifyPdfA(int part = 2, const std::string& conformance = "B") const;
     struct PrinterMarksSpec {
         float margin = 36.0f;                                  // grown around every page
         bool cropMarks = true, registration = true, colourBars = true, infoText = true;

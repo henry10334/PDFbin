@@ -240,9 +240,10 @@ void Shell::openDialog(DialogKind kind)
     case DialogKind::SignClear:      m_dialog.rect = Ui::rect((m_width - 400) * 0.5f, (m_height - 200) * 0.5f, 400, 200); break;
     case DialogKind::JavaScript:     m_dialog.rect = Ui::rect((m_width - 560) * 0.5f, (m_height - 380) * 0.5f, 560, 380); break;
     case DialogKind::DocScripts:     m_dialog.rect = Ui::rect((m_width - 520) * 0.5f, (m_height - 420) * 0.5f, 520, 420); break;
-    case DialogKind::ActionWizard:   m_dialog.rect = Ui::rect((m_width - 560) * 0.5f, (m_height - 280) * 0.5f, 560, 280); break;
+    case DialogKind::ActionWizard:   m_dialog.rect = Ui::rect((m_width - 560) * 0.5f, (m_height - 480) * 0.5f, 560, 480); break;
+    case DialogKind::FromImagesOpt:  m_dialog.rect = Ui::rect((m_width - 480) * 0.5f, (m_height - 380) * 0.5f, 480, 380); break;
     case DialogKind::InitialView: {
-        const float w = std::min(560.0f, m_width - 40.0f), h = std::min(620.0f, m_height - 40.0f);
+        const float w = std::min(560.0f, m_width - 40.0f), h = std::min(690.0f, m_height - 40.0f);
         m_dialog.rect = Ui::rect((m_width - w) * 0.5f, (m_height - h) * 0.5f, w, h);
         break;
     }
@@ -251,7 +252,7 @@ void Shell::openDialog(DialogKind kind)
         m_dialog.rect = Ui::rect((m_width - w) * 0.5f, (m_height - h) * 0.5f, w, h);
         break;
     }
-    case DialogKind::MeasureScale:   m_dialog.rect = Ui::rect((m_width - 420) * 0.5f, (m_height - 280) * 0.5f, 420, 280); break;
+    case DialogKind::MeasureScale:   m_dialog.rect = Ui::rect((m_width - 420) * 0.5f, (m_height - 390) * 0.5f, 420, 390); break;
     case DialogKind::ReadingOptions: m_dialog.rect = Ui::rect((m_width - 420) * 0.5f, (m_height - 240) * 0.5f, 420, 240); break;
     case DialogKind::SetAltText:     m_dialog.rect = Ui::rect((m_width - 440) * 0.5f, (m_height - 300) * 0.5f, 440, 300); break;
     case DialogKind::AddLink:        m_dialog.rect = Ui::rect((m_width - 440) * 0.5f, (m_height - 240) * 0.5f, 440, 240); break;
@@ -261,7 +262,7 @@ void Shell::openDialog(DialogKind kind)
     case DialogKind::NewTextDoc:     m_dialog.rect = Ui::rect((m_width - 480) * 0.5f, (m_height - 280) * 0.5f, 480, 280); break;
     case DialogKind::FillText:       m_dialog.rect = Ui::rect((m_width - 420) * 0.5f, (m_height - 200) * 0.5f, 420, 200); break;
     case DialogKind::PrinterMarksD:  m_dialog.rect = Ui::rect((m_width - 440) * 0.5f, (m_height - 320) * 0.5f, 440, 320); break;
-    case DialogKind::RedactOptionsD: m_dialog.rect = Ui::rect((m_width - 460) * 0.5f, (m_height - 340) * 0.5f, 460, 340); break;
+    case DialogKind::RedactOptionsD: m_dialog.rect = Ui::rect((m_width - 460) * 0.5f, (m_height - 395) * 0.5f, 460, 395); break;
     case DialogKind::RecolorText:    m_dialog.rect = Ui::rect((m_width - 400) * 0.5f, (m_height - 200) * 0.5f, 400, 200); break;
     case DialogKind::None:        break;
     }
@@ -331,6 +332,7 @@ void Shell::drawDialogs()
     case DialogKind::DocScripts:     drawDocScriptsDialog(); break;
     case DialogKind::ActionWizard:   drawActionWizardDialog(); break;
     case DialogKind::InitialView:    drawInitialViewDialog(); break;
+    case DialogKind::FromImagesOpt:  drawFromImagesOptionsDialog(); break;
     case DialogKind::Report:         drawReportDialog(); break;
     case DialogKind::MeasureScale:   drawMeasureScaleDialog(); break;
     case DialogKind::ReadingOptions: drawReadingOptionsDialog(); break;
@@ -1956,9 +1958,21 @@ void Shell::drawPageBoxesDialog()
             ui.text(util::format(L"Current page: Media %s \u00B7 Crop %s \u00B7 Bleed %s \u00B7 Trim %s \u00B7 Art %s (pt)",
                                  wh(b.media).c_str(), wh(b.crop).c_str(), wh(b.bleed).c_str(), wh(b.trim).c_str(), wh(b.art).c_str()).c_str(),
                     Ui::rect(x, y, w, 22), 12.0f, m_theme.textSecondary, false, DWRITE_TEXT_ALIGNMENT_LEADING);
+            const auto defined = tab->document->pageBoxesDefined();
+            if (tab->page < static_cast<int>(defined.size())) {
+                const auto& d = defined[static_cast<size_t>(tab->page)];
+                auto tag = [](bool on, const wchar_t* name) {
+                    return std::wstring(name) + (on ? L"" : L" (inherited)");
+                };
+                ui.text(util::format(L"Defined here: %s \u00B7 %s \u00B7 %s \u00B7 %s \u00B7 %s",
+                                     tag(d.media, L"Media").c_str(), tag(d.crop, L"Crop").c_str(),
+                                     tag(d.bleed, L"Bleed").c_str(), tag(d.trim, L"Trim").c_str(),
+                                     tag(d.art, L"Art").c_str()).c_str(),
+                        Ui::rect(x, y + 24, w, 22), 12.0f, m_theme.textSecondary, false, DWRITE_TEXT_ALIGNMENT_LEADING);
+            }
         }
     }
-    y += 28;
+    y += 52;
     const PrefOption which[] = { { L"Media", nullptr }, { L"Crop", nullptr }, { L"Bleed", nullptr }, { L"Trim", nullptr }, { L"Art", nullptr } };
     m_boxWhich = prefSegmented(ui, m_theme, "boxwhich", x, y, w, L"Box", L"", which, 5, m_boxWhich); y += 52;
     const PrefOption modes[] = { { L"Remove", nullptr }, { L"Set rectangle", nullptr }, { L"Set margins", nullptr } };
@@ -2482,6 +2496,52 @@ void Shell::drawActionWizardDialog()
     if (!m_ui->isFocused("wizsteps")) m_ui->focus("wizsteps");
     field("wizsteps", L"Steps", m_dialog.field1, L"optimize:150");
     field("wizdir", L"Working folder (blank = this document's folder)", m_dialog.field2, L"");
+    // Saved actions: name the current steps and keep them, or pick a saved set to load it.
+    ui.text(L"Save these steps under a name (remembered between sessions)", Ui::rect(x, y, w, 18), 12.0f, m_theme.textSecondary, false, DWRITE_TEXT_ALIGNMENT_LEADING);
+    ui.textField("wizname", Ui::rect(x, y + 20, w - 120, 30), m_wizName, L"My action");
+    if (ui.textButton("wizsave", L"Save action", Ui::rect(x + w - 110, y + 20, 110, 30), 12.5f, true)) {
+        if (m_wizName.empty() || m_dialog.field1.empty())
+            toast(L"Give the action a name and enter its steps first.");
+        else {
+            bool replaced = false;
+            for (auto& a : m_wizardActions)
+                if (a.first == m_wizName) {
+                    a.second = m_dialog.field1;
+                    replaced = true;
+                    break;
+                }
+            if (!replaced)
+                m_wizardActions.push_back({ m_wizName, m_dialog.field1 });
+            persistSettings();
+            toast(util::format(L"Action \u201C%s\u201D saved.", m_wizName.c_str()));
+        }
+    }
+    y += 56;
+    if (!m_wizardActions.empty()) {
+        ui.text(L"Saved actions (click to load)", Ui::rect(x, y, w, 18), 12.0f, m_theme.textSecondary, false, DWRITE_TEXT_ALIGNMENT_LEADING);
+        y += 22;
+        const float rowH = 24.0f;
+        const float contentH = static_cast<float>(m_wizardActions.size()) * rowH;
+        const float listH = std::min(contentH, 120.0f);
+        const D2D_RECT_F body = Ui::rect(x, y, w, listH);
+        m_wizScroll = std::clamp(m_wizScroll, 0.0f, std::max(0.0f, contentH - listH));
+        m_wizScroll -= ui.wheelOver(body);
+        m_wizScroll = std::clamp(m_wizScroll, 0.0f, std::max(0.0f, contentH - listH));
+        ui.pushClip(body);
+        float ly = y - m_wizScroll;
+        for (size_t i = 0; i < m_wizardActions.size(); ++i) {
+            const D2D_RECT_F row = Ui::rect(x, ly, w, rowH);
+            if (ui.listRow(("wizact" + std::to_string(i)).c_str(), row, false)) {
+                m_dialog.field1 = m_wizardActions[i].second;
+                m_wizName = m_wizardActions[i].first;
+            }
+            ui.text(m_wizardActions[i].first.c_str(), Ui::rect(x + 8, ly + 2, w - 16, rowH - 4), 12.5f, m_theme.text, false, DWRITE_TEXT_ALIGNMENT_LEADING);
+            ly += rowH;
+        }
+        ui.popClip();
+        ui.endScroll(body, contentH, m_wizScroll);
+        y += listH + 8;
+    }
     const int button = dialogButtons(ui, m_theme, r, L"Run wizard", L"Cancel");
     if (button == 2) { closeDialog(); return; }
     if (button == 1) {
@@ -2551,6 +2611,7 @@ void Shell::drawInitialViewDialog()
     m_ivLayout = prefSegmented(ui, m_theme, "ivlayout", x, y, w, L"Page layout", L"", layouts, 7, m_ivLayout); y += 50;
     const PrefOption mags[] = { { L"Default", nullptr }, { L"Actual size", nullptr }, { L"Fit page", nullptr }, { L"Fit width", nullptr }, { L"Fit height", nullptr }, { L"Fit visible", nullptr }, { L"Percent", nullptr } };
     m_ivMag = prefSegmented(ui, m_theme, "ivmag", x, y, w, L"Magnification", L"", mags, 7, m_ivMag); y += 50;
+    m_ivNonFull = prefSegmented(ui, m_theme, "ivnonfull", x, y, w, L"After full screen exits", L"Saved as NonFullScreenPageMode", navs, 5, m_ivNonFull); y += 50;
     auto field = [&](const char* id, const wchar_t* label, std::wstring& value) {
         ui.text(label, Ui::rect(x, y, w, 18), 12.0f, m_theme.textSecondary, false, DWRITE_TEXT_ALIGNMENT_LEADING);
         ui.textField(id, Ui::rect(x, y + 20, w, 28), value, L"");
@@ -2592,7 +2653,7 @@ void Shell::drawInitialViewDialog()
         v.hideWindowUI = m_ivHideUI;
         v.language = util::wideToUtf8(m_ivLanguage);
         v.rightToLeft = m_ivRtl;
-        v.nonFullScreen = v.navigation;
+        v.nonFullScreen = static_cast<Document::Navigation>(m_ivNonFull);
         if (applyPageEdit(*tab, "Initial view", Document::Right::Modify,
                           [v](Document& doc) { doc.setInitialView(v); }))
             toast(L"Initial view updated.");
@@ -2620,6 +2681,8 @@ void Shell::drawMeasureScaleDialog()
     field("msnum", L"Numerator (page units)", m_measureScaleNum);
     field("msden", L"Denominator", m_measureScaleDen);
     field("msunit", L"Unit name", m_measureScaleUnit);
+    field("msy", L"Y numerator (blank = same as X)", m_measureScaleY);
+    field("msarea", L"Area factor (blank = 1)", m_measureScaleArea);
     const int button = dialogButtons(ui, m_theme, r, L"Apply", L"Cancel");
     if (button == 2) { closeDialog(); return; }
     if (button == 1) {
@@ -2630,6 +2693,20 @@ void Shell::drawMeasureScaleDialog()
         m_measureNum = num;
         m_measureDen = den;
         m_measureUnit = m_measureScaleUnit;
+        m_measureY = 0.0;
+        if (!m_measureScaleY.empty()) {
+            double yv = 0.0;
+            swscanf_s(m_measureScaleY.c_str(), L"%lf", &yv);
+            if (yv > 0.0)
+                m_measureY = yv;
+        }
+        m_measureAreaFactor = 1.0;
+        if (!m_measureScaleArea.empty()) {
+            double av = 1.0;
+            swscanf_s(m_measureScaleArea.c_str(), L"%lf", &av);
+            if (av > 0.0)
+                m_measureAreaFactor = av;
+        }
         closeDialog();
         toast(util::format(L"Drawing scale: %s %s = %.4g pt.", m_measureScaleNum.c_str(), m_measureUnit.c_str(), num / den));
     }
@@ -2927,6 +3004,34 @@ void Shell::drawRedactOptionsDialog()
     m_redactLine = prefSegmented(ui, m_theme, "redline", x, y, w, L"Line art touched", L"", lines, 2, m_redactLine); y += 50;
     m_redactBlack = prefSwitch(ui, m_theme, "redblack", x, y, w, L"Paint black boxes", L"Off keeps the mark's interior colour", m_redactBlack); y += 50;
     m_redactText = prefSwitch(ui, m_theme, "redtext", x, y, w, L"Remove the text under the marks", L"", m_redactText); y += 50;
+    if (ui.textButton("redaudit", L"Audit marks before applying", Ui::rect(x, y, 230, 32), 12.5f, true)) {
+        if (DocumentTab* tab = activeTab(); tab && tab->document) {
+            try {
+                const auto findings = tab->document->auditRedactions();
+                std::vector<std::wstring> lines;
+                if (findings.empty())
+                    lines.push_back(L"Nothing to flag: no unapplied marks and no text under a mark.");
+                int marks = 0;
+                for (const auto& f : findings) {
+                    if (f.kind == "unapplied-mark") {
+                        ++marks;
+                        lines.push_back(util::format(L"Page %d: redaction mark not yet applied (the content under it is still in the file).", f.page + 1));
+                    } else if (f.kind == "covered-text") {
+                        std::wstring text = util::fromUtf8(f.text);
+                        if (text.size() > 60)
+                            text = text.substr(0, 60) + L"\u2026";
+                        lines.push_back(util::format(L"Page %d: text under a mark: \u201C%s\u201D", f.page + 1, text.c_str()));
+                    }
+                }
+                if (marks > 0)
+                    lines.push_back(util::format(L"%d unapplied mark%s in total. Apply redactions (or clear the marks) to make them safe.", marks, marks == 1 ? L"" : L"s"));
+                showReport(L"Redaction audit", std::move(lines));
+            } catch (const std::exception& e) {
+                toast(util::fromUtf8(e.what()));
+            }
+        }
+    }
+    y += 44;
     const int button = dialogButtons(ui, m_theme, r, L"Apply redactions", L"Cancel");
     if (button == 2) { closeDialog(); return; }
     if (button == 1) {
@@ -3226,11 +3331,72 @@ void Shell::insertDocumentIntoActive(std::unique_ptr<Document> src, const std::w
 
 void Shell::insertImagesIntoActive(const std::vector<std::wstring>& paths)
 {
-    try {
-        auto doc = Document::fromImages(paths);
-        insertDocumentIntoActive(std::move(doc), paths.size() == 1 ? util::fileNamePart(paths.front()) : L"Images");
-    } catch (const std::exception& e) {
-        toast(util::fromUtf8(e.what()));
+    m_pendingImages = paths;
+    m_pendingImagesInsert = true;
+    openDialog(DialogKind::FromImagesOpt);
+}
+
+void Shell::drawFromImagesOptionsDialog()
+{
+    Ui& ui = *m_ui;
+    const D2D_RECT_F& r = m_dialog.rect;
+    bool closed = false;
+    const float y0 = dialogHeader(ui, m_theme, r, L"Images to PDF", closed);
+    if (closed) { closeDialog(); return; }
+    const float x = r.left + 24, w = Ui::width(r) - 48;
+    float y = y0;
+    ui.text(util::format(L"%d image%s will become pages. Choose the resolution each page is sized by and whether the page hugs the image or is a fixed size.",
+                         static_cast<int>(m_pendingImages.size()), m_pendingImages.size() == 1 ? L"" : L"s").c_str(),
+            Ui::rect(x, y, w, 40), 12.5f, m_theme.text, false, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, true);
+    y += 46;
+    const PrefOption res[] = { { L"Embedded", nullptr }, { L"DPI", nullptr } };
+    m_imgResMode = prefSegmented(ui, m_theme, "imgres", x, y, w, L"Resolution", L"Embedded uses each image's own DPI (72 when unknown)", res, 2, m_imgResMode); y += 56;
+    if (m_imgResMode == 1) {
+        ui.text(L"DPI (1-1200)", Ui::rect(x, y, w, 18), 12.0f, m_theme.textSecondary, false, DWRITE_TEXT_ALIGNMENT_LEADING);
+        ui.textField("imgdpi", Ui::rect(x, y + 20, w, 30), m_imgDpi, L"150");
+        y += 56;
+    }
+    const PrefOption pages[] = { { L"Image size", nullptr }, { L"Fixed page", nullptr } };
+    m_imgPageMode = prefSegmented(ui, m_theme, "imgpage", x, y, w, L"Page", L"", pages, 2, m_imgPageMode); y += 56;
+    if (m_imgPageMode == 1) {
+        const float half = (w - 12) * 0.5f;
+        ui.text(L"Width (pt)", Ui::rect(x, y, half, 18), 12.0f, m_theme.textSecondary, false, DWRITE_TEXT_ALIGNMENT_LEADING);
+        ui.textField("imgfw", Ui::rect(x, y + 20, half, 30), m_imgFixedW, L"595");
+        ui.text(L"Height (pt)", Ui::rect(x + half + 12, y, half, 18), 12.0f, m_theme.textSecondary, false, DWRITE_TEXT_ALIGNMENT_LEADING);
+        ui.textField("imgfh", Ui::rect(x + half + 12, y + 20, half, 30), m_imgFixedH, L"842");
+        y += 56;
+    }
+    const int button = dialogButtons(ui, m_theme, r, m_pendingImagesInsert ? L"Insert pages" : L"Create PDF", L"Cancel");
+    if (button == 2) { closeDialog(); return; }
+    if (button == 1) {
+        Document::ImageOptions opts;
+        opts.dpi = 0.0;
+        if (m_imgResMode == 1) {
+            double dpi = 150.0;
+            swscanf_s(m_imgDpi.c_str(), L"%lf", &dpi);
+            opts.dpi = std::clamp(dpi, 1.0, 1200.0);
+        }
+        if (m_imgPageMode == 1) {
+            double fw = 595.0, fh = 842.0;
+            swscanf_s(m_imgFixedW.c_str(), L"%lf", &fw);
+            swscanf_s(m_imgFixedH.c_str(), L"%lf", &fh);
+            opts.pageMode = Document::ImagePageMode::Fixed;
+            opts.fixedWidth = static_cast<float>(std::clamp(fw, 1.0, 14400.0));
+            opts.fixedHeight = static_cast<float>(std::clamp(fh, 1.0, 14400.0));
+        }
+        std::vector<std::wstring> paths = m_pendingImages;
+        const bool insert = m_pendingImagesInsert;
+        closeDialog();
+        try {
+            auto doc = Document::fromImages(paths, opts);
+            const std::wstring title = paths.size() == 1 ? util::fileNamePart(paths.front()) : L"Images";
+            if (insert)
+                insertDocumentIntoActive(std::move(doc), title);
+            else
+                openDocumentTab(std::move(doc), title, L"", 0);
+        } catch (const std::exception& e) {
+            toast(util::fromUtf8(e.what()));
+        }
     }
 }
 
@@ -4022,6 +4188,7 @@ bool Shell::commandNeedsDocument(CommandId id) const noexcept
     case CommandId::FormTabRow: case CommandId::FormTabColumn: case CommandId::FormTabStructure:
     case CommandId::FormCalcOrder: case CommandId::FormFieldProps: case CommandId::FormXfaInfo:
     case CommandId::MeasureDistance: case CommandId::MeasurePerimeter: case CommandId::MeasureArea:
+    case CommandId::MeasureAngle: case CommandId::MeasureRadius: case CommandId::MeasureDiameter:
     case CommandId::MeasureScale: case CommandId::MeasureExport: case CommandId::MeasureInfo:
     case CommandId::PdfACheck: case CommandId::PdfAConvert: case CommandId::PdfARemoveId:
     case CommandId::PdfXRemoveId: case CommandId::PrinterMarksAdd: case CommandId::PrinterMarksRemove:
@@ -4801,13 +4968,9 @@ void Shell::runCommand(CommandId command)
         std::vector<std::wstring> paths;
         if (!pickFilesFiltered(paths, L"Create PDF from images", L"*.png;*.jpg;*.jpeg;*.gif;*.bmp;*.tif;*.tiff;*.webp;*.jp2"))
             break;
-        try {
-            auto doc = Document::fromImages(paths);
-            const std::wstring title = paths.size() == 1 ? util::fileNamePart(paths.front()) : L"Images";
-            openDocumentTab(std::move(doc), title, L"", 0);
-        } catch (const std::exception& e) {
-            toast(util::fromUtf8(e.what()));
-        }
+        m_pendingImages = paths;
+        m_pendingImagesInsert = false;
+        openDialog(DialogKind::FromImagesOpt);
         break;
     }
     case CommandId::FileNewClipboard: {
@@ -4934,9 +5097,23 @@ void Shell::runCommand(CommandId command)
             break;
         const auto details = tab->document->annotationDetails();
         const Document::AnnotDetail* pick = nullptr;
-        for (const auto& d : details)
-            if (d.ref.page == tab->page)
-                pick = &d;
+        // Prefer the annotation the user has selected (properties target, then the one
+        // being edited); fall back to the last comment on the current page.
+        for (const Document::AnnotRef want : { m_propAnnot, m_annotRef }) {
+            if (want.page < 0 || want.index < 0)
+                continue;
+            for (const auto& d : details)
+                if (d.ref.page == want.page && d.ref.index == want.index) {
+                    pick = &d;
+                    break;
+                }
+            if (pick)
+                break;
+        }
+        if (!pick)
+            for (const auto& d : details)
+                if (d.ref.page == tab->page)
+                    pick = &d;
         if (!pick && !details.empty())
             pick = &details.back();
         if (!pick) {
@@ -5192,6 +5369,7 @@ void Shell::runCommand(CommandId command)
             break;
         const Document::InitialView v = tab->document->initialView();
         m_ivNav = static_cast<int>(v.navigation);
+        m_ivNonFull = static_cast<int>(v.nonFullScreen);
         m_ivLayout = static_cast<int>(v.layout);
         m_ivMag = static_cast<int>(v.magnification.kind);
         m_ivPercent = util::format(L"%.0f", v.magnification.percent);
@@ -5221,30 +5399,16 @@ void Shell::runCommand(CommandId command)
         DocumentTab* tab = activeTab();
         if (!tab || !tab->document)
             break;
-        const std::string text = util::wideToUtf8(command == CommandId::SignRemoveSignature ? m_signText : m_initialsText);
-        if (text.empty()) {
-            toast(L"Set your signature first (Sign > Change signature\u2026).");
-            break;
-        }
-        std::vector<Document::AnnotRef> victims;
-        for (const auto& d : tab->document->annotationDetails())
-            if (d.contents == text)
-                victims.push_back(d.ref);
-        if (victims.empty()) {
-            toast(L"No placed signature stamps found.");
-            break;
-        }
-        // Highest page/index first, so deleting never shifts a victim still to come.
-        std::sort(victims.begin(), victims.end(), [](const Document::AnnotRef& a, const Document::AnnotRef& b) {
-            return a.page != b.page ? a.page > b.page : a.index > b.index;
-        });
-        const int n = static_cast<int>(victims.size());
+        // Matched by the private /PBFillSign key stamped at placement — never by the
+        // visible text, so a comment quoting the signature text is never removed.
+        const std::string kind = command == CommandId::SignRemoveSignature ? "signature" : "initials";
+        int removed = 0;
         applyPageEdit(*tab, "Remove signature stamps", Document::Right::Annotate,
-                      [victims](Document& doc) {
-                          for (const auto& ref : victims)
-                              doc.deleteAnnotation(ref);
-                      });
-        toast(util::format(L"Removed %d signature stamp%s.", n, n == 1 ? L"" : L"s"));
+                      [kind, &removed](Document& doc) { removed = doc.removeFillSignMarks(kind); });
+        if (removed == 0)
+            toast(L"No placed signature stamps found.");
+        else
+            toast(util::format(L"Removed %d signature stamp%s.", removed, removed == 1 ? L"" : L"s"));
         break;
     }
     case CommandId::SignDigital:
@@ -5321,15 +5485,9 @@ void Shell::runCommand(CommandId command)
         const int page = tab->page;
         const auto rect = centeredRect(*tab, 220.0f, 36.0f);
         const std::string body = util::wideToUtf8(text);
+        const std::string kind = command == CommandId::FillSignSignature ? "signature" : "initials";
         applyPageEdit(*tab, "Place signature", Document::Right::Annotate,
-                      [page, rect, body](Document& doc) {
-                          Document::AnnotSpec spec;
-                          spec.kind = Document::AnnotKind::FreeText;
-                          spec.x0 = rect[0]; spec.y0 = rect[1]; spec.x1 = rect[2]; spec.y1 = rect[3];
-                          spec.contents = body;
-                          spec.fontSize = 20.0;
-                          doc.addAnnotation(page, spec);
-                      });
+                      [page, rect, kind, body](Document& doc) { doc.addFillSignMark(page, rect, kind, body); });
         break;
     }
     case CommandId::ToolDrawCloud:
@@ -5575,14 +5733,27 @@ void Shell::runCommand(CommandId command)
     }
     case CommandId::MeasureDistance:
     case CommandId::MeasurePerimeter:
-    case CommandId::MeasureArea: {
+    case CommandId::MeasureArea:
+    case CommandId::MeasureAngle:
+    case CommandId::MeasureRadius:
+    case CommandId::MeasureDiameter: {
         m_measureKind = command == CommandId::MeasureDistance ? Document::MeasureKind::Distance
                       : command == CommandId::MeasurePerimeter ? Document::MeasureKind::Perimeter
+                      : command == CommandId::MeasureAngle ? Document::MeasureKind::Angle
+                      : command == CommandId::MeasureRadius ? Document::MeasureKind::Radius
+                      : command == CommandId::MeasureDiameter ? Document::MeasureKind::Diameter
                                                                : Document::MeasureKind::Area;
         m_tool = Tool::Measure;
-        toast(command == CommandId::MeasureDistance
-                  ? L"Drag between two points to measure the distance."
-                  : L"Drag a rectangle to measure its perimeter or area.");
+        m_measurePts.clear();
+        m_measurePtsPage = -1;
+        if (command == CommandId::MeasureDistance)
+            toast(L"Drag between two points to measure the distance.");
+        else if (command == CommandId::MeasureAngle)
+            toast(L"Click three points: one end of an arm, the vertex, then the other arm end.");
+        else if (command == CommandId::MeasureRadius || command == CommandId::MeasureDiameter)
+            toast(L"Click at least three points on the circle, then double-click to finish.");
+        else
+            toast(L"Drag a rectangle to measure its perimeter or area.");
         break;
     }
     case CommandId::MeasureScale:
@@ -5612,7 +5783,10 @@ void Shell::runCommand(CommandId command)
         std::vector<std::wstring> lines;
         for (const auto& m : ms) {
             const wchar_t* kind = m.kind == Document::MeasureKind::Distance ? L"Distance"
-                                : m.kind == Document::MeasureKind::Perimeter ? L"Perimeter" : L"Area";
+                                : m.kind == Document::MeasureKind::Perimeter ? L"Perimeter"
+                                : m.kind == Document::MeasureKind::Angle ? L"Angle"
+                                : m.kind == Document::MeasureKind::Radius ? L"Radius"
+                                : m.kind == Document::MeasureKind::Diameter ? L"Diameter" : L"Area";
             lines.push_back(util::format(L"Page %d \u00B7 %s \u00B7 %s", m.page + 1, kind, util::fromUtf8(m.label).c_str()));
         }
         showReport(L"Measurements", std::move(lines));
@@ -5623,7 +5797,7 @@ void Shell::runCommand(CommandId command)
         if (!tab || !tab->document)
             break;
         try {
-            const Document::PdfaReport report = tab->document->checkPdfA();
+            const Document::PdfaReport report = tab->document->verifyPdfA();
             if (report.passes()) {
                 toast(L"PDF/A check passed.");
                 break;
@@ -5697,21 +5871,20 @@ void Shell::runCommand(CommandId command)
         DocumentTab* tab = activeTab();
         if (!tab || !tab->document)
             break;
-        const int page = tab->page;
+        int converted = 0;
         if (applyPageEdit(*tab, "Convert colours to CMYK", Document::Right::Modify,
-                          [page](Document& doc) { doc.convertColoursToCmyk({ page }); }))
-            toast(util::format(L"Page %d converted to CMYK.", page + 1));
+                          [&converted](Document& doc) { converted = doc.convertColoursToCmyk(); }))
+            toast(util::format(L"Converted %d page%s to CMYK.", converted, converted == 1 ? L"" : L"s"));
         break;
     }
     case CommandId::FixHairlines: {
         DocumentTab* tab = activeTab();
         if (!tab || !tab->document)
             break;
-        const int page = tab->page;
         int fixed = 0;
         if (applyPageEdit(*tab, "Fix hairlines", Document::Right::Modify,
-                          [&fixed, page](Document& doc) { fixed = doc.fixHairlines(0.25, { page }); }))
-            toast(util::format(L"Fixed %d hairline%s on page %d.", fixed, fixed == 1 ? L"" : L"s", page + 1));
+                          [&fixed](Document& doc) { fixed = doc.fixHairlines(0.25); }))
+            toast(util::format(L"Fixed %d hairline%s in the document.", fixed, fixed == 1 ? L"" : L"s"));
         break;
     }
     case CommandId::ImposeBooklet:

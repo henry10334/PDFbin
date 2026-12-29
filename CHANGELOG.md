@@ -3,6 +3,49 @@
 All notable changes to PDFbin, newest first. Every change to the source tree bumps the build
 number in `src/version.h` and adds an entry here (see `docs/VERSIONING.md`).
 
+## 1.0.0 (build 34) - 2026-12-29
+
+### Added - measure depth, redaction audit, smarter tagging, PDF/A verify
+Ported from PDFcraft's own mechanisms into native C++ (not transliterated): extended
+measurements, a redaction safety audit, heading-aware autotagging, a deep PDF/A check,
+image-to-PDF options, remembered wizard actions, and fixes for six wiring defects found in
+build 33.
+
+- **Measure**: Angle (three clicks: arm, vertex, arm - drawn as the arc, scale-free),
+  Radius and Diameter (three or more clicks on the circle, least-squares fit) join Distance,
+  Perimeter and Area. The drawing scale gains a separate Y numerator and an area factor
+  (anisotropic scale: area scales by X*Y*factor). Snapping now actually applies: with
+  Snapping on, measure points land on the nearest text glyph corner/midpoint or annotation
+  vertex within 10 screen pixels.
+- **Redaction audit**: "Audit marks before applying" in Redaction options lists unapplied
+  marks and the exact text each mark would cover, before anything is applied.
+- **Autotag**: headings are inferred from text size the way PDFcraft does it - body size is
+  the size carrying the most characters; short lines at least 15% larger become H1-H6
+  (levels ranked largest-first, never skipping), adjacent heading lines merge.
+- **PDF/A**: the check is now a deep verify - XMP metadata stream, title, /Lang, catalog
+  actions, embedded files, device-dependent colour spaces and missing annotation/widget
+  appearance streams are reported on top of identification, fonts and encryption. Convert
+  also declares a language and mirrors the title into DocInfo when missing.
+- **Images to PDF**: the create/insert dialog gains resolution control (embedded DPI or an
+  explicit 1-1200 DPI) and page choice (hug the image, or a fixed page size with the image
+  fitted and centred).
+- **Action Wizard**: steps can be named and saved; saved actions are remembered between
+  sessions and load with one click.
+- **Initial view**: a "After full screen exits" picker writes NonFullScreenPageMode.
+
+### Fixed - six build-33 wiring defects
+- Measure snapping toggled a flag nothing read; it now snaps (above).
+- Signature/initials removal matched annotations by visible text, so a comment quoting the
+  signature could be deleted instead. Marks now carry a private /PBFillSign key and removal
+  matches the key (also true for check/cross/dot/line/text/date marks).
+- Imposition sized every slot from the first page only; slots now fit the largest page.
+- Copy comment guessed "the last annotation"; it now prefers the selected annotation
+  (properties/editing target) and only falls back to the heuristic.
+- Page boxes dialog showed effective values only; it now marks which boxes are inherited
+  rather than defined on the page.
+- Convert to CMYK and fix hairlines acted on the current page only; both now run over the
+  whole document as a single undo step.
+
 ## 1.0.0 (build 33) - 2026-12-28
 
 ### Added - every engine feature now has a working surface

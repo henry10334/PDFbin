@@ -74,7 +74,7 @@ enum class CommandId : uint32_t {
     FormAddImage, FormAddDate, FormImportData, FormExportData, FormFlatten, FormDetect,
     FormTabRow, FormTabColumn, FormTabStructure, FormCalcOrder, FormFieldProps, FormXfaInfo,
     // Measure (engine measure)
-    MeasureDistance, MeasurePerimeter, MeasureArea, MeasureScale, MeasureSnap, MeasureExport, MeasureInfo,
+    MeasureDistance, MeasurePerimeter, MeasureArea, MeasureAngle, MeasureRadius, MeasureDiameter, MeasureScale, MeasureSnap, MeasureExport, MeasureInfo,
     // Standards & print production (engine preflight / print)
     PdfACheck, PdfAConvert, PdfARemoveId, PdfXRemoveId, PrinterMarksAdd, PrinterMarksRemove,
     PrintReadiness, ConvertCmyk, FixHairlines, ImposeBooklet, ImposeNUp,

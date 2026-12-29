@@ -768,6 +768,30 @@ std::vector<Document::PageBoxes> Document::pageBoxes() const
     return out;
 }
 
+std::vector<Document::PageBoxDefined> Document::pageBoxesDefined() const
+{
+    std::vector<PageBoxDefined> out;
+    if (!isOpen())
+        return out;
+    fz_context* ctx = m_impl->ctx->get();
+    pdf_document* doc = pdfOf(m_impl->doc.get());
+    const std::vector<int> pages = pageNumbers(ctx, doc);
+    for (int num : pages) {
+        PageBoxDefined defined;
+        guarded(ctx, [&](fz_context* c) {
+            ObjRef pageRef = refTo(c, doc, num);
+            pdf_obj* page = pageRef.get();
+            defined.media = pdf_dict_get(c, page, PDF_NAME(MediaBox)) != nullptr;
+            defined.crop = pdf_dict_get(c, page, PDF_NAME(CropBox)) != nullptr;
+            defined.bleed = pdf_dict_get(c, page, PDF_NAME(BleedBox)) != nullptr;
+            defined.trim = pdf_dict_get(c, page, PDF_NAME(TrimBox)) != nullptr;
+            defined.art = pdf_dict_get(c, page, PDF_NAME(ArtBox)) != nullptr;
+        });
+        out.push_back(defined);
+    }
+    return out;
+}
+
 void Document::setPageBox(const std::vector<int>& pages, PageBox which, const BoxSpec& spec)
 {
     runEdit(which == PageBox::Crop ? (pages.size() == 1 ? "Crop page" : "Crop pages") : "Set page boxes", Right::Assemble, [&] {
@@ -1544,6 +1568,20 @@ void Document::setInitialView(const InitialView& v)
                 pdf_dict_puts_drop(c, root, "PageMode", pdf_new_name(c, mode));
             else
                 pdf_dict_dels(c, root, "PageMode");
+            // The mode in effect when the viewer leaves full-screen (only meaningful with
+            // /FullScreen, but stored as chosen).
+            const char* nfsMode = nullptr;
+            switch (v.nonFullScreen) {
+            case Navigation::PageOnly: nfsMode = nullptr; break;
+            case Navigation::Bookmarks: nfsMode = "UseOutlines"; break;
+            case Navigation::Pages: nfsMode = "UseThumbs"; break;
+            case Navigation::Attachments: nfsMode = "UseAttachments"; break;
+            case Navigation::Layers: nfsMode = "UseOC"; break;
+            }
+            if (nfsMode)
+                pdf_dict_puts_drop(c, root, "NonFullScreenPageMode", pdf_new_name(c, nfsMode));
+            else
+                pdf_dict_dels(c, root, "NonFullScreenPageMode");
             const char* layout = nullptr;
             switch (v.layout) {
             case Layout::Default: layout = nullptr; break;

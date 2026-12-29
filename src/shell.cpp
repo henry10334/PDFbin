@@ -375,6 +375,14 @@ void Shell::loadSettings()
             const int pinnedCount = std::clamp(history.integer("Pinned", "Count", 0), 0, 20);
             for (int i = 0; i < pinnedCount; ++i)
                 m_pinnedFolders.push_back(history.text("Pinned", ("Folder" + std::to_string(i)).c_str()));
+            const int wizardCount = std::clamp(history.integer("WizardActions", "Count", 0), 0, 50);
+            for (int i = 0; i < wizardCount; ++i) {
+                const std::string n = std::to_string(i);
+                const std::wstring name = history.text("WizardActions", ("Name" + n).c_str());
+                const std::wstring steps = history.text("WizardActions", ("Steps" + n).c_str());
+                if (!name.empty() && !steps.empty())
+                    m_wizardActions.push_back({ name, steps });
+            }
         }
     }
     m_themeChoice = static_cast<ThemeChoice>(m_settings.theme);
@@ -432,6 +440,12 @@ void Shell::persistSettings()
     history.setInteger("Pinned", "Count", static_cast<int>(m_pinnedFolders.size()));
     for (size_t i = 0; i < m_pinnedFolders.size(); ++i)
         history.setText("Pinned", ("Folder" + std::to_string(i)).c_str(), m_pinnedFolders[i]);
+    history.setInteger("WizardActions", "Count", static_cast<int>(m_wizardActions.size()));
+    for (size_t i = 0; i < m_wizardActions.size(); ++i) {
+        const std::string n = std::to_string(i);
+        history.setText("WizardActions", ("Name" + n).c_str(), m_wizardActions[i].first);
+        history.setText("WizardActions", ("Steps" + n).c_str(), m_wizardActions[i].second);
+    }
     history.saveTo(m_historyPath);
 }
 

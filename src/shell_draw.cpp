@@ -595,6 +595,9 @@ static CommandId commandForToolItem(const char* groupId, const char* label)
         if (has("Distance")) return CommandId::MeasureDistance;
         if (has("Perimeter")) return CommandId::MeasurePerimeter;
         if (has("Area")) return CommandId::MeasureArea;
+        if (has("Angle")) return CommandId::MeasureAngle;
+        if (has("Radius")) return CommandId::MeasureRadius;
+        if (has("Diameter")) return CommandId::MeasureDiameter;
         if (has("Snap")) return CommandId::MeasureSnap;
         if (has("Scale")) return CommandId::MeasureScale;
         if (has("Measurements") || has("Measurement info") || has("Measure info")) return CommandId::MeasureInfo;

@@ -804,15 +804,17 @@ std::unique_ptr<Document> Document::impose(int perSheet, bool booklet) const
     const int count = pageCount();
     if (count == 0)
         fail("the document has no pages");
-    // Slot size from the first page.
-    fz_rect firstBound = fz_empty_rect;
-    {
-        pdf_page* pg = loadPageRaw(ctx, doc, 0);
+    // Slot size from the largest page in the document, so no imposed page is shrunk
+    // (or clipped) merely because the first page happens to be small.
+    float slotW = 1.0f, slotH = 1.0f;
+    for (int p = 0; p < count; ++p) {
+        pdf_page* pg = loadPageRaw(ctx, doc, p);
         mupdf::PageRef keep(ctx, &pg->super);
-        guarded(ctx, [&](fz_context* c) { firstBound = pdf_bound_page(c, pg, FZ_CROP_BOX); });
+        fz_rect bound = fz_empty_rect;
+        guarded(ctx, [&](fz_context* c) { bound = pdf_bound_page(c, pg, FZ_CROP_BOX); });
+        slotW = std::max(slotW, bound.x1 - bound.x0);
+        slotH = std::max(slotH, bound.y1 - bound.y0);
     }
-    const float slotW = std::max(1.0f, firstBound.x1 - firstBound.x0);
-    const float slotH = std::max(1.0f, firstBound.y1 - firstBound.y0);
     struct Slot { int page; };  // -1 = blank
     std::vector<std::vector<Slot>> sheets;
     if (booklet) {
@@ -991,6 +993,62 @@ bool hasTransparency(fz_context* ctx, pdf_document* doc)
     return found;
 }
 
+// Device-dependent colour spaces still referenced by page resources or image XObjects
+// (name -> first page using it). PDF/A wants an ICC profile instead; MuPDF's convert
+// path declares one via OutputIntent, but stray Device* spaces are what validators flag.
+std::map<std::string, int> deviceColourSpaces(fz_context* ctx, pdf_document* doc)
+{
+    std::map<std::string, int> out;
+    const auto noteSpace = [&](fz_context* c, pdf_obj* cs, int p) {
+        cs = pdf_resolve_indirect(c, cs);
+        if (!cs)
+            return;
+        std::string name;
+        if (pdf_is_name(c, cs))
+            name = pdf_to_name(c, cs);
+        else if (pdf_is_array(c, cs) && pdf_array_len(c, cs) > 0) {
+            pdf_obj* head = pdf_resolve_indirect(c, pdf_array_get(c, cs, 0));
+            if (head && pdf_is_name(c, head))
+                name = pdf_to_name(c, head);
+        }
+        static const char* const kDevice[] = { "DeviceRGB", "DeviceGray", "DeviceCMYK",
+                                               "DefaultRGB", "DefaultGray", "DefaultCMYK" };
+        for (const char* d : kDevice)
+            if (name == d && !out.count(name))
+                out[name] = p;
+    };
+    const int count = pdf_count_pages(ctx, doc);
+    for (int p = 0; p < count; ++p) {
+        pdf_page* pg = loadPageRaw(ctx, doc, p);
+        mupdf::PageRef keep(ctx, &pg->super);
+        guarded(ctx, [&](fz_context* c) {
+            pdf_obj* pageObj = pdf_resolve_indirect(c, pg->obj);
+            pdf_obj* res = pageObj ? pdf_resolve_indirect(c, pdf_dict_get_inheritable(c, pageObj, PDF_NAME(Resources))) : nullptr;
+            if (!res || !pdf_is_dict(c, res))
+                return;
+            pdf_obj* csDict = pdf_resolve_indirect(c, pdf_dict_get(c, res, PDF_NAME(ColorSpace)));
+            if (csDict && pdf_is_dict(c, csDict)) {
+                const int n = pdf_dict_len(c, csDict);
+                for (int i = 0; i < n; ++i)
+                    noteSpace(c, pdf_dict_get_val(c, csDict, i), p);
+            }
+            pdf_obj* xo = pdf_resolve_indirect(c, pdf_dict_get(c, res, PDF_NAME(XObject)));
+            if (xo && pdf_is_dict(c, xo)) {
+                const int n = pdf_dict_len(c, xo);
+                for (int i = 0; i < n; ++i) {
+                    pdf_obj* img = pdf_resolve_indirect(c, pdf_dict_get_val(c, xo, i));
+                    if (!img || !pdf_is_dict(c, img))
+                        continue;
+                    if (objText(c, pdf_dict_get(c, img, PDF_NAME(Subtype))) != "Image")
+                        continue;
+                    noteSpace(c, pdf_dict_get(c, img, PDF_NAME(ColorSpace)), p);
+                }
+            }
+        });
+    }
+    return out;
+}
+
 // Reads pdfaid:part / pdfaid:conformance from an XMP packet (element or attribute form).
 void parsePdfaid(const std::string& xmp, int& part, std::string& conformance)
 {
@@ -1120,7 +1178,8 @@ Document::PdfaReport Document::checkPdfA(int part, const std::string& conformanc
 void Document::convertToPdfA(int part, const std::string& conformance)
 {
     checkOpenImpl(*m_impl);
-    runEdit("Convert to PDF/A", Right::Modify, [&] {
+    const std::string existingTitle = metadata(meta::kTitle);
+    runEdit("Convert to PDF/A", Right::Modify, [&, existingTitle] {
         fz_context* ctx = ctxOf(*m_impl);
         pdf_document* doc = docOf(*m_impl);
         std::string packet;
@@ -1196,8 +1255,113 @@ void Document::convertToPdfA(int part, const std::string& conformance)
             pdf_obj* intents = pdf_new_array(c, doc, 1);
             pdf_array_push(c, intents, intentRef);
             pdf_dict_put_drop(c, root, pdf_new_name(c, "OutputIntents"), intents);
+            // Appearance-preserving identification fixes: a declared language, and the
+            // document title mirrored into DocInfo when it is not already there.
+            if (!pdf_dict_get(c, root, PDF_NAME(Lang)))
+                pdf_dict_put_drop(c, root, PDF_NAME(Lang), pdf_new_text_string(c, "en"));
+            if (!existingTitle.empty()) {
+                pdf_obj* info = pdf_resolve_indirect(c, pdf_dict_get(c, pdf_trailer(c, doc), PDF_NAME(Info)));
+                if (info && pdf_is_dict(c, info) && !pdf_dict_get(c, info, PDF_NAME(Title)))
+                    pdf_dict_put_drop(c, info, PDF_NAME(Title), pdf_new_text_string(c, existingTitle.c_str()));
+            }
         });
     });
+}
+
+Document::PdfaReport Document::verifyPdfA(int part, const std::string& conformance) const
+{
+    PdfaReport report = checkPdfA(part, conformance);
+    if (!isOpen())
+        return report;
+    fz_context* ctx = ctxOf(*m_impl);
+    pdf_document* doc = docOf(*m_impl);
+    auto issue = [&](const char* severity, const char* rule, const std::string& detail, int page = -1) {
+        PdfaIssue i;
+        i.severity = severity;
+        i.rule = rule;
+        i.detail = detail;
+        i.page = page;
+        report.issues.push_back(std::move(i));
+    };
+    bool hasMetaStream = false;
+    bool needAppearances = false;
+    bool hasActions = false;
+    bool hasEmbeddedFiles = false;
+    std::string lang;
+    guarded(ctx, [&](fz_context* c) {
+        pdf_obj* root = pdf_resolve_indirect(c, pdf_dict_get(c, pdf_trailer(c, doc), PDF_NAME(Root)));
+        if (!root)
+            return;
+        hasMetaStream = pdf_dict_get(c, root, PDF_NAME(Metadata)) != nullptr;
+        lang = objText(c, pdf_dict_get(c, root, PDF_NAME(Lang)));
+        hasActions = pdf_dict_get(c, root, pdf_new_name(c, "OpenAction")) != nullptr ||
+                     pdf_dict_get(c, root, PDF_NAME(AA)) != nullptr;
+        pdf_obj* acro = pdf_resolve_indirect(c, pdf_dict_get(c, root, PDF_NAME(AcroForm)));
+        if (acro && pdf_is_dict(c, acro)) {
+            pdf_obj* na = pdf_dict_get(c, acro, PDF_NAME(NeedAppearances));
+            needAppearances = na && pdf_to_bool(c, na);
+        }
+        pdf_obj* names = pdf_resolve_indirect(c, pdf_dict_get(c, root, PDF_NAME(Names)));
+        hasEmbeddedFiles = names && pdf_dict_get(c, names, pdf_new_name(c, "EmbeddedFiles")) != nullptr;
+    });
+    if (!hasMetaStream)
+        issue("error", "metadata-stream", "The catalog has no XMP Metadata stream.");
+    const std::optional<std::string> packet = organize::xmpPacket(ctx, doc);
+    const bool hasTitle = !metadata(meta::kTitle).empty() ||
+                          (packet && packet->find("dc:title") != std::string::npos);
+    if (!hasTitle)
+        issue("error", "title", "The document has no title (DocInfo /Title or XMP dc:title).");
+    if (lang.empty())
+        issue("warning", "language", "The catalog declares no language (/Lang).");
+    if (hasActions)
+        issue("warning", "actions", "The catalog carries an open action or trigger set, which PDF/A forbids.");
+    if (hasEmbeddedFiles)
+        issue(part == 1 ? "error" : "warning", "embedded-files",
+              "Embedded files are present (not permitted in PDF/A-1; PDF/A-2 requires an AFRelationship).");
+    for (const auto& kv : deviceColourSpaces(ctx, doc))
+        issue("warning", "device-colour", "Device-dependent colour space /" + kv.first + " is used; an ICC profile is required.", kv.second);
+    // Appearance streams: markup annotations and widgets must carry one (unless the form
+    // regenerates appearances on open).
+    std::set<std::pair<std::string, int>> annotSeen;
+    const int count = pageCount();
+    for (int p = 0; p < count; ++p) {
+        pdf_page* pg = loadPageRaw(ctx, doc, p);
+        mupdf::PageRef keep(ctx, &pg->super);
+        for (pdf_annot* annot = nullptr;;) {
+            guarded(ctx, [&](fz_context* c) { annot = annot ? pdf_next_annot(c, annot) : pdf_first_annot(c, pg); });
+            if (!annot)
+                break;
+            guarded(ctx, [&](fz_context* c) {
+                const enum pdf_annot_type type = pdf_annot_type(c, annot);
+                const bool widget = type == PDF_ANNOT_WIDGET;
+                const bool markup = type == PDF_ANNOT_SQUARE || type == PDF_ANNOT_CIRCLE ||
+                                    type == PDF_ANNOT_POLYGON || type == PDF_ANNOT_POLY_LINE ||
+                                    type == PDF_ANNOT_LINE || type == PDF_ANNOT_INK ||
+                                    type == PDF_ANNOT_HIGHLIGHT || type == PDF_ANNOT_UNDERLINE ||
+                                    type == PDF_ANNOT_SQUIGGLY || type == PDF_ANNOT_STRIKE_OUT ||
+                                    type == PDF_ANNOT_FREE_TEXT || type == PDF_ANNOT_STAMP ||
+                                    type == PDF_ANNOT_CARET;
+                if (!markup && !widget)
+                    return;
+                if (widget && needAppearances)
+                    return;
+                pdf_obj* obj = pdf_resolve_indirect(c, pdf_annot_obj(c, annot));
+                if (obj && !pdf_dict_get(c, obj, PDF_NAME(AP))) {
+                    const std::string rule = widget ? "widget-appearance" : "annot-appearance";
+                    const std::pair<std::string, int> key{ rule, p };
+                    if (annotSeen.insert(key).second)
+                        issue("warning", rule.c_str(),
+                              widget ? "A form widget has no appearance stream."
+                                     : "A markup annotation has no appearance stream.", p);
+                }
+            });
+            if (report.issues.size() > 200)
+                break;
+        }
+        if (report.issues.size() > 200)
+            break;
+    }
+    return report;
 }
 
 // ============================================================================================
@@ -2051,6 +2215,97 @@ void Document::autotagDocument()
             rootRef = pdf_dict_get(c, catalog, PDF_NAME(StructTreeRoot));
         });
         const int count = pageCount();
+        // Heading inference (pdfcraft a11y heading_levels): per text line, the style is its
+        // size rounded to the half point; the body style is the size carrying the most
+        // characters. A short line with a letter at least 15% larger than body is a heading;
+        // levels rank the heading styles largest-first and never skip a level. (Weight
+        // evidence needs font weights the text layer does not expose, so size decides.)
+        std::vector<std::vector<std::pair<std::string, std::string>>> pageHeadings(static_cast<size_t>(count));
+        {
+            struct LineInfo { int page; int64_t style; size_t chars; bool letters; std::string text; };
+            std::vector<LineInfo> lines;
+            std::map<int64_t, size_t> charsByStyle;
+            for (int p = 0; p < count; ++p) {
+                const auto layer = textLayer(p);
+                if (!layer || layer->glyphs.empty())
+                    continue;
+                size_t i = 0;
+                while (i < layer->glyphs.size()) {
+                    const uint32_t line = layer->lineOf[i];
+                    float maxH = 0.0f;
+                    size_t chars = 0;
+                    bool letters = false;
+                    std::string text;
+                    while (i < layer->glyphs.size() && layer->lineOf[i] == line) {
+                        const auto& g = layer->glyphs[i];
+                        maxH = std::max(maxH, g.y1 - g.y0);
+                        if (g.text != " ") {
+                            ++chars;
+                            if (!text.empty() && i < layer->spaceBefore.size() && layer->spaceBefore[i])
+                                text += ' ';
+                            text += g.text;
+                            for (unsigned char ch : g.text)
+                                if ((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || ch >= 0xC2)
+                                    letters = true;
+                        }
+                        ++i;
+                    }
+                    if (chars == 0 || maxH <= 0.0f)
+                        continue;
+                    const int64_t style = static_cast<int64_t>(std::llround(static_cast<double>(maxH) * 2.0));
+                    charsByStyle[style] += chars;
+                    lines.push_back(LineInfo{ p, style, chars, letters, text });
+                }
+            }
+            int64_t bodyStyle = 0;
+            size_t bodyChars = 0;
+            for (const auto& kv : charsByStyle)
+                if (kv.second > bodyChars) {
+                    bodyChars = kv.second;
+                    bodyStyle = kv.first;
+                }
+            if (bodyStyle > 0) {
+                const double body = static_cast<double>(bodyStyle) * 0.5;
+                std::vector<int64_t> styles;
+                for (const auto& ln : lines)
+                    if (ln.letters && ln.chars <= 200 && static_cast<double>(ln.style) * 0.5 >= body * 1.15)
+                        styles.push_back(ln.style);
+                std::sort(styles.begin(), styles.end());
+                styles.erase(std::unique(styles.begin(), styles.end()), styles.end());
+                const auto rankOf = [&](int64_t style) {
+                    int rank = 0;
+                    for (int64_t s : styles)
+                        if (s > style)
+                            ++rank;
+                    return rank;
+                };
+                static const char* const kLevels[] = { "H1", "H2", "H3", "H4", "H5", "H6" };
+                int prevLevel = 0;
+                int mergePage = -1;
+                int64_t mergeStyle = -1;
+                for (const auto& ln : lines) {
+                    const bool cand = ln.letters && ln.chars <= 200 &&
+                                      static_cast<double>(ln.style) * 0.5 >= body * 1.15;
+                    if (!cand) {
+                        mergePage = -1;
+                        continue;
+                    }
+                    auto& mine = pageHeadings[static_cast<size_t>(ln.page)];
+                    if (mergePage == ln.page && mergeStyle == ln.style && !mine.empty()) {
+                        mine.back().second += " " + ln.text;   // adjacent heading lines merge
+                        continue;
+                    }
+                    int level = std::min(rankOf(ln.style) + 1, prevLevel + 1);
+                    level = std::min(level, 6);
+                    if (level < 1)
+                        level = 1;
+                    prevLevel = level;
+                    mine.push_back({ kLevels[level - 1], ln.text });
+                    mergePage = ln.page;
+                    mergeStyle = ln.style;
+                }
+            }
+        }
         std::vector<pdf_obj*> parentTreeNums;  // borrowed refs assembled below (kept alive by the tree)
         std::vector<pdf_obj*> createdRefs;     // StructElem creation refs, dropped once built
         std::vector<pdf_obj*> rootKids;
@@ -2069,6 +2324,18 @@ void Document::autotagDocument()
             pdf_obj* elemRef = createStructElem(ctx, doc, rootRef, pageRef, "Document");
             createdRefs.push_back(elemRef);  // creation refs dropped at the end
             std::vector<pdf_obj*> kidsRefs;
+            for (const auto& hd : pageHeadings[static_cast<size_t>(p)]) {
+                pdf_obj* hRef = createStructElem(ctx, doc, elemRef, pageRef, hd.first.c_str());
+                createdRefs.push_back(hRef);
+                pdf_obj* hElem = nullptr;
+                guarded(ctx, [&](fz_context* c) { hElem = pdf_resolve_indirect(c, hRef); });
+                guarded(ctx, [&](fz_context* c) {
+                    pdf_dict_put_int(c, hElem, pdf_new_name(c, "PBPageIndex"), p);
+                    pdf_dict_put_drop(c, hElem, pdf_new_name(c, "PBText"),
+                                      pdf_new_text_string(c, hd.second.substr(0, 256).c_str()));
+                });
+                kidsRefs.push_back(hRef);
+            }
             for (int i = 0; i < imageCount; ++i) {
                 pdf_obj* figRef = createStructElem(ctx, doc, elemRef, pageRef, "Figure");
                 createdRefs.push_back(figRef);

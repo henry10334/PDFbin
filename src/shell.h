@@ -305,6 +305,7 @@ private:
     void drawFillTextDialog();                             // Sign > Fill & Sign > Text
     void drawPrinterMarksDialog();                         // Tools > Standards & print > Printer marks
     void drawRedactOptionsDialog();                        // Edit > Redact > Apply / Properties
+    void drawFromImagesOptionsDialog();                    // File > New from images (resolution / page size)
     void drawRecolorTextDialog();                          // Edit > Recolor selected text
     void showReport(const std::wstring& title, std::vector<std::wstring> lines);  // opens the generic report
     bool pickFilesFiltered(std::vector<std::wstring>& out, const wchar_t* title, const wchar_t* filter);  // multi-select picker
@@ -381,6 +382,10 @@ private:
     std::wstring m_stampName = L"Approved";                // stamp tool prompt
     Document::MeasureKind m_measureKind = Document::MeasureKind::Distance;  // measure tool
     double m_measureNum = 1.0, m_measureDen = 1.0;
+    double m_measureY = 0.0, m_measureAreaFactor = 1.0;     // 0 Y = same as X; area multiplier
+    std::wstring m_measureScaleY, m_measureScaleArea;      // Drawing scale dialog fields
+    std::vector<std::array<float, 2>> m_measurePts;          // accumulated Angle/Radius/Diameter clicks
+    int m_measurePtsPage = -1;
     std::wstring m_measureUnit = L"pt";
     bool m_measureSnapOn = false;
     std::wstring m_measureScaleNum = L"1", m_measureScaleDen = L"1", m_measureScaleUnit = L"pt";
@@ -399,6 +404,16 @@ private:
     bool m_ppHorizontal = true, m_ppInward = true;
     int m_ppRotation = 0;
     int m_ivNav = 0, m_ivLayout = 0, m_ivMag = 0;          // Initial view dialog
+    int m_ivNonFull = 0;                                   // navigation shown after full screen exits
+    std::vector<std::pair<std::wstring, std::wstring>> m_wizardActions;  // named saved wizard actions
+    std::wstring m_wizName;                                // wizard dialog: name for saving steps
+    float m_wizScroll = 0.0f;                              // wizard dialog: saved-actions list scroll
+    std::vector<std::wstring> m_pendingImages;             // from-images options dialog
+    bool m_pendingImagesInsert = false;                    // true = insert into active, false = new doc
+    int m_imgResMode = 0;                                  // 0 embedded, 1 = explicit dpi
+    std::wstring m_imgDpi = L"150";
+    int m_imgPageMode = 0;                                 // 0 image sized, 1 = fixed page
+    std::wstring m_imgFixedW = L"595", m_imgFixedH = L"842";
     std::wstring m_ivPercent = L"100", m_ivPage = L"1", m_ivLanguage;
     bool m_ivFitWin = false, m_ivCenter = false, m_ivFull = false, m_ivTitle = false,
          m_ivHideMenu = false, m_ivHideToolbar = false, m_ivHideUI = false, m_ivRtl = false;
@@ -484,7 +499,7 @@ private:
 
     // ---- dialogs ------------------------------------------------------------------
     enum class DialogKind : uint8_t { None, About, Preferences, Properties, Password, GoToPage, Shortcuts, UnsavedChanges, RevertConfirm, EditTextLine, AddText, HeaderFooter, Watermark, Background, Bates, WordCount, PageNumber, BookmarkTitle, AnnotNote, Ocr,
-                                      Optimize, Protect, UnlockOwner, RecentFiles, ExtractPages, SplitPages, PagesMove, RotatePages, PageBoxes, PageProperties, FieldAdd, FieldProps, CalcOrder, FormData, Sign, SignStamp, SignClear, JavaScript, DocScripts, ActionWizard, InitialView, Report, MeasureScale, ReadingOptions, SetAltText, AddLink, StampName, AnnotProps, AttachmentDesc, NewTextDoc, FillText, PrinterMarksD, RedactOptionsD, RecolorText };
+                                      Optimize, Protect, UnlockOwner, RecentFiles, ExtractPages, SplitPages, PagesMove, RotatePages, PageBoxes, PageProperties, FieldAdd, FieldProps, CalcOrder, FormData, Sign, SignStamp, SignClear, JavaScript, DocScripts, ActionWizard, InitialView, Report, MeasureScale, ReadingOptions, SetAltText, AddLink, StampName, AnnotProps, AttachmentDesc, NewTextDoc, FillText, PrinterMarksD, RedactOptionsD, RecolorText, FromImagesOpt };
     struct Dialog {
         DialogKind kind = DialogKind::None;
         D2D_RECT_F rect{};

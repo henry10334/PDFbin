@@ -38,7 +38,7 @@ const CatalogItem kStamp[] = { {"Standard stamps"}, {"Custom stamp library", tru
 const CatalogItem kCertificate[] = { {"Digitally sign"}, {"Timestamp", true}, {"Validate all signatures"},
                                      {"Certify visible"}, {"Certify invisible"} };
 const CatalogItem kPrintProduction[] = { {"Printer marks"}, {"Hairlines"}, {"Colour conversion"}, {"Standards"} };
-const CatalogItem kMeasure[] = { {"Distance"}, {"Perimeter"}, {"Area"}, {"Drawing scale"}, {"Info"}, {"Snapping"}, {"Export"},
+const CatalogItem kMeasure[] = { {"Distance"}, {"Perimeter"}, {"Area"}, {"Angle"}, {"Radius"}, {"Diameter"}, {"Drawing scale"}, {"Info"}, {"Snapping"}, {"Export"},
                                  {"Geospatial", true} };
 const CatalogItem kCompare[] = { {"Compare two files"} };
 const CatalogItem kActions[] = { {"Action Wizard"}, {"Make accessible"}, {"Prepare for distribution", true},

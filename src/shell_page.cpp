@@ -1209,8 +1209,93 @@ void Shell::drawToolPalette()
 
 // ---- drawing tools (pdfcraft annot create.rs; engine addAnnotation) ----------------------------
 
+namespace {
+
+// Nearest snap target (glyph corners/midpoints, annotation points) within `radius`
+// view units of (x, y); the point itself when nothing is close.
+std::array<float, 2> snapToMeasureTarget(Document& doc, int page, float x, float y, float radius)
+{
+    float best = radius * radius;
+    std::array<float, 2> found{ x, y };
+    for (const auto& t : doc.measureSnapTargets(page)) {
+        const float dx = t[0] - x, dy = t[1] - y;
+        const float d2 = dx * dx + dy * dy;
+        if (d2 < best) {
+            best = d2;
+            found = t;
+        }
+    }
+    return found;
+}
+
+bool isMultiClickMeasure(Document::MeasureKind kind)
+{
+    return kind == Document::MeasureKind::Angle || kind == Document::MeasureKind::Radius ||
+           kind == Document::MeasureKind::Diameter;
+}
+
+} // namespace
+
 void Shell::drawToolPress(DocumentTab& tab, int page, float vx, float vy)
 {
+    // Angle / Radius / Diameter accumulate clicks (the drag tools place two points).
+    if (m_tool == Tool::Measure && tab.document && isMultiClickMeasure(m_measureKind)) {
+        float px = vx, py = vy;
+        if (m_measureSnapOn) {
+            const float radius = 10.0f / std::max(tab.zoom, 0.01f);
+            const auto snapped = snapToMeasureTarget(*tab.document, page, px, py, radius);
+            px = snapped[0];
+            py = snapped[1];
+        }
+        if (m_measurePtsPage != page) {
+            m_measurePts.clear();
+            m_measurePtsPage = page;
+        }
+        m_measurePts.push_back({ px, py });
+        const size_t n = m_measurePts.size();
+        bool finish = false;
+        if (m_measureKind == Document::MeasureKind::Angle) {
+            if (n < 3) {
+                toast(util::format(L"Angle point %d of 3.", static_cast<int>(n)));
+                return;
+            }
+            finish = n == 3;
+        } else {
+            if (m_clickCount < 2) {
+                toast(util::format(L"%d point(s) on the circle \u2014 double-click to finish.", static_cast<int>(n)));
+                return;
+            }
+            if (n < 3) {
+                toast(L"A radius needs at least three points on the circle.");
+                return;
+            }
+            finish = true;
+        }
+        if (!finish)
+            return;
+        Document::MeasureSpec ms;
+        ms.kind = m_measureKind;
+        ms.points = m_measurePts;
+        ms.scaleX = m_measureNum;
+        ms.scaleY = m_measureY;
+        ms.scaleDenominator = m_measureDen;
+        ms.areaFactor = m_measureAreaFactor;
+        ms.unit = util::wideToUtf8(m_measureUnit.empty() ? L"pt" : m_measureUnit);
+        const int from = page;
+        m_measurePts.clear();
+        m_measurePtsPage = -1;
+        if (applyPageEdit(tab, "Add measurement", Document::Right::Annotate,
+                          [from, ms](Document& doc) { doc.addMeasurement(from, ms); }))
+            toast(L"Measurement added. View > Measurements > Measurement info lists it.");
+        rebuildTabModel(tab);
+        return;
+    }
+    if (m_tool == Tool::Measure && tab.document && m_measureSnapOn) {
+        const float radius = 10.0f / std::max(tab.zoom, 0.01f);
+        const auto snapped = snapToMeasureTarget(*tab.document, page, vx, vy, radius);
+        vx = snapped[0];
+        vy = snapped[1];
+    }
     m_drawing = true;
     m_drawPage = page;
     m_drawSX = m_drawCX = vx;
@@ -1250,15 +1335,30 @@ void Shell::drawToolRelease(DocumentTab& tab, int page, float vx, float vy)
     if (tool == Tool::FreeText && x1 - x0 < 8.0f && y1 - y0 < 8.0f)
         return;                                  // a click, not a box: nothing to place
     if (tool == Tool::Measure) {
+        if (isMultiClickMeasure(m_measureKind))
+            return;                                   // accumulated clicks finish in drawToolPress
+        if (m_measureSnapOn && tab.document) {
+            const float radius = 10.0f / std::max(tab.zoom, 0.01f);
+            const auto snapped = snapToMeasureTarget(*tab.document, from, vx, vy, radius);
+            vx = snapped[0];
+            vy = snapped[1];
+        }
         Document::MeasureSpec ms;
         ms.kind = m_measureKind;
+        ms.scaleX = m_measureNum;
+        ms.scaleY = m_measureY;
+        ms.scaleDenominator = m_measureDen;
+        ms.areaFactor = m_measureAreaFactor;
         ms.ratioNumerator = m_measureDen > 0.0 ? m_measureNum : 1.0;
         ms.ratioDenominator = m_measureDen > 0.0 ? m_measureDen : 1.0;
         ms.unit = util::wideToUtf8(m_measureUnit.empty() ? L"pt" : m_measureUnit);
         if (ms.kind == Document::MeasureKind::Distance)
             ms.points = { { m_drawSX, m_drawSY }, { vx, vy } };
         else
-            ms.points = { { x0, y0 }, { x1, y0 }, { x1, y1 }, { x0, y1 } };
+            ms.points = { { std::min(m_drawSX, vx), std::min(m_drawSY, vy) },
+                          { std::max(m_drawSX, vx), std::min(m_drawSY, vy) },
+                          { std::max(m_drawSX, vx), std::max(m_drawSY, vy) },
+                          { std::min(m_drawSX, vx), std::max(m_drawSY, vy) } };
         if (applyPageEdit(tab, "Add measurement", Document::Right::Annotate,
                           [from, ms](Document& doc) { doc.addMeasurement(from, ms); }))
             toast(L"Measurement added. View > Measurements > Measurement info lists it.");
