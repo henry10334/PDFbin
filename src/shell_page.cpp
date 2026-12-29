@@ -1766,6 +1766,12 @@ void Shell::drawRightPanel()
             if (!a.mimeType.empty())
                 meta = (meta.empty() ? L"" : meta + L" · ") + util::fromUtf8(a.mimeType);
             ui.text(meta.c_str(), Ui::rect(row.left + 34, row.top + 19, Ui::width(row) - 100, 16), 10.5f, m_theme.textSecondary);
+            const D2D_RECT_F descB = Ui::rect(row.right - 86, row.top + 7, 24, 26);
+            if (ui.iconButton(("attdesc" + std::to_string(index)).c_str(), "info", descB, m_theme.textSecondary, false, 13.0f, 3.0f)) {
+                m_attKey = util::fromUtf8(a.key);
+                openDialog(DialogKind::AttachmentDesc);   // clears field1 ...
+                m_dialog.field1 = util::fromUtf8(a.description);   // ... so pre-fill after opening
+            }
             const D2D_RECT_F save = Ui::rect(row.right - 58, row.top + 7, 24, 26);
             if (ui.iconButton(("attsave" + std::to_string(index)).c_str(), "file-down", save, m_theme.textSecondary, false, 13.0f, 3.0f)) {
                 const std::string key = a.key;

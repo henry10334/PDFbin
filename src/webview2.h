@@ -23,17 +23,15 @@ bool available();
 // Shows a popup window (screen coordinates x, y, w, h) with an embedded Chromium view navigating
 // to `url`, owned by `owner`. Returns the popup's HWND, or nullptr when the runtime is missing or
 // the view failed to start (the caller then falls back to opening `url` externally).
-HWND showPopup(HINSTANCE inst, HWND owner, int x, int y, int w, int h, const std::wstring& url);
 
 // Shows the Chromium view as a CHILD window inside `parent` (client coordinates x, y, w, h) - an
 // in-app overlay that does not leave the app window. Returns the child HWND, or nullptr on failure.
 HWND showEmbedded(HINSTANCE inst, HWND parent, int x, int y, int w, int h, const std::wstring& url);
 
-// Moves/resizes a view window created by showPopup / showEmbedded.
+// Moves/resizes a view window created by showEmbedded.
 void move(HWND view, int x, int y, int w, int h);   // popup: screen coords; child: parent client coords
 
-// Closes and destroys a view window created by showPopup / showEmbedded (safe on nullptr).
-void close(HWND view);
+// Closes and destroys a view window created by showEmbedded (safe on nullptr).
 
 // Destroys a view window via a posted message instead of immediately - safe to call from paint
 // code and from WebView2 callbacks, where a synchronous DestroyWindow can crash the app.

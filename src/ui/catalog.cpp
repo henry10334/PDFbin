@@ -32,7 +32,7 @@ const CatalogItem kRedact[] = { {"Mark text / images"}, {"Redact pages"}, {"Find
 const CatalogItem kCompress[] = { {"Reduce file size"}, {"Advanced optimization"}, {"Audit space"} };
 const CatalogItem kFormFields[] = { {"Field list"}, {"Detect fields"}, {"Clear fields"}, {"Field properties"}, {"Tab order (row)"},
                                     {"Tab order (column)"}, {"Calculation order"}, {"Flatten"}, {"Import data"}, {"Export data"} };
-const CatalogItem kFormAdd[] = { {"Text"}, {"Text table"}, {"Check box"}, {"Radio button"}, {"Drop-down"}, {"List box"},
+const CatalogItem kFormAdd[] = { {"Text"}, {"Text table", true}, {"Check box"}, {"Radio button"}, {"Drop-down"}, {"List box"},
                                  {"Button"}, {"Image"}, {"Date"}, {"Digital signature"} };
 const CatalogItem kStamp[] = { {"Standard stamps"}, {"Custom stamp library", true} };
 const CatalogItem kCertificate[] = { {"Digitally sign"}, {"Timestamp", true}, {"Validate all signatures"},
@@ -48,7 +48,7 @@ const CatalogItem kAccessibility[] = { {"Autotag"}, {"Tag fields"}, {"Reading op
 const CatalogItem kStandards[] = { {"PDF/A"}, {"PDF/X", true}, {"PDF/UA", true}, {"Preflight"} };
 const CatalogItem kSearchIndex[] = { {"Build index", true}, {"Remove index", true} };
 const CatalogItem kJavascript[] = { {"Console"}, {"Document scripts"}, {"Actions", true} };
-const CatalogItem kAi[] = { {"Summarize"}, {"Ask about this document"}, {"Translate"} };
+const CatalogItem kAi[] = { {"Summarize", true}, {"Ask about this document", true}, {"Translate", true} };
 
 const CatalogSection kExportS[] = { section(nullptr, kExport) };
 const CatalogSection kFillSignS[] = { section(nullptr, kFillSign) };

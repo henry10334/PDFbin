@@ -351,26 +351,6 @@ bool available()
     return h && GetProcAddress(h, "CreateCoreWebView2EnvironmentWithOptions") != nullptr;
 }
 
-HWND showPopup(HINSTANCE inst, HWND owner, int x, int y, int w, int h, const std::wstring& url)
-{
-    if (!loaderCreateEnv() || !registerClass(inst))
-        return nullptr;
-    Popup* p = new Popup();
-    p->url = url;
-    HWND hwnd = CreateWindowExW(WS_EX_APPWINDOW, L"PDFbinAiView", L"PDFbin - web / AI search", WS_POPUP | WS_CAPTION | WS_SYSMENU,
-                                x, y, w, h, owner, nullptr, inst, p);
-    if (!hwnd) {
-        delete p;
-        return nullptr;
-    }
-    ShowWindow(hwnd, SW_SHOW);
-    UpdateWindow(hwnd);
-    if (!startEnvironment(hwnd)) {
-        DestroyWindow(hwnd);   // deletes the Popup via WM_DESTROY
-        return nullptr;        // caller falls back to the external-browser panel
-    }
-    return hwnd;
-}
 
 HWND showEmbedded(HINSTANCE inst, HWND parent, int x, int y, int w, int h, const std::wstring& url)
 {
@@ -399,11 +379,6 @@ void move(HWND view, int x, int y, int w, int h)
         SetWindowPos(view, nullptr, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
 }
 
-void close(HWND view)
-{
-    if (view && IsWindow(view))
-        DestroyWindow(view);
-}
 
 void closeDeferred(HWND view)
 {

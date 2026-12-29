@@ -3,6 +3,28 @@
 All notable changes to PDFbin, newest first. Every change to the source tree bumps the build
 number in `src/version.h` and adds an entry here (see `docs/VERSIONING.md`).
 
+## 1.0.0 (build 37) - 2026-12-29
+
+### Fixed - Tools pane catalog routing (full-source audit follow-up)
+`commandForToolItem` reworked: per-group exact routes for labels reused across groups
+("Text", "Date", "Image", "Line", "Flatten", "Properties" mean different things in
+different panes), new exact routes for the ~45 items the substring fallbacks missed
+(Extract, Organize, Replace, Attach file, Comment list, Remove hidden info, Sanitize,
+Digitally sign, Drawing scale, ...), and case-insensitive substring matching - catalog
+labels capitalize only the first word, so needles like "All images", "Scale" or
+"Untagged" silently never matched. Ten items that opened the wrong feature are fixed
+too (Export > Text opened the Fill&Sign stamp; form Date/Flatten/Tab-order-column,
+Fill&Sign Line, Certify invisible, ...). Every non-planned catalog item now resolves
+to a command - verified by simulating the router over all 154 items - and the AI
+group items plus "Text table" are marked planned instead of toasting on click.
+
+Also from the audit: attachment rows gain the (info) button that opens the existing
+Attachment description dialog (it previously had no opener, so /Desc was uneditable);
+the unreachable GoToPage dialog kind and the dead wv::showPopup/wv::close popup path
+are removed; util::format grows its buffer instead of truncating long messages at
+1,023 chars; the settings parser rejects overlong/surrogate/out-of-range UTF-8; the
+500 ms timer no longer re-arms itself on every tick.
+
 ## 1.0.0 (build 36) - 2026-12-29
 
 ### Changed - AI/Search toggle on the web overlay title bar

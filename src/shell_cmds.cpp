@@ -203,7 +203,6 @@ void Shell::openDialog(DialogKind kind)
     case DialogKind::Properties:  m_dialog.rect = Ui::rect((m_width - 520) * 0.5f, (m_height - 480) * 0.5f, 520, 480); break;
     case DialogKind::Shortcuts:   m_dialog.rect = Ui::rect((m_width - 640) * 0.5f, (m_height - 520) * 0.5f, 640, 520); break;
     case DialogKind::Password:    m_dialog.rect = Ui::rect((m_width - 400) * 0.5f, (m_height - 200) * 0.5f, 400, 200); break;
-    case DialogKind::GoToPage:    m_dialog.rect = Ui::rect((m_width - 320) * 0.5f, (m_height - 160) * 0.5f, 320, 160); break;
     case DialogKind::UnsavedChanges: m_dialog.rect = Ui::rect((m_width - 440) * 0.5f, (m_height - 214) * 0.5f, 440, 214); break;
     case DialogKind::RevertConfirm:  m_dialog.rect = Ui::rect((m_width - 440) * 0.5f, (m_height - 190) * 0.5f, 440, 190); break;
     case DialogKind::EditTextLine:   m_dialog.rect = Ui::rect((m_width - 460) * 0.5f, (m_height - 180) * 0.5f, 460, 180); break;
@@ -298,7 +297,6 @@ void Shell::drawDialogs()
     case DialogKind::Properties:   drawPropertiesDialog(); break;
     case DialogKind::Shortcuts:    drawShortcutsDialog(); break;
     case DialogKind::Password:
-    case DialogKind::GoToPage:     drawPromptDialog(); break;
     case DialogKind::UnsavedChanges: drawUnsavedChangesDialog(); break;
     case DialogKind::RevertConfirm:  drawRevertConfirmDialog(); break;
     case DialogKind::EditTextLine:   drawEditTextLineDialog(); break;
@@ -809,49 +807,36 @@ void Shell::drawPromptDialog()
 {
     Ui& ui = *m_ui;
     const D2D_RECT_F& r = m_dialog.rect;
-    const bool password = m_dialog.kind == DialogKind::Password;
     bool closed = false;
-    const float y0 = dialogHeader(ui, m_theme, r, password ? L"Password" : L"Go to page", closed);
+    const float y0 = dialogHeader(ui, m_theme, r, L"Password", closed);
     if (closed) { closeDialog(); return; }
-    if (password) {
-        ui.text(m_dialog.passwordError.empty() ? L"This document is encrypted. Enter its password:" : m_dialog.passwordError.c_str(),
-                Ui::rect(r.left + 24, y0, Ui::width(r) - 48, 22), 12.5f, m_dialog.passwordError.empty() ? m_theme.text : rgb(0xC42B1C), false, DWRITE_TEXT_ALIGNMENT_LEADING);
-    } else {
-        const int count = pageCount();
-        ui.text(util::format(L"Page number (1\u2013%d):", count).c_str(), Ui::rect(r.left + 24, y0, Ui::width(r) - 48, 22), 12.5f, m_theme.text, false, DWRITE_TEXT_ALIGNMENT_LEADING);
-    }
+    ui.text(m_dialog.passwordError.empty() ? L"This document is encrypted. Enter its password:" : m_dialog.passwordError.c_str(),
+            Ui::rect(r.left + 24, y0, Ui::width(r) - 48, 22), 12.5f, m_dialog.passwordError.empty() ? m_theme.text : rgb(0xC42B1C), false, DWRITE_TEXT_ALIGNMENT_LEADING);
     const D2D_RECT_F field = Ui::rect(r.left + 24, y0 + 34, Ui::width(r) - 48, 32);
     if (!m_ui->isFocused("prompt"))
         m_ui->focus("prompt");
-    const bool enter = ui.textField("prompt", field, m_dialog.field1, password ? L"Password" : L"1");
-    const int button = dialogButtons(ui, m_theme, r, password ? L"Unlock" : L"Go", L"Cancel");
+    const bool enter = ui.textField("prompt", field, m_dialog.field1, L"Password");
+    const int button = dialogButtons(ui, m_theme, r, L"Unlock", L"Cancel");
     const bool submit = enter || button == 1;
     if (button == 2) {
         closeDialog();
         return;
     }
     if (submit) {
-        if (password) {
-            DocumentTab* tab = activeTab();
-            if (tab && tab->document) {
-                const PasswordResult res = tab->document->unlock(util::wideToUtf8(m_dialog.field1));
-                if (res == PasswordResult::Ok || res == PasswordResult::NotNeeded) {
-                    rebuildTabModel(*tab);
-                    m_pages.clear(); m_thumbs.clear();
-                    closeDialog();
-                    goToPage(0);
-                } else {
-                    m_dialog.passwordError = L"The password is not correct.";
-                    m_dialog.field1.clear();
-                }
-            } else
+        DocumentTab* tab = activeTab();
+        if (tab && tab->document) {
+            const PasswordResult res = tab->document->unlock(util::wideToUtf8(m_dialog.field1));
+            if (res == PasswordResult::Ok || res == PasswordResult::NotNeeded) {
+                rebuildTabModel(*tab);
+                m_pages.clear(); m_thumbs.clear();
                 closeDialog();
-        } else {
-            int page = 0;
-            if (swscanf_s(m_dialog.field1.c_str(), L"%d", &page) == 1)
-                goToPage(page - 1);
+                goToPage(0);
+            } else {
+                m_dialog.passwordError = L"The password is not correct.";
+                m_dialog.field1.clear();
+            }
+        } else
             closeDialog();
-        }
     }
 }
 

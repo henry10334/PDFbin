@@ -969,7 +969,6 @@ LRESULT Shell::handleMessage(UINT msg, WPARAM wParam, LPARAM lParam)
             if (!m_toasts.empty() || m_ui->isFocused("page") || m_ui->isFocused("zoom"))
                 invalidate();
             flushRecoverySnapshots();   // crash-recovery snapshots that fell due (2 s quiet)
-            SetTimer(m_hwnd, 1, 500, nullptr);
         }
         return 0;
     case WM_MOUSEMOVE: {
