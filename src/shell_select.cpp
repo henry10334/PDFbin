@@ -1299,6 +1299,109 @@ void Shell::drawSelectedAnnot(Ui& ui, const DocumentTab& tab, int page, const Pa
     }
 }
 
+// The in-progress shape while a draw tool drags (build 51): the rectangle /
+// oval / line / arrow / cloud outline, the freehand polyline or the free-text
+// box at the drag points, in the current markup colour - what lands on release.
+void Shell::drawLiveDrawing(Ui& ui, const DocumentTab& tab, int page, const PageMap& map)
+{
+    if (!m_drawing || page != m_drawPage)
+        return;
+    const ui::Colour col{ m_markupColor[0], m_markupColor[1], m_markupColor[2], 1.0f };
+    const float x0 = std::min(m_drawSX, m_drawCX), y0 = std::min(m_drawSY, m_drawCY);
+    const float x1 = std::max(m_drawSX, m_drawCX), y1 = std::max(m_drawSY, m_drawCY);
+    switch (m_tool) {
+    case Tool::DrawOval: {
+        const D2D_RECT_F r = viewRectToScreen(map, x0, y0, x1, y1);
+        const D2D1_ELLIPSE e{ { (r.left + r.right) * 0.5f, (r.top + r.bottom) * 0.5f },
+                              std::max(0.5f, (r.right - r.left) * 0.5f), std::max(0.5f, (r.bottom - r.top) * 0.5f) };
+        m_graphics.dc()->DrawEllipse(&e, m_graphics.brush(col), 1.5f);
+        break;
+    }
+    case Tool::DrawLine:
+    case Tool::DrawArrow: {
+        float sx0 = 0, sy0 = 0, sx1 = 0, sy1 = 0;
+        viewToScreen(map, m_drawSX, m_drawSY, sx0, sy0);
+        viewToScreen(map, m_drawCX, m_drawCY, sx1, sy1);
+        ID2D1SolidColorBrush* br = m_graphics.brush(col);
+        m_graphics.dc()->DrawLine(D2D1::Point2F(sx0, sy0), D2D1::Point2F(sx1, sy1), br, 1.5f);
+        if (m_tool == Tool::DrawArrow) {
+            const float dx = sx1 - sx0, dy = sy1 - sy0;
+            const float len = std::sqrt(dx * dx + dy * dy);
+            if (len > 4.0f) {
+                const float ux = dx / len, uy = dy / len, head = 9.0f, spread = 0.5f;
+                const float px = -uy * head * spread, py = ux * head * spread;
+                const float bx = sx1 - ux * head, by = sy1 - uy * head;
+                m_graphics.dc()->DrawLine(D2D1::Point2F(sx1, sy1), D2D1::Point2F(bx + px, by + py), br, 1.5f);
+                m_graphics.dc()->DrawLine(D2D1::Point2F(sx1, sy1), D2D1::Point2F(bx - px, by - py), br, 1.5f);
+            }
+        }
+        break;
+    }
+    case Tool::DrawInk: {
+        ID2D1SolidColorBrush* br = m_graphics.brush(col);
+        float px = 0, py = 0;
+        for (size_t i = 0; i < m_inkPts.size(); ++i) {
+            float sx = 0, sy = 0;
+            viewToScreen(map, m_inkPts[i][0], m_inkPts[i][1], sx, sy);
+            if (i > 0)
+                m_graphics.dc()->DrawLine(D2D1::Point2F(px, py), D2D1::Point2F(sx, sy), br, 1.5f);
+            px = sx; py = sy;
+        }
+        break;
+    }
+    case Tool::Stamp: {
+        // The real stamp rect: 120x40 centred on the drag, clamped to the page
+        // (mirrors drawToolRelease).
+        if (tab.document) {
+            const geom::PageRect pb = tab.document->pageBounds(page);
+            const float wdt = 120.0f, hgt = 40.0f;
+            const float cx = (x0 + x1) * 0.5f, cy = (y0 + y1) * 0.5f;
+            const float maxX = std::max(static_cast<float>(pb.x0), static_cast<float>(pb.x1) - wdt);
+            const float maxY = std::max(static_cast<float>(pb.y0), static_cast<float>(pb.y1) - hgt);
+            const float sx0 = std::clamp(cx - wdt * 0.5f, static_cast<float>(pb.x0), maxX);
+            const float sy0 = std::clamp(cy - hgt * 0.5f, static_cast<float>(pb.y0), maxY);
+            ui.stroke(viewRectToScreen(map, sx0, sy0, sx0 + wdt, sy0 + hgt), col, 1.5f, 0.0f);
+        }
+        break;
+    }
+    default:   // Square, Cloud, FreeText, Marquee: the drag rectangle
+        ui.stroke(viewRectToScreen(map, x0, y0, x1, y1), col, 1.5f, 0.0f);
+        break;
+    }
+}
+
+// Comment properties (build 51): prefill from the annotation itself, then open
+// the dialog - the fields were never filled before, so applying after only
+// changing the colour used to wipe author and subject. Used by the Comments
+// panel and by double-clicking the selected annotation on the canvas.
+void Shell::openAnnotProps(const Document::AnnotRef& ref)
+{
+    m_propAnnot = ref;
+    m_apAuthor.clear();
+    m_apSubject.clear();
+    m_apOpacity = L"1";
+    m_apColor.clear();
+    m_apHidden = false;
+    if (DocumentTab* tab = activeTab(); tab && tab->document) {
+        for (const auto& d : tab->document->annotationDetails()) {
+            if (d.ref.page != ref.page || d.ref.index != ref.index)
+                continue;
+            m_apAuthor = util::fromUtf8(d.author);
+            m_apSubject = util::fromUtf8(d.subject);
+            m_apOpacity = util::format(L"%.2f", static_cast<double>(d.opacity));
+            if (d.hasColor) {
+                m_apColor = util::format(L"%02X%02X%02X",
+                                         static_cast<unsigned>(d.color[0] * 255.0f + 0.5f),
+                                         static_cast<unsigned>(d.color[1] * 255.0f + 0.5f),
+                                         static_cast<unsigned>(d.color[2] * 255.0f + 0.5f));
+            }
+            m_apHidden = d.hidden;
+            break;
+        }
+    }
+    openDialog(DialogKind::AnnotProps);
+}
+
 bool Shell::pickImageAt(DocumentTab& tab, int page, float vx, float vy)
 {
     m_selImagePage = -1;

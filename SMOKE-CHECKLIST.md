@@ -1,4 +1,4 @@
-# PDFbin smoke checklist (builds 34–50)
+# PDFbin smoke checklist (builds 34–51)
 
 Everything here landed with green CI but has **never run on Windows** — the sandbox
 has no display, so rendering, dialogs and OS integration are unverified until run by
@@ -95,3 +95,10 @@ by the build that introduced them; the PR comments carry the same notes per buil
 - [ ] View > 3D models on a file with a 3D annotation lists page, name, format (U3D/PRC) and size; clicking a row jumps to the page.
 - [ ] The row's save button extracts the model to a .u3d/.prc file that opens as the original model stream.
 - [ ] A document without 3D annotations shows the empty-panel note; the old "3D annotations…" report is gone (menu item now opens this panel).
+
+## Build 51 — annotation fixes (user-reported)
+- [ ] Rectangle/Oval/Line/Arrow/Cloud/Freehand/Stamp: the shape is visible live while dragging, in the palette's current colour; release lands exactly what was previewed.
+- [ ] Colour before: pick a swatch in the floating palette (current colour ringed), draw — the annotation uses it.
+- [ ] Colour after: select an annotation, click a swatch — it recolours in place (Ctrl+Z undoes); double-click the selected annotation opens Comment properties prefilled (author/subject/opacity/colour intact), change colour there and Apply.
+- [ ] Add text (Edit text tool): type in the box, press Enter — the text becomes a movable text box, already selected; drag to move it, Ctrl+Z removes it in one step. Save + reopen: still a box, not page text.
+- [ ] AI/search overlay: open it on a text selection, close with the X — the app stays responsive (note: first-ever launch can sit blank for many seconds while the WebView2 profile is created).

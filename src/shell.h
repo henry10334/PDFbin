@@ -299,7 +299,7 @@ private:
     void drawSelectionMenu();                          // called at the end of drawPageArea
     void drawTextBoxEditor();                          // the inline add-text box, while typing
     void beginTextBox(int page, float vx, float vy);   // start an inline text box at a view point
-    void commitTextBox();                              // draw the box's text into the page content
+    void commitTextBox(bool handToSelect = false);   // commit the typed box as a FreeText annotation (build 51)
     void setDefaultPdfHandler(bool on);                // register/unregister PDFbin for .pdf (per user)
     void drawAiPopup();                                // the "search the web / AI" popup
     void markupSelection(Document::AnnotKind kind);    // highlight / underline / strikethrough
@@ -389,6 +389,8 @@ private:
                       Document::AnnotRef& ref, int& handle) const;
     void annotPress(DocumentTab& tab, int page, const D2D_RECT_F& pageRect, float sx, float sy);
     void annotDragTo(float vx, float vy);
+    void drawLiveDrawing(ui::Ui& ui, const DocumentTab& tab, int page, const PageMap& map);  // drag preview (build 51)
+    void openAnnotProps(const Document::AnnotRef& ref);   // prefill + open comment properties (build 51)
     void commitAnnotDrag(DocumentTab& tab);
     void clearAnnotSelection();
     bool annotSelectionValid(const DocumentTab& tab) const;
@@ -619,6 +621,7 @@ private:
     std::wstring m_initialFile;
     HWND m_hwnd = nullptr;
     bool m_running = false;
+    bool m_rendering = false;              // render() re-entrancy guard (build 51)
     float m_dpi = 96.0f;
     float m_scale = 1.0f;              // DIP per pixel
     float m_width = 1280.0f, m_height = 800.0f;   // window size in DIPs

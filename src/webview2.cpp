@@ -283,13 +283,15 @@ LRESULT CALLBACK popupProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
             // of dereferencing a deleted one.
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
             p->dead = true;
-            if (p->web) { p->web->Release(); p->web = nullptr; }
+            // Documented order (build 51): Close the controller first, then
+            // release both interfaces - not the web view out from under it.
             if (p->controller) {
                 ICoreWebView2Controller* c = p->controller;
                 p->controller = nullptr;
                 c->Close();
                 c->Release();
             }
+            if (p->web) { p->web->Release(); p->web = nullptr; }
             delete p;
         }
         return 0;

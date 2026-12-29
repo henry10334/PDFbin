@@ -3,6 +3,39 @@
 All notable changes to PDFbin, newest first. Every change to the source tree bumps the build
 number in `src/version.h` and adds an entry here (see `docs/VERSIONING.md`).
 
+## 1.0.0 (build 51) - 2026-12-29
+
+### Fixed - user-reported annotation issues (checked in code first, then fixed)
+Reported against the portable build; each was traced to its cause before changing anything.
+
+- **Live preview while drawing** (was: nothing visible until release): the drag
+  state for shape tools existed but was never painted. The in-progress rectangle,
+  oval, line, arrow (with head), cloud, freehand stroke, stamp placement and
+  free-text box now draw live in the current colour.
+- **Annotation colour, before**: there was no way to choose the draw colour - the
+  markup colour could only be set from the text-selection menu. The floating tool
+  palette gains a swatch grid (8 colours, current one ringed); picking one sets
+  the colour for subsequent drawings.
+- **Annotation colour, after**: picking a swatch while an annotation is selected
+  recolours it in place; double-clicking the selected annotation opens its
+  properties on the canvas. The properties dialog now prefills author/subject/
+  opacity/colour (it never did - applying after touching only the colour used to
+  wipe author and subject), and a colour chosen there becomes the draw colour.
+- **Add-text box is movable and non-destructive**: Enter used to burn the text
+  into the page content stream, after which it could not be moved or deleted.
+  The box now commits as a FreeText annotation (Word-like): after Enter it is
+  selected and the Select tool is active, so it drags immediately; it stays
+  resizable, editable and deletable, and Ctrl+Z removes it in one step.
+- **Web/AI overlay freeze/crash on close** (portable report): the WebView2
+  teardown itself was already deferred and null-guarded, so the remaining hazard
+  was re-entrancy - WebView2 COM calls made during painting (navigate/move and
+  controller Close) can pump messages and re-enter a nested WM_PAINT mid-frame,
+  corrupting the immediate-mode UI state. render() now ignores nested paints,
+  and the controller is Closed before the web view is Released, as documented.
+  Note first-launch environment creation can still take many seconds (blank
+  until the browser profile exists); if creation outright fails, the
+  "open in browser" panel shows instead.
+
 ## 1.0.0 (build 50) - 2026-12-29
 
 ### Added - XFA packet inspection/extraction and a 3D models panel (long tail, v1)

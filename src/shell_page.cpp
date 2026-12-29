@@ -760,6 +760,8 @@ void Shell::drawPagesFor(DocumentTab& tab, const D2D_RECT_F& area, bool interact
             drawSelectedImage(ui, tab, p, pageMapFor(tab, p, pageRect));
         if (interactive && annotSelectionValid(tab) && m_selAnnot.page == p)
             drawSelectedAnnot(ui, tab, p, pageMapFor(tab, p, pageRect));
+        if (interactive && m_drawing && p == m_drawPage)   // build 51: see the shape while dragging
+            drawLiveDrawing(ui, tab, p, pageMapFor(tab, p, pageRect));
         if (interactive && p == tab.page)
             m_pageRect = pageRect;
     }
@@ -904,7 +906,17 @@ void Shell::drawPageArea()
     } else if (onLink && ui.pressedOn("pagelink", m_pageArea)) {
         openLink(tab->links[static_cast<size_t>(m_overLinkIndex)]);
     } else if (!panTool && m_tool == Tool::Select && m_overAnnotHandle >= 0 && ui.pressedOn("pageannot", m_pageArea)) {
-        annotPress(*tab, pointerPage, pointerRect, m_input.x, m_input.y);
+        // Build 51: a double-click on the already-selected annotation opens its
+        // properties (colour included); a plain click selects and drags as before.
+        Document::AnnotRef href;
+        int hhandle = 0;
+        if (m_clickCount >= 2 && annotSelectionValid(*tab) && m_selAnnot.page == pointerPage
+            && annotHitTest(*tab, pointerPage, pageMapFor(*tab, pointerPage, pointerRect), m_input.x, m_input.y, href, hhandle)
+            && href.page == m_selAnnot.page && href.index == m_selAnnot.index) {
+            openAnnotProps(m_selAnnot);
+        } else {
+            annotPress(*tab, pointerPage, pointerRect, m_input.x, m_input.y);
+        }
     } else if (panTool && m_tool == Tool::Hand && !m_spaceHeld && m_overAnnotHandle >= 0 && ui.pressedOn("pageannot", m_pageArea)) {
         annotPress(*tab, pointerPage, pointerRect, m_input.x, m_input.y);
     } else if (m_fullScreen && m_settings.pageTransitions && !m_splitView && !panTool && ui.pressedOn("pagepresent", m_pageArea)) {
@@ -1413,6 +1425,34 @@ void Shell::drawToolPalette()
         }
         y += kPaletteButton;
     }
+    // Colour swatches (build 51): the current markup colour for the draw tools.
+    // Picking one also recolours the selected annotation, when there is one.
+    y += 4.0f;
+    ui.fill(Ui::rect(m_palette.left + 8, y, Ui::width(m_palette) - 16, 1.0f), m_theme.border, 0.0f);
+    y += 6.0f;
+    const uint32_t cols[] = { 0xFFD700, 0xF23325, 0x33BF66, 0x4073F5, 0xA659D9, 0xFF8C1A, 0x0DB3A6, 0x222222 };
+    for (size_t i = 0; i < std::size(cols); ++i) {
+        const D2D_RECT_F sw = Ui::rect(m_palette.left + 6 + static_cast<float>(i % 2) * 20.0f,
+                                       y + static_cast<float>(i / 2) * 20.0f, 16, 16);
+        ui.fill(sw, ui::rgb(cols[i]), 3.0f);
+        const float cr = static_cast<float>((cols[i] >> 16) & 0xFF) / 255.0f;
+        const float cg = static_cast<float>((cols[i] >> 8) & 0xFF) / 255.0f;
+        const float cb = static_cast<float>(cols[i] & 0xFF) / 255.0f;
+        if (std::fabs(cr - m_markupColor[0]) < 0.02f && std::fabs(cg - m_markupColor[1]) < 0.02f
+            && std::fabs(cb - m_markupColor[2]) < 0.02f)
+            ui.stroke(sw, m_theme.accent, 2.0f, 3.0f);
+        if (ui.clicked(("palcolor:" + std::to_string(i)).c_str(), sw)) {
+            m_markupColor[0] = cr; m_markupColor[1] = cg; m_markupColor[2] = cb;
+            if (DocumentTab* tab = activeTab(); tab && tab->document && annotSelectionValid(*tab)) {
+                const Document::AnnotRef ref = m_selAnnot;
+                const float rgb[3] = { cr, cg, cb };
+                m_keepAnnotSel = true;
+                applyPageEdit(*tab, "Annotation colour", Document::Right::Annotate,
+                              [ref, rgb](Document& doc) { doc.setAnnotationColor(ref, true, rgb); });
+                m_keepAnnotSel = false;
+            }
+        }
+    }
 }
 
 // ---- drawing tools (pdfcraft annot create.rs; engine addAnnotation) ----------------------------
@@ -1836,10 +1876,8 @@ void Shell::drawRightPanel()
                 if (ui.iconButton(("annedit" + std::to_string(r)).c_str(), "pencil", edt, m_theme.textSecondary, false, 13.0f, 3.0f))
                     openAnnotNoteDialog(ref, false);
                 const D2D_RECT_F prop = Ui::rect(row.right - 50, row.top + 3, 24, 24);
-                if (ui.iconButton(("annprop" + std::to_string(r)).c_str(), "settings-2", prop, m_theme.textSecondary, false, 13.0f, 3.0f)) {
-                    m_propAnnot = ref;   // comment properties: author, subject, colour, opacity, visibility
-                    openDialog(DialogKind::AnnotProps);
-                }
+                if (ui.iconButton(("annprop" + std::to_string(r)).c_str(), "settings-2", prop, m_theme.textSecondary, false, 13.0f, 3.0f))
+                    openAnnotProps(ref);   // prefilled comment properties (build 51)
                 const D2D_RECT_F del = Ui::rect(row.right - 24, row.top + 3, 24, 24);
                 if (ui.iconButton(("anndel" + std::to_string(r)).c_str(), "trash-2", del, m_theme.textSecondary, false, 13.0f, 3.0f)) {
                     applyPageEdit(*tab, "Delete comment", Document::Right::Annotate,
@@ -2544,7 +2582,7 @@ void Shell::beginTextBox(int page, float vx, float vy)
     invalidate();
 }
 
-void Shell::commitTextBox()
+void Shell::commitTextBox(bool handToSelect)
 {
     if (!m_tbActive)
         return;
@@ -2557,10 +2595,34 @@ void Shell::commitTextBox()
     m_tbText.clear();
     if (!tab || !tab->document || page < 0 || text.empty())
         return;
-    applyPageEdit(*tab, "Add text box", Document::Right::Modify, [page, ax, ay, w, h, text](Document& doc) {
-        doc.addTextBox(page, { ax, ay, ax + w, ay + h }, text);
+    // A FreeText annotation, not page content (build 51): like a Word text box,
+    // it stays movable, resizable, editable and deletable after Enter - never
+    // burned into the page. Enter also selects it and hands back the Select
+    // tool, so it can be dragged at once (the user's issue 4).
+    Document::AnnotRef created{ page, -1 };
+    m_keepAnnotSel = true;
+    const bool ok = applyPageEdit(*tab, "Add text box", Document::Right::Annotate,
+                                  [&created, page, ax, ay, w, h, text](Document& doc) {
+        Document::AnnotSpec spec;
+        spec.kind = Document::AnnotKind::FreeText;
+        spec.x0 = ax; spec.y0 = ay; spec.x1 = ax + w; spec.y1 = ay + h;
+        spec.contents = text;
+        spec.fontSize = 12.0;
+        spec.color[0] = spec.color[1] = spec.color[2] = 0.0f;   // black, as the box showed
+        spec.hasColor = true;
+        created = doc.addAnnotation(page, spec);
     });
+    m_keepAnnotSel = false;
     rebuildTabModel(*tab);
+    if (ok && created.index >= 0) {
+        m_selAnnot = created;
+        m_selAnnotTab = m_active;
+        m_selAnnotX0 = ax; m_selAnnotY0 = ay; m_selAnnotX1 = ax + w; m_selAnnotY1 = ay + h;
+        m_annotLiveX0 = m_selAnnotX0; m_annotLiveY0 = m_selAnnotY0;
+        m_annotLiveX1 = m_selAnnotX1; m_annotLiveY1 = m_selAnnotY1;
+        if (handToSelect)
+            m_tool = Tool::Select;
+    }
     invalidate();
 }
 
@@ -2587,7 +2649,7 @@ void Shell::drawTextBoxEditor()
     const bool enter = ui.textField("textboxedit", Ui::rect(r.left + 6, r.top + 3, Ui::width(r) - 12, Ui::height(r) - 6),
                                      m_tbText, L"Type text\u2026");
     if (enter)
-        commitTextBox();
+        commitTextBox(true);   // Enter: select the box and hand back the Select tool
 }
 
 } // namespace pdfbin

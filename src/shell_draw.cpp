@@ -88,7 +88,7 @@ void Shell::layout()
     // The floating palette sits 10 pt into the page area's left margin, 14 pt below the bar.
     const float pw = std::min(kPaletteWidth, Ui::width(m_pageArea) - 8.0f);
     const size_t toolCount = std::size(kQuickTools);
-    const float ph = 8.0f + static_cast<float>(toolCount) * 40.0f + 8.0f;
+    const float ph = 8.0f + static_cast<float>(toolCount) * 40.0f + 91.0f + 8.0f;   // + colour swatches (build 51)
     m_palette = Ui::rect(m_pageArea.left + std::min(m_paletteX, std::max(0.0f, Ui::width(m_pageArea) - pw - 4.0f)),
                          m_pageArea.top + m_paletteY, pw, ph);
 }
@@ -97,6 +97,9 @@ void Shell::layout()
 
 void Shell::render()
 {
+    if (m_rendering)
+        return;   // nested WM_PAINT (a WebView2 COM call pumped messages mid-frame, build 51): skip
+    m_rendering = true;
     if (m_themeDirty) {
         m_themeDirty = false;
         applyTheme();
@@ -111,6 +114,7 @@ void Shell::render()
         m_graphics.end();
         m_ui->endFrame();
         m_input.endFrame();
+        m_rendering = false;
         return;
     }
     const HRESULT hr = m_graphics.end();
@@ -124,6 +128,7 @@ void Shell::render()
     m_graphics.present();
     m_ui->endFrame();
     m_input.endFrame();
+    m_rendering = false;
 }
 
 void Shell::renderError(const std::wstring& message)

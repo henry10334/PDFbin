@@ -3935,8 +3935,12 @@ void Shell::drawAnnotPropsDialog()
                               doc.setAnnotationOpacity(ref, opacity);
                               doc.setAnnotationColor(ref, hasColor, rgb);
                               doc.setAnnotationHidden(ref, hidden);
-                          }))
+                          })) {
+            if (hasColor) {   // the same colour the draw tools use next (build 51)
+                m_markupColor[0] = rgb[0]; m_markupColor[1] = rgb[1]; m_markupColor[2] = rgb[2];
+            }
             toast(L"Comment properties updated.");
+        }
         closeDialog();
     }
 }
