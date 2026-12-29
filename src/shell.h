@@ -24,7 +24,7 @@ namespace pdfbin {
 
 enum class Mode { AllTools, Read, Edit, Convert, Sign };
 enum class ThemeChoice : uint8_t { System, Light, Dark, Black };
-enum class RightPanelKind : uint8_t { None, Comments, Bookmarks, Pages, Fields, Layers, Attachments, Signatures, Tags };
+enum class RightPanelKind : uint8_t { None, Comments, Bookmarks, Pages, Fields, Layers, Attachments, Signatures, Tags, Models3d };
 enum class Tool : uint8_t { Select, Hand, Comment, Draw, Highlight, EditText,
                              DrawRect, DrawOval, DrawLine, DrawArrow, DrawInk, FreeText, RedactMark,
                              Cloud, Stamp, Measure, AddField, Marquee };
@@ -132,6 +132,8 @@ struct DocumentTab {
     std::vector<Document::TagEntry> tags;
     int tagSel = -1;
     std::wstring tagFilter;
+    // The 3D models panel (build 50): the document's 3D annotations.
+    std::vector<Document::Annot3dInfo> models3d;
 };
 
 class Shell {
@@ -287,6 +289,8 @@ private:
     void drawTagEditDialog();                            // Tags panel: a tag's type/title
     void drawHairlinesDialog();                          // Print production: fix hairlines
     void drawConvertColoursDialog();                     // Print production: convert colours
+    void drawXfaInfoDialog();                          // Forms: XFA packets + extract
+    void extractModel3dRow(DocumentTab& tab, int index);   // 3D models panel: save one model
     void drawPageLabelsDialog();                         // Pages menu: logical page labels (build 44)
     void loadLabelEditorFields();                        // Page labels: editor fields <- selected row
     void openLink(const LinkInfo& link);
@@ -565,7 +569,7 @@ private:
 
     // ---- dialogs ------------------------------------------------------------------
     enum class DialogKind : uint8_t { None, About, Preferences, Properties, Password, Shortcuts, UnsavedChanges, RevertConfirm, EditTextLine, AddText, HeaderFooter, Watermark, Background, Bates, WordCount, PageNumber, BookmarkTitle, AnnotNote, Ocr,
-                                      Optimize, Protect, UnlockOwner, RecentFiles, ExtractPages, SplitPages, PagesMove, RotatePages, PageBoxes, PageProperties, FieldAdd, FieldProps, CalcOrder, FormData, Sign, SignStamp, SignClear, JavaScript, DocScripts, ActionWizard, InitialView, Report, MeasureScale, ReadingOptions, SetAltText, AddLink, StampName, AnnotProps, AttachmentDesc, NewTextDoc, FillText, PrinterMarksD, RedactOptionsD, RecolorText, FromImagesOpt, OcrVerify, Print, LayerEdit, PageLabels, TagEdit, HairlinesD, ConvertColoursD };
+                                      Optimize, Protect, UnlockOwner, RecentFiles, ExtractPages, SplitPages, PagesMove, RotatePages, PageBoxes, PageProperties, FieldAdd, FieldProps, CalcOrder, FormData, Sign, SignStamp, SignClear, JavaScript, DocScripts, ActionWizard, InitialView, Report, MeasureScale, ReadingOptions, SetAltText, AddLink, StampName, AnnotProps, AttachmentDesc, NewTextDoc, FillText, PrinterMarksD, RedactOptionsD, RecolorText, FromImagesOpt, OcrVerify, Print, LayerEdit, PageLabels, TagEdit, HairlinesD, ConvertColoursD, XfaInfoD };
     struct Dialog {
         DialogKind kind = DialogKind::None;
         D2D_RECT_F rect{};
@@ -680,6 +684,9 @@ private:
     bool m_hlType3 = false, m_hlPatterns = false;
     std::string m_hlCountKey;
     std::wstring m_hlCountText;
+    // XFA information dialog (build 50): the cached xfaInfo() and packet pick.
+    Document::XfaInfo m_xfaInfo;
+    int m_xfaPacketSel = 0;
     RECT m_restoreRect{};
 
     // Tabs and modes.

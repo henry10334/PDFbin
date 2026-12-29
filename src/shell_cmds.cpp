@@ -232,6 +232,7 @@ void Shell::openDialog(DialogKind kind)
     case DialogKind::TagEdit:        m_dialog.rect = Ui::rect((m_width - 440) * 0.5f, (m_height - 250) * 0.5f, 440, 250); break;
     case DialogKind::HairlinesD:     m_dialog.rect = Ui::rect((m_width - 440) * 0.5f, (m_height - 380) * 0.5f, 440, 380); break;
     case DialogKind::ConvertColoursD: m_dialog.rect = Ui::rect((m_width - 440) * 0.5f, (m_height - 240) * 0.5f, 440, 240); break;
+    case DialogKind::XfaInfoD:        m_dialog.rect = Ui::rect((m_width - 440) * 0.5f, (m_height - 420) * 0.5f, 440, 420); break;
     case DialogKind::Optimize:       m_dialog.rect = Ui::rect((m_width - 420) * 0.5f, (m_height - 240) * 0.5f, 420, 240); break;
     case DialogKind::Protect: {
         const float w = std::min(560.0f, m_width - 40.0f), h = std::min(540.0f, m_height - 40.0f);
@@ -332,6 +333,7 @@ void Shell::drawDialogs()
     case DialogKind::TagEdit:        drawTagEditDialog(); break;
     case DialogKind::HairlinesD:     drawHairlinesDialog(); break;
     case DialogKind::ConvertColoursD: drawConvertColoursDialog(); break;
+    case DialogKind::XfaInfoD:        drawXfaInfoDialog(); break;
     case DialogKind::Optimize:       drawOptimizeDialog(); break;
     case DialogKind::Protect:        drawProtectDialog(); break;
     case DialogKind::UnlockOwner:    drawUnlockOwnerDialog(); break;
@@ -1848,6 +1850,105 @@ void Shell::drawPageNumberDialog()
             rebuildTabModel(*tab);
         }
         closeDialog();
+    }
+}
+
+// The 3D models panel's save button (build 50): extract annots3d()[index]'s
+// U3D/PRC stream to a chosen file.
+void Shell::extractModel3dRow(DocumentTab& tab, int index)
+{
+    if (index < 0 || index >= static_cast<int>(tab.models3d.size()) || !tab.document)
+        return;
+    std::string bytes;
+    if (!tab.document->extractModel3d(index, bytes)) {
+        toast(L"That model could not be extracted (unknown or unreadable stream).");
+        return;
+    }
+    const Document::Annot3dInfo& m = tab.models3d[static_cast<size_t>(index)];
+    const std::wstring ext = m.kind == "PRC" ? L"prc" : L"u3d";
+    const std::wstring filter = m.kind == "PRC" ? L"*.prc" : L"*.u3d";
+    std::wstring dest;
+    if (!pickSavePath(dest, L"Save 3D model", filter.c_str(), ext.c_str()))
+        return;
+    if (writeAllBytes(dest, std::vector<uint8_t>(bytes.begin(), bytes.end())))
+        toast(util::format(L"Saved %s (%lld KB).", util::fileNamePart(dest).c_str(), static_cast<long long>(bytes.size()) / 1024));
+    else
+        toast(L"Could not write that file.");
+}
+
+// XFA information (build 50; build 28's report becomes a dialog): the XFA
+// packets with their sizes, the fields the datasets packet names, and Extract
+// for the selected packet's XML. PDFbin cannot render an XFA layout - MuPDF
+// has no XFA engine either - so this is inspection and data rescue, not editing.
+void Shell::drawXfaInfoDialog()
+{
+    Ui& ui = *m_ui;
+    const D2D_RECT_F& r = m_dialog.rect;
+    bool closed = false;
+    const float y0 = dialogHeader(ui, m_theme, r, L"XFA information", closed);
+    if (closed) { closeDialog(); return; }
+    const float w = Ui::width(r);
+    if (m_xfaPacketSel < 0 || m_xfaPacketSel >= static_cast<int>(m_xfaInfo.packets.size()))
+        m_xfaPacketSel = 0;
+    float y = y0 + 6;
+    if (!m_xfaInfo.present) {
+        ui.text(L"This document has no XFA form. Its fields are ordinary AcroForm fields.", Ui::rect(r.left + 24, y, w - 48, 44), 12.5f, m_theme.textSecondary);
+    } else {
+        ui.text(L"Packets in the XFA form:", Ui::rect(r.left + 24, y, w - 48, 20), 12.5f, m_theme.textSecondary);
+        y += 24.0f;
+        const int shown = std::min<int>(static_cast<int>(m_xfaInfo.packets.size()), 8);
+        for (int i = 0; i < shown; ++i) {
+            const auto& pkt = m_xfaInfo.packets[static_cast<size_t>(i)];
+            const D2D_RECT_F row = Ui::rect(r.left + 24, y, w - 48, 26);
+            const std::wstring label = util::fromUtf8(pkt.first)
+                                       + util::format(L" \u00B7 %lld KB", static_cast<long long>(pkt.second / 1024));
+            if (ui.textButton(("xfapkt" + std::to_string(i)).c_str(), label.c_str(), row, 12.5f, m_xfaPacketSel == i))
+                m_xfaPacketSel = i;
+            y += 28.0f;
+        }
+        if (static_cast<int>(m_xfaInfo.packets.size()) > shown)
+            ui.text(util::format(L"\u2026and %d more packet(s).", static_cast<int>(m_xfaInfo.packets.size()) - shown).c_str(),
+                    Ui::rect(r.left + 24, y, w - 48, 18), 11.5f, m_theme.textSecondary);
+        y += 6.0f;
+        if (!m_xfaInfo.fieldNames.empty()) {
+            ui.text(util::format(L"%d field(s) named in the datasets packet:", static_cast<int>(m_xfaInfo.fieldNames.size())).c_str(),
+                    Ui::rect(r.left + 24, y, w - 48, 20), 12.5f, m_theme.textSecondary);
+            y += 22.0f;
+            std::wstring names;
+            for (size_t i = 0; i < m_xfaInfo.fieldNames.size() && i < 6; ++i)
+                names += (i ? L", " : L"") + util::fromUtf8(m_xfaInfo.fieldNames[i]);
+            if (m_xfaInfo.fieldNames.size() > 6)
+                names += L", \u2026";
+            ui.text(names.c_str(), Ui::rect(r.left + 24, y, w - 48, 20), 12.5f, m_theme.text);
+            y += 24.0f;
+        }
+        ui.text(L"The layout itself is not rendered or edited; the packets are the raw XML.", Ui::rect(r.left + 24, y, w - 48, 20), 12.0f, m_theme.textSecondary);
+    }
+    const D2D_RECT_F closeBtn = Ui::rect(r.right - 24 - 110 - 8, r.bottom - 52, 110, 34);
+    const D2D_RECT_F extractBtn = Ui::rect(r.right - 24 - 110, r.bottom - 52, 110, 34);
+    const bool go = ui.textButton("xffextract", L"Extract packet", extractBtn, 13.0f, true);
+    if (ui.textButton("xffclose", L"Close", closeBtn, 13.0f, false))
+        closeDialog();
+    if (go) {
+        DocumentTab* tab = activeTab();
+        if (!m_xfaInfo.present || m_xfaInfo.packets.empty()
+            || m_xfaPacketSel < 0 || m_xfaPacketSel >= static_cast<int>(m_xfaInfo.packets.size())) {
+            toast(L"There is no XFA packet to extract.");
+            return;
+        }
+        std::string bytes;
+        if (!tab || !tab->document || !tab->document->xfaPacketData(m_xfaPacketSel, bytes)) {
+            toast(L"That packet could not be read.");
+            return;
+        }
+        const std::wstring suggest = util::fromUtf8(m_xfaInfo.packets[static_cast<size_t>(m_xfaPacketSel)].first) + L".xml";
+        std::wstring dest;
+        if (!pickSavePath(dest, L"Save XFA packet", L"*.xml", L"xml", suggest))
+            return;
+        if (writeAllBytes(dest, std::vector<uint8_t>(bytes.begin(), bytes.end())))
+            toast(util::format(L"Saved %s.", util::fileNamePart(dest).c_str()));
+        else
+            toast(L"Could not write that file.");
     }
 }
 
@@ -5204,6 +5305,7 @@ void Shell::decorateMenuItem(ui::MenuItem& it)
     case CommandId::ViewCommentsList:     it.checked = m_rightPanelOpen && m_rightPanel == RightPanelKind::Comments; break;
     case CommandId::ViewFormFields:       it.checked = m_rightPanelOpen && m_rightPanel == RightPanelKind::Fields; break;
     case CommandId::ViewTags:             it.checked = m_rightPanelOpen && m_rightPanel == RightPanelKind::Tags; break;
+    case CommandId::Annots3d:           it.checked = m_rightPanelOpen && m_rightPanel == RightPanelKind::Models3d; break;
     case CommandId::MeasureSnap:          it.checked = m_measureSnapOn; break;
     default: break;
     }
@@ -6797,17 +6899,9 @@ void Shell::runCommand(CommandId command)
         DocumentTab* tab = activeTab();
         if (!tab || !tab->document)
             break;
-        const Document::XfaInfo info = tab->document->xfaInfo();
-        if (!info.present) {
-            toast(L"This document has no XFA form.");
-            break;
-        }
-        std::vector<std::wstring> lines;
-        lines.push_back(util::format(L"XFA present. Datasets XML: %d bytes. %d field(s):",
-                                     static_cast<int>(info.datasetsXml.size()), static_cast<int>(info.fieldNames.size())));
-        for (size_t i = 0; i < info.fieldNames.size() && i < 60; ++i)
-            lines.push_back(util::fromUtf8(info.fieldNames[i]));
-        showReport(L"XFA information", std::move(lines));
+        m_xfaInfo = tab->document->xfaInfo();
+        m_xfaPacketSel = 0;
+        openDialog(DialogKind::XfaInfoD);
         break;
     }
     case CommandId::MeasureDistance:
@@ -7153,24 +7247,9 @@ void Shell::runCommand(CommandId command)
         showReport(L"Tags", std::move(lines));
         break;
     }
-    case CommandId::Annots3d: {
-        DocumentTab* tab = activeTab();
-        if (!tab || !tab->document)
-            break;
-        const auto annots = tab->document->annots3d();
-        if (annots.empty()) {
-            toast(L"No 3D annotations in this document.");
-            break;
-        }
-        std::vector<std::wstring> lines;
-        for (const auto& a : annots) {
-            lines.push_back(util::format(L"Page %d \u00B7 %s \u00B7 %s \u00B7 %s KB",
-                                         a.page + 1, util::fromUtf8(a.subtype).c_str(),
-                                         util::fromUtf8(a.name).c_str(), std::to_wstring(a.streamBytes / 1024).c_str()));
-        }
-        showReport(L"3D annotations", std::move(lines));
+    case CommandId::Annots3d:
+        showPanel(RightPanelKind::Models3d);
         break;
-    }
     case CommandId::BookmarksExport: {
         DocumentTab* tab = activeTab();
         if (!tab || !tab->document)

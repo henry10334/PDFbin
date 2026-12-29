@@ -3,6 +3,31 @@
 All notable changes to PDFbin, newest first. Every change to the source tree bumps the build
 number in `src/version.h` and adds an entry here (see `docs/VERSIONING.md`).
 
+## 1.0.0 (build 50) - 2026-12-29
+
+### Added - XFA packet inspection/extraction and a 3D models panel (long tail, v1)
+The last of the audit's remaining ports. Neither XFA layout rendering nor 3D
+rendering is possible here - MuPDF has no engine for either, and pdfcraft's own
+XFA crate is a renderer of its own - so this build does what is honestly
+possible: inspect, and rescue the data.
+
+- **XFA information** (Forms menu) is now a dialog instead of a text report: every
+  packet of the XFA form (config, template, datasets, ...) with its size, the
+  field names the datasets packet declares, and **Extract packet** to save the
+  selected packet's XML. The single-stream XFA form is listed too. On a plain
+  AcroForm document it says there is no XFA form.
+- **3D models panel** (View menu, replacing the old 3D annotations report): the
+  document's 3D annotations as rows - page, name (/NM or contents), format and
+  model size. Clicking a row jumps to the page; the save button **extracts the
+  U3D/PRC stream** to a file. The engine now follows 3D reference dictionaries
+  (/3DD -> /Type /3DRef -> /3D) exactly as pdfcraft does, reads the format from
+  the stream's /Subtype, and refuses streams that are neither U3D nor PRC or
+  decode past 256 MiB.
+
+### Added - SMOKE-CHECKLIST.md
+The per-build Windows smoke items from builds 34-50, consolidated into the repo
+as tickable checklists, since nothing in this range has run on Windows yet.
+
 ## 1.0.0 (build 49) - 2026-12-29
 
 ### Added - Print production: parameter dialogs for hairlines and colour conversion

@@ -3314,18 +3314,30 @@ Document::XfaInfo Document::xfaInfo() const
             const int n = pdf_array_len(c, resolved);
             for (int i = 0; i + 1 < n; i += 2) {
                 const std::string pname = objText(c, pdf_array_get(c, resolved, i));
-                if (pname != "datasets")
-                    continue;
                 fz_buffer* buf = nullptr;
                 fz_var(buf);
                 fz_try(c) {
                     buf = pdf_load_stream(c, pdf_array_get(c, resolved, i + 1));
-                    if (buf && buf->data)
-                        info.datasetsXml.assign(reinterpret_cast<const char*>(buf->data), buf->len);
+                    if (buf && buf->data) {
+                        info.packets.push_back({ pname, static_cast<int64_t>(buf->len) });
+                        if (pname == "datasets")
+                            info.datasetsXml.assign(reinterpret_cast<const char*>(buf->data), buf->len);
+                    }
                 }
                 fz_always(c) { fz_drop_buffer(c, buf); }
                 fz_catch(c) { }
             }
+        } else if (resolved && pdf_is_stream(c, resolved)) {
+            // The single-stream form: one XDP document (build 50).
+            fz_buffer* buf = nullptr;
+            fz_var(buf);
+            fz_try(c) {
+                buf = pdf_load_stream(c, resolved);
+                if (buf && buf->data)
+                    info.packets.push_back({ "(stream)", static_cast<int64_t>(buf->len) });
+            }
+            fz_always(c) { fz_drop_buffer(c, buf); }
+            fz_catch(c) { }
         }
     });
     // Field names from the datasets' name="..." attributes.
@@ -3347,6 +3359,85 @@ Document::XfaInfo Document::xfaInfo() const
         }
     }
     return info;
+}
+
+namespace {
+
+// The 3D stream an annotation shows (build 50; ISO 32000-2 §13.6.3, pdfcraft's
+// stream_of): /3DD itself, or the /3D entry of a 3D reference dictionary
+// (/Type /3DRef) naming a stream another annotation shares. Null otherwise.
+pdf_obj* model3dStream(fz_context* c, pdf_obj* annotObj)
+{
+    pdf_obj* dd = annotObj ? pdf_resolve_indirect(c, pdf_dict_get(c, annotObj, pdf_new_name(c, "3DD"))) : nullptr;
+    if (!dd)
+        return nullptr;
+    pdf_obj* type = pdf_is_dict(c, dd) ? pdf_resolve_indirect(c, pdf_dict_get(c, dd, PDF_NAME(Type))) : nullptr;
+    if (type && pdf_is_name(c, type) && std::string(pdf_to_name(c, type)) == "3DRef") {
+        pdf_obj* ref = pdf_resolve_indirect(c, pdf_dict_get(c, dd, pdf_new_name(c, "3D")));
+        return ref && pdf_is_stream(c, ref) ? ref : nullptr;
+    }
+    return pdf_is_stream(c, dd) ? dd : nullptr;
+}
+
+// A stream's decoded bytes, capped (pdfcraft's MAX_MODEL_BYTES is 256 MiB):
+// false when unreadable or larger. The cap is checked after decoding - MuPDF
+// has no bounded stream reader on this path, as elsewhere in this file.
+bool loadStreamCapped(fz_context* c, pdf_obj* stream, std::string& out, size_t capBytes)
+{
+    fz_buffer* buf = nullptr;
+    fz_var(buf);
+    bool ok = false;
+    fz_try(c) {
+        buf = pdf_load_stream(c, stream);
+        if (buf && buf->data && buf->len <= capBytes) {
+            out.assign(reinterpret_cast<const char*>(buf->data), buf->len);
+            ok = true;
+        }
+    }
+    fz_always(c) { fz_drop_buffer(c, buf); }
+    fz_catch(c) { }
+    return ok;
+}
+
+} // namespace
+
+bool Document::xfaPacketData(int index, std::string& out) const
+{
+    out.clear();
+    if (!isOpen() || index < 0)
+        return false;
+    fz_context* ctx = ctxOf(*m_impl);
+    bool ok = false;
+    guarded(ctx, [&](fz_context* c) {
+        pdf_document* doc = docOf(*m_impl);
+        pdf_obj* root = pdf_resolve_indirect(c, pdf_dict_get(c, pdf_trailer(c, doc), PDF_NAME(Root)));
+        pdf_obj* form = root ? pdf_resolve_indirect(c, pdf_dict_get(c, root, PDF_NAME(AcroForm))) : nullptr;
+        pdf_obj* xfa = form ? pdf_dict_get(c, form, pdf_new_name(c, "XFA")) : nullptr;
+        pdf_obj* resolved = xfa ? pdf_resolve_indirect(c, xfa) : nullptr;
+        pdf_obj* stream = nullptr;
+        if (resolved && pdf_is_array(c, resolved)) {
+            const int n = pdf_array_len(c, resolved);
+            // packets[] lists only pairs whose stream loaded, so count the
+            // readable pairs the same way xfaInfo() listed them.
+            int seen = -1;
+            for (int i = 0; i + 1 < n && !stream; i += 2) {
+                fz_buffer* buf = nullptr;
+                fz_var(buf);
+                fz_try(c) {
+                    buf = pdf_load_stream(c, pdf_array_get(c, resolved, i + 1));
+                    if (buf && buf->data && ++seen == index)
+                        stream = pdf_array_get(c, resolved, i + 1);
+                }
+                fz_always(c) { fz_drop_buffer(c, buf); }
+                fz_catch(c) { }
+            }
+        } else if (resolved && pdf_is_stream(c, resolved) && index == 0) {
+            stream = resolved;
+        }
+        if (stream)
+            ok = loadStreamCapped(c, stream, out, size_t(256) << 20);
+    });
+    return ok;
 }
 
 std::vector<Document::Annot3dInfo> Document::annots3d() const
@@ -3378,7 +3469,10 @@ std::vector<Document::Annot3dInfo> Document::annots3d() const
                     if (const char* s = pdf_annot_contents(c, annot))
                         info.name = s;
                 }
-                if (pdf_obj* stream = obj ? pdf_dict_get(c, obj, pdf_new_name(c, "3DD")) : nullptr) {
+                if (pdf_obj* stream = model3dStream(c, obj)) {
+                    pdf_obj* st = pdf_resolve_indirect(c, pdf_dict_get(c, stream, PDF_NAME(Subtype)));
+                    if (st && pdf_is_name(c, st))
+                        info.kind = pdf_to_name(c, st);
                     fz_buffer* buf = nullptr;
                     fz_var(buf);
                     fz_try(c) {
@@ -3389,12 +3483,79 @@ std::vector<Document::Annot3dInfo> Document::annots3d() const
                     fz_always(c) { fz_drop_buffer(c, buf); }
                     fz_catch(c) { }
                 }
+                if (pdf_obj* rectArr = obj ? pdf_resolve_indirect(c, pdf_dict_get(c, obj, PDF_NAME(Rect))) : nullptr) {
+                    if (pdf_is_array(c, rectArr) && pdf_array_len(c, rectArr) == 4) {
+                        bool okRect = true;
+                        double v[4] = {};
+                        for (int i2 = 0; i2 < 4; ++i2) {
+                            pdf_obj* num = pdf_resolve_indirect(c, pdf_array_get(c, rectArr, i2));
+                            if (!num || !pdf_is_number(c, num)) {
+                                okRect = false;
+                                break;
+                            }
+                            v[i2] = pdf_to_real(c, num);
+                        }
+                        if (okRect) {
+                            info.rect[0] = std::min(v[0], v[2]);
+                            info.rect[1] = std::min(v[1], v[3]);
+                            info.rect[2] = std::max(v[0], v[2]);
+                            info.rect[3] = std::max(v[1], v[3]);
+                            info.hasRect = true;
+                        }
+                    }
+                }
             });
             if (is3d)
                 out.push_back(std::move(info));
         }
     }
     return out;
+}
+
+bool Document::extractModel3d(int index, std::string& bytes) const
+{
+    bytes.clear();
+    if (!isOpen() || index < 0)
+        return false;
+    fz_context* ctx = ctxOf(*m_impl);
+    pdf_document* doc = docOf(*m_impl);
+    const int count = pageCount();
+    int seen = -1;
+    pdf_obj* target = nullptr;   // the annotation dictionary of annots3d()[index]
+    for (int p = 0; p < count && !target; ++p) {
+        pdf_page* pg = loadPageRaw(ctx, doc, p);
+        mupdf::PageRef keep(ctx, &pg->super);
+        for (pdf_annot* annot = nullptr;;) {
+            guarded(ctx, [&](fz_context* c) { annot = annot ? pdf_next_annot(c, annot) : pdf_first_annot(c, pg); });
+            if (!annot)
+                break;
+            bool is3d = false;
+            pdf_obj* obj = nullptr;
+            guarded(ctx, [&](fz_context* c) {
+                obj = pdf_resolve_indirect(c, pdf_annot_obj(c, annot));
+                const std::string subtype = objText(c, obj ? pdf_dict_get(c, obj, PDF_NAME(Subtype)) : nullptr);
+                is3d = pdf_annot_type(c, annot) == PDF_ANNOT_3D || subtype == "3D";
+            });
+            if (is3d && ++seen == index) {
+                target = obj;
+                break;
+            }
+        }
+    }
+    if (!target)
+        return false;
+    bool ok = false;
+    guarded(ctx, [&](fz_context* c) {
+        pdf_obj* stream = model3dStream(c, target);
+        if (!stream)
+            return;
+        pdf_obj* st = pdf_resolve_indirect(c, pdf_dict_get(c, stream, PDF_NAME(Subtype)));
+        const std::string kind = st && pdf_is_name(c, st) ? pdf_to_name(c, st) : "";
+        if (kind != "U3D" && kind != "PRC")
+            return;
+        ok = loadStreamCapped(c, stream, bytes, size_t(256) << 20);
+    });
+    return ok;
 }
 
 std::string Document::latestVersionFromReleaseJson(const std::string& json)

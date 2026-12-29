@@ -1,0 +1,97 @@
+# PDFbin smoke checklist (builds 34–50)
+
+Everything here landed with green CI but has **never run on Windows** — the sandbox
+has no display, so rendering, dialogs and OS integration are unverified until run by
+hand. Work top to bottom (or by area); tick items off as they pass. Items are grouped
+by the build that introduced them; the PR comments carry the same notes per build.
+
+## Build 34 — measure depth, redaction audit, autotag, PDF/A verify
+- [ ] Measure > Angle: three clicks draw the arc between the arms; Radius/Diameter fit a circle through 3+ clicked points.
+- [ ] Drawing scale: set an anisotropic scale (separate Y numerator + area factor); Distance reads X-scaled, Area reads X·Y·factor.
+- [ ] Snapping on: measure points snap to nearby glyph corners/midpoints or annotation vertices within ~10 px.
+- [ ] Redaction options > "Audit marks before applying" lists each unapplied mark and the exact text it would cover.
+- [ ] Autotag a document with a clear heading hierarchy: short lines ≥15% larger than body become H1–H6, levels ranked largest-first, adjacent heading lines merged.
+- [ ] PDF/A verify on a non-conforming file reports the deep checks (XMP stream, title, /Lang, catalog actions, embedded files, device colour spaces, missing appearances); convert writes /Lang and mirrors the title.
+- [ ] Images-to-PDF dialog: explicit DPI (1–1200) and page choice (hug image vs fixed page size, image fitted/centred) both take effect in the output.
+- [ ] Action Wizard: name and save a step sequence; it survives a restart and loads with one click.
+- [ ] Preferences > Initial view > "After full screen exits" writes NonFullScreenPageMode.
+
+## Build 35 — OCR engine choice + verify
+- [ ] Recognize text dialog: Engine picker (MuPDF / direct) is offered and honoured.
+- [ ] Scan & OCR > Verify recognized text: the direct-OCR verify screen opens over the recognized page.
+
+## Build 36 — web overlay AI/Search toggle
+- [ ] Select text, open the web/AI overlay: title-bar toggle switches AI (`google.com/ai?q=…`) and Search (`google.com/search?q=…`) using the selection itself as the query; flipping rebuilds the URL in place.
+
+## Build 37 — Tools pane catalog routing
+- [ ] Every Tools-pane catalog item opens the feature its label names (spot-check Extract, Organize, Replace, Attach file, Comment list, Remove hidden info, Sanitize, Digitally sign, Drawing scale); AI-group items and "Text table" report as planned instead of opening something wrong.
+- [ ] Attachments panel: each row's (info) button opens the description dialog; editing /Desc persists.
+- [ ] Long messages (e.g. a big report) are no longer truncated at ~1,023 characters.
+
+## Build 38 — Black theme + accent picker
+- [ ] View > Display theme > Black: title bar, panels, canvas and fields go pure black.
+- [ ] Preferences > Appearance > Accent colour: picking an accent recolours highlights/buttons and persists across restarts.
+
+## Build 39 — signing + JavaScript
+- [ ] Digitally sign a document (visible signature) and certify (incl. invisible certify); the signature validates afterwards.
+- [ ] Validate signatures reports the chain/status honestly for a signed and a tampered copy.
+- [ ] JavaScript console opens and document scripts run (MuJS) without crashing on a scripted form.
+
+## Build 40 — annotation move/resize + stamps
+- [ ] Select tool: click an annotation, drag to move it, drag a handle to resize it; Ctrl+Z undoes in one step.
+- [ ] Stamp tool opens the 16-stamp picker; placing a stamp sticks and saves.
+
+## Build 41 — OCR verify screen
+- [ ] The verify screen shows the rendered page behind the corrections while you edit them.
+- [ ] Custom dictionary (semicolon-separated word list) is honoured during recognition.
+- [ ] Drag a rectangle on the page image to re-recognize just that region.
+
+## Build 42 — own Print dialog
+- [ ] File > Print / Ctrl+P opens PDFbin's dialog (not the OS one); page ranges parse: `1-3, 5, 8-`, open ends `-3`, odd/even subsets by Acrobat's counting.
+- [ ] Layouts: Fit to paper, Actual size, Shrink oversized only, Custom scale % — printed/PDF output matches the choice.
+- [ ] Printing a multi-page selection produces the right pages in the right order.
+
+## Build 43 — layers panel completion
+- [ ] Layers panel toolbar: create, rename, delete and lock layers; changes save and reload correctly.
+- [ ] The panel shows the real /Order tree (section header rows, nested layers, visibility/lock state).
+- [ ] "Save visibility as default" persists the current on/off state as the document default.
+- [ ] With a comment selected, its layer-row action puts the comment on that layer.
+
+## Build 44 — layers panel polish
+- [ ] Spot-check the build-43 layer flows end-to-end in a saved-and-reopened file (names, order, visibility, locks survive).
+
+## Build 45 — tiled rendering
+- [ ] Open a very large-format page (raster longest side > 4096 px at fit zoom): tiles appear instead of a single stretched bitmap; scrolling/zooming stays smooth and tiles sharpen.
+- [ ] Memory: flipping between two huge pages doesn't balloon RAM (512 MiB tile budget).
+- [ ] A tall thin page (banner) renders correctly with no seams or offset tiles.
+
+## Build 46 — presenter mode with page transitions
+- [ ] F5/presenter on a document with /Trans: transitions play full-screen (fade, wipe, dissolve, split…); click/Space/Enter advance, Backspace goes back.
+- [ ] A page's /Dur auto-advances after the transition; the pointer hides after ~3 s idle.
+- [ ] Presenter is a no-op (plain zoom) in two-page/columns display, non-zero rotation, or on an oversized raster — no crash.
+- [ ] Preferences > Rendering > "Page transitions" off → presenter hard-cuts instead.
+
+## Build 47 — split view
+- [ ] View > Split with two tabs open halves the window; the right pane shows the next tab and scrolls/zooms (Ctrl+wheel) independently.
+- [ ] Clicking in pane 2 swaps the panes; closing pane 2's tab ends split view.
+- [ ] Split with a single tab shows the toast and changes nothing; presenter refuses to start while split.
+- [ ] Tools (select, annotate) work in the main pane only, never in pane 2.
+
+## Build 48 — Tags panel
+- [ ] View > Tags lists the structure tree with page labels; clicking a row selects it and jumps to its page.
+- [ ] The filter keeps matches plus their ancestors; clearing restores the tree; a no-match filter says so.
+- [ ] Pencil on the selected row opens the edit dialog: changing /S type or /T title applies, Ctrl+Z undoes in one step, and saving persists it.
+- [ ] An untagged document shows the "no tag structure" note.
+
+## Build 49 — print-production dialogs
+- [ ] Print production > Fix hairlines… shows a live count; Fix raises only sub-threshold strokes (default narrower than 0.216 pt, zero-width always) to 0.72 pt; Ctrl+Z restores.
+- [ ] Type 3 glyphs / Pattern strokes switches: off skips them, on fixes them in place.
+- [ ] Print production > Convert colours…: Gray flattens to grayscale, RGB/CMYK round-trip via Ctrl+Z; toast reports the page count.
+- [ ] Print readiness on an RGB-heavy, ink-heavy document lists spot colourants by name and flags >300% total ink coverage.
+
+## Build 50 — XFA packets + 3D models panel
+- [ ] Forms > XFA information on an XFA file lists its packets with sizes; selecting one and Extract saves that packet's XML.
+- [ ] The same dialog on a plain AcroForm file says there is no XFA form; the datasets field names list appears when present.
+- [ ] View > 3D models on a file with a 3D annotation lists page, name, format (U3D/PRC) and size; clicking a row jumps to the page.
+- [ ] The row's save button extracts the model to a .u3d/.prc file that opens as the original model stream.
+- [ ] A document without 3D annotations shows the empty-panel note; the old "3D annotations…" report is gone (menu item now opens this panel).

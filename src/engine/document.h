@@ -1098,10 +1098,20 @@ public:
     struct WizardStep { std::string tool, argument; };
     // Runs a wizard / batch script: one log line per step, failures reported not thrown.
     std::vector<std::string> runWizardSteps(const std::vector<WizardStep>& steps, const std::string& workDir);
-    struct XfaInfo { bool present = false; std::string datasetsXml; std::vector<std::string> fieldNames; };
+    struct XfaInfo { bool present = false; std::string datasetsXml; std::vector<std::string> fieldNames;
+                     std::vector<std::pair<std::string, int64_t>> packets; };   // (name, decoded bytes), build 50
     XfaInfo xfaInfo() const;
-    struct Annot3dInfo { int page = -1; std::string subtype, name; int64_t streamBytes = 0; };
+    // The decoded bytes of xfaInfo().packets[index]: false when the index is
+    // out of range, the stream is unreadable, or it decodes past 256 MiB.
+    bool xfaPacketData(int index, std::string& out) const;
+    struct Annot3dInfo { int page = -1; std::string subtype, name, kind; int64_t streamBytes = 0;
+                         double rect[4] = { 0, 0, 0, 0 }; bool hasRect = false; };
     std::vector<Annot3dInfo> annots3d() const;
+    // The decoded U3D/PRC model bytes of annots3d()[index] (the stream its
+    // /3DD names, 3DRef dictionaries followed; build 50): false when the index
+    // is out of range, the stream is missing, its /Subtype is neither U3D nor
+    // PRC, or it decodes past 256 MiB.
+    bool extractModel3d(int index, std::string& bytes) const;
     // Parses a GitHub latest-release JSON body ("tag_name") - the platform half (HTTP fetch)
     // lives in the shell (WinINet) and pdfbin-cli (curl).
     static std::string latestVersionFromReleaseJson(const std::string& json);

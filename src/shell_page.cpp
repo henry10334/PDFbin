@@ -539,6 +539,7 @@ void Shell::rebuildTabModel(DocumentTab& tab)
     tab.fields = tab.document->fields();
     tab.layers = tab.document->layers();
     tab.tags = tab.document->structureTree();   // the Tags panel (build 48)
+    tab.models3d = tab.document->annots3d();      // the 3D models panel (build 50)
     if (tab.tagSel >= static_cast<int>(tab.tags.size()))
         tab.tagSel = -1;
     tab.sizes.clear();
@@ -1693,7 +1694,8 @@ void Shell::drawRightPanel()
                    : m_rightPanel == RightPanelKind::Bookmarks ? static_cast<int>(tab->outline.size())
                    : m_rightPanel == RightPanelKind::Fields ? static_cast<int>(tab->fields.size())
                    : m_rightPanel == RightPanelKind::Layers ? static_cast<int>(tab->layers.size())
-                   : m_rightPanel == RightPanelKind::Tags ? static_cast<int>(tab->tags.size()) : 0;
+                   : m_rightPanel == RightPanelKind::Tags ? static_cast<int>(tab->tags.size())
+                   : m_rightPanel == RightPanelKind::Models3d ? static_cast<int>(tab->models3d.size()) : 0;
     const D2D_RECT_F title = Ui::rect(m_rightPanelRect.left + 16, m_rightPanelRect.top + 12, w - 64, 26);
     ui.text(panelTitle(m_rightPanel), title, 13.0f, m_theme.text, true);
     if (count > 0) {
@@ -2241,6 +2243,42 @@ void Shell::drawRightPanel()
         }
         if (truncated)
             ui.text(L"\u2026and more (first 1000 shown)", Ui::rect(m_rightPanelRect.left + 12, y + 4, w - 24, 20), 11.5f, m_theme.textSecondary);
+        ui.popClip();
+        break;
+    }
+    case RightPanelKind::Models3d: {
+        // The document's 3D models (build 50; pdfcraft's model3d list): page,
+        // name and format per annotation; a click jumps to the page, the save
+        // button extracts the U3D/PRC stream to a file. MuPDF does not render
+        // 3D, so the page shows the annotation's appearance (if any) as usual.
+        const std::vector<Document::Annot3dInfo>& models = tab->models3d;
+        if (models.empty()) {
+            ui.text(L"No 3D annotations in this document.", Ui::rect(m_rightPanelRect.left + 12, body.top + 2, w - 24, 44), 12.5f, m_theme.textSecondary);
+            break;
+        }
+        const float contentH = 44.0f * static_cast<float>(models.size());
+        m_rightPanelScroll = std::clamp(m_rightPanelScroll, 0.0f, std::max(0.0f, contentH - Ui::height(body)));
+        m_rightPanelScroll -= ui.wheelOver(body);
+        m_rightPanelScroll = std::clamp(m_rightPanelScroll, 0.0f, std::max(0.0f, contentH - Ui::height(body)));
+        ui.pushClip(body);
+        float y = body.top - m_rightPanelScroll;
+        for (int i = 0; i < static_cast<int>(models.size()); ++i) {
+            const Document::Annot3dInfo& m = models[static_cast<size_t>(i)];
+            const D2D_RECT_F row = Ui::rect(m_rightPanelRect.left + 8, y, w - 16, 44);
+            if (ui.listRow(("mdl:" + std::to_string(i)).c_str(), row, false))
+                goToPage(m.page);
+            const std::wstring title = m.name.empty() ? L"3D model" : util::fromUtf8(m.name);
+            ui.text(title.c_str(), Ui::rect(row.left + 6, row.top + 3, Ui::width(row) - 44, 18), 13.0f, m_theme.text);
+            std::wstring sub = util::format(L"Page %d", m.page + 1);
+            if (!m.kind.empty())
+                sub += std::wstring(L" \u00B7 ") + util::fromUtf8(m.kind);
+            sub += util::format(L" \u00B7 %lld KB", static_cast<long long>(m.streamBytes / 1024));
+            ui.text(sub.c_str(), Ui::rect(row.left + 6, row.top + 22, Ui::width(row) - 44, 16), 11.5f, m_theme.textSecondary);
+            const D2D_RECT_F saveBtn = Ui::rect(row.right - 30, row.top + 9, 24, 26);
+            if (ui.iconButton(("mdlsave" + std::to_string(i)).c_str(), "save", saveBtn, m_theme.textSecondary, false, 13.0f, 3.0f))
+                extractModel3dRow(*tab, i);
+            y += 44.0f;
+        }
         ui.popClip();
         break;
     }
