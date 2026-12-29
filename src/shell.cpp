@@ -939,10 +939,18 @@ LRESULT Shell::handleMessage(UINT msg, WPARAM wParam, LPARAM lParam)
         if (wParam != SIZE_MINIMIZED)
             onSize();
         return 0;
-    case WM_PAINT:
+    case WM_PAINT: {
+        // BeginPaint/EndPaint (build 53), not ValidateRect(nullptr): EndPaint
+        // validates only the region captured here, so a repaint queued while a
+        // nested paint was skipped (render() re-entrancy guard) is NOT
+        // validated away - the old pairing silently lost those paints, which
+        // is part of the overlay freeze users reported.
+        PAINTSTRUCT ps{};
+        BeginPaint(m_hwnd, &ps);
         render();
-        ValidateRect(m_hwnd, nullptr);
+        EndPaint(m_hwnd, &ps);
         return 0;
+    }
     case WM_DPICHANGED: {
         m_dpi = static_cast<float>(HIWORD(wParam));
         m_scale = m_dpi / 96.0f;
@@ -1133,6 +1141,16 @@ LRESULT Shell::handleMessage(UINT msg, WPARAM wParam, LPARAM lParam)
         m_captionDragging = false;
         m_paletteDragging = false;
         ReleaseCapture();
+        invalidate();
+        return 0;
+    case WM_CAPTURECHANGED:
+        // Capture taken away without a button-up reaching us (the overlay
+        // child destroyed mid-drag, Alt-Tab, ...): drop the press state
+        // instead of wedging input with m_input.down stuck true (build 53).
+        m_input.down = false;
+        m_captionDragging = false;
+        m_paletteDragging = false;
+        m_draggingPanelSplit = false;
         invalidate();
         return 0;
     case WM_LBUTTONDBLCLK: {

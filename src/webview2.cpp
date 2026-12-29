@@ -152,6 +152,7 @@ struct Popup {
     bool ready = false;  // a navigation completed successfully (build 52)
     EventRegistrationToken navToken{};   // NavigationCompleted registration (build 52)
     bool navTokenSet = false;
+    int mx = -1, my = -1, mw = -1, mh = -1;   // last bounds given to move() (build 53 dedupe)
 };
 
 // The Popup for a live view window, or nullptr when the window is gone (closed while a
@@ -343,15 +344,17 @@ LRESULT CALLBACK popupProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
             p->dead = true;
             if (p->navTokenSet && p->web)
                 p->web->remove_NavigationCompleted(p->navToken);
-            // Documented order (build 51): Close the controller first, then
-            // release both interfaces - not the web view out from under it.
-            if (p->controller) {
-                ICoreWebView2Controller* c = p->controller;
-                p->controller = nullptr;
-                c->Close();
-                c->Release();
-            }
+            // Release-only teardown (build 53): ICoreWebView2Controller::Close()
+            // BLOCKS this UI thread until the browser process acknowledges -
+            // with a wedged browser (the blank-overlay case) that wait is the
+            // freeze users reported, and the loader's state afterwards is how
+            // the crash followed. Releasing the last references instead lets
+            // the browser process exit on its own as its pipes close, with no
+            // acknowledgement wait on our thread. (It may linger a few seconds;
+            // if a reopen races that, env creation fails busy and the shell
+            // gracefully shows its browser panel.)
             if (p->web) { p->web->Release(); p->web = nullptr; }
+            if (p->controller) { p->controller->Release(); p->controller = nullptr; }
             delete p;
         }
         return 0;
@@ -399,17 +402,27 @@ bool startEnvironment(HWND hwnd)
     PFNCreateEnvWithOptions createEnv = loaderCreateEnv();
     if (!createEnv)
         return false;
-    // A hung GPU process is a classic cause of a forever-blank WebView2 (certain
-    // drivers/virtual machines); software rendering sidesteps that whole class.
-    // The runtime reads this variable when the browser process launches, so set
-    // it once - only when the user has not set their own - and leave it in place
-    // for the process (it only affects this app's WebView2 launches).
+    // Browser-process flags via the documented WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS
+    // variable (read when the browser process launches; set once for the process,
+    // appended to any value the user already set rather than clobbering it):
+    //   --disable-gpu: a hung GPU process is a classic forever-blank WebView2.
+    //   --disable-blink-features=AutomationControlled: avoid bot-detection pages.
+    //   --disable-features=CalculateNativeWinOcclusion: stop Chromium throttling
+    //     rendering when it believes the child window is occluded (flip-model
+    //     parents can trigger exactly that false positive).
     static bool s_argsSet = false;
     if (!s_argsSet) {
         s_argsSet = true;
+        const wchar_t* kFlags = L"--disable-gpu --disable-blink-features=AutomationControlled --disable-features=CalculateNativeWinOcclusion";
         wchar_t existing[512] = {};
-        if (GetEnvironmentVariableW(L"WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", existing, 512) == 0)
-            SetEnvironmentVariableW(L"WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", L"--disable-gpu");
+        const DWORD n = GetEnvironmentVariableW(L"WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", existing, 512);
+        if (n == 0) {
+            SetEnvironmentVariableW(L"WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", kFlags);
+        } else {
+            const std::wstring value(existing, std::min<DWORD>(n, 511));
+            if (value.find(L"--disable-gpu") == std::wstring::npos)
+                SetEnvironmentVariableW(L"WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", (value + L" " + kFlags).c_str());
+        }
     }
     const std::wstring userData = webViewUserDataFolder();
     return SUCCEEDED(createEnv(g_browserDir.empty() ? nullptr : g_browserDir.c_str(),
@@ -449,8 +462,16 @@ HWND showEmbedded(HINSTANCE inst, HWND parent, int x, int y, int w, int h, const
 
 void move(HWND view, int x, int y, int w, int h)
 {
-    if (view && IsWindow(view))
-        SetWindowPos(view, nullptr, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+    if (!view || !IsWindow(view))
+        return;
+    if (Popup* p = popupFor(view)) {
+        if (p->mx == x && p->my == y && p->mw == w && p->mh == h)
+            return;   // unchanged: skip the SetWindowPos + WM_SIZE + put_Bounds round-trip
+        p->mx = x; p->my = y; p->mw = w; p->mh = h;
+    }
+    // No SWP_FRAMECHANGED (build 53): the borderless child needs no frame
+    // recalculation, and forcing it per resize pixel fed a bounds storm.
+    SetWindowPos(view, nullptr, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS);
 }
 
 

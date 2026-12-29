@@ -1,4 +1,4 @@
-# PDFbin smoke checklist (builds 34–52)
+# PDFbin smoke checklist (builds 34–53)
 
 Everything here landed with green CI but has **never run on Windows** — the sandbox
 has no display, so rendering, dialogs and OS integration are unverified until run by
@@ -107,3 +107,9 @@ by the build that introduced them; the PR comments carry the same notes per buil
 - [ ] AI/search overlay: title shows "loading..." then either the results render, or (blocked/slow network, first-run profile creation) it falls back to the "open in your browser" panel within ~30 s instead of staying blank.
 - [ ] Close (X) still works at every stage (loading, loaded, failed) with no freeze.
 - [ ] If it still stays blank past 30 s or falls back unexpectedly: run Sysinternals DebugView, filter "[PDFbin]", and note the last stage logged (environment ready / controller ready / navigation failed: status N) — that status names the cause.
+
+## Build 53 — overlay freeze/crash + still-blank page
+- [ ] AI/search overlay: page either loads results, or falls back to "open in browser" within ~30 s (watchdog) / promptly (failed navigation) — never blank forever, never frozen.
+- [ ] Close (X) at every stage (loading, loaded, failed, after fallback): the app stays responsive, no freeze, no crash; reopening the overlay works.
+- [ ] Resize the app window with the overlay open: no stutter/freeze; the overlay tracks the page area.
+- [ ] If still blank: DebugView [PDFbin] stage lines localise it (environment ready / controller ready / navigation failed: status N) — send those lines.

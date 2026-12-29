@@ -98,7 +98,11 @@ void Shell::layout()
 void Shell::render()
 {
     if (m_rendering)
-        return;   // nested WM_PAINT (a WebView2 COM call pumped messages mid-frame, build 51): skip
+        return;   // nested WM_PAINT (a WebView2 COM call pumped messages mid-frame): skip; BeginPaint/EndPaint keeps the region queued (build 53)
+    struct RenderingGuard {
+        bool& flag;
+        ~RenderingGuard() { flag = false; }
+    } guard{ m_rendering };   // RAII: reset even if drawing throws (build 53)
     m_rendering = true;
     if (m_themeDirty) {
         m_themeDirty = false;
@@ -114,8 +118,7 @@ void Shell::render()
         m_graphics.end();
         m_ui->endFrame();
         m_input.endFrame();
-        m_rendering = false;
-        return;
+        return;   // the RAII guard clears m_rendering
     }
     const HRESULT hr = m_graphics.end();
     if (hr == D2DERR_RECREATE_TARGET) {
@@ -128,7 +131,7 @@ void Shell::render()
     m_graphics.present();
     m_ui->endFrame();
     m_input.endFrame();
-    m_rendering = false;
+    // m_rendering cleared by the RAII guard (build 53)
 }
 
 void Shell::renderError(const std::wstring& message)

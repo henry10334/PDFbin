@@ -3,6 +3,41 @@
 All notable changes to PDFbin, newest first. Every change to the source tree bumps the build
 number in `src/version.h` and adds an entry here (see `docs/VERSIONING.md`).
 
+## 1.0.0 (build 53) - 2026-12-29
+
+### Fixed - overlay freeze/crash on close (second report; external diagnosis verified claim by claim)
+The AI/search overlay still froze then crashed on the X button, and pages still
+never finished loading. An external AI agent's diagnosis was checked against the
+code point by point; the verified defects are fixed here:
+
+- **Lost repaints (freeze)**: WM_PAINT paired render() with ValidateRect(nullptr).
+  A repaint that landed while a WebView2 call was pumping messages was re-entered,
+  skipped by the re-entrancy guard, and then validated away by the handler - gone
+  for good. WM_PAINT now brackets render() with BeginPaint/EndPaint (validates
+  only the captured region), and m_rendering resets via RAII.
+- **Blocking teardown (freeze)**: controller Close() waits for the browser
+  process; with the wedged browser behind the blank overlay that wait froze the
+  UI thread, and the loader's state after it is where the crash followed.
+  Teardown is now Release-only: the process exits on its own when its pipes
+  close, with no acknowledgement wait on our thread.
+- **Wedged input**: capture had no WM_CAPTURECHANGED fallback, so losing capture
+  mid-press (overlay destroyed under a drag) left the press state stuck. The
+  handler now drops it and repaints.
+- **Resize storm**: move() forced SWP_FRAMECHANGED and a bounds round-trip on
+  every resize/layout call. Unchanged rects are now skipped and the frame flag
+  is gone.
+- **Browser flags** (page never loads): the --disable-gpu argument is now always
+  appended (to any user value), joined by AutomationControlled-off and
+  native-occlusion calculation off - the latter stops Chromium throttling a
+  child it wrongly believes is occluded by a flip-model parent.
+
+Not adopted from that report, with reasons: a custom User-Agent (WebView2's
+default already is a genuine Edge UA, so it changes nothing identifiable);
+per-PID profile-folder retry on busy (that failure already degrades to the
+browser panel, it cannot produce a forever-blank view); composition hosting
+(the durable last resort if windowed hosting still misbehaves on a machine -
+untestable here, high regression risk).
+
 ## 1.0.0 (build 52) - 2026-12-29
 
 ### Fixed - web/AI overlay blank white: make the view self-diagnosing
