@@ -3,6 +3,21 @@
 All notable changes to PDFbin, newest first. Every change to the source tree bumps the build
 number in `src/version.h` and adds an entry here (see `docs/VERSIONING.md`).
 
+## 1.0.0 (build 41) - 2026-12-28
+
+### Added - OCR Verify (full): page image, dictionary, region re-recognition
+- **See the page while you correct it**: the verify screen now shows the rendered page on
+  the left with every recognized word boxed, colour-coded by confidence (red below 60%,
+  amber below 85%, neutral trusted). Click a word's box to jump to its editable field; the
+  word list is grouped by line with a preview of each.
+- **Custom dictionary** (pdfcraft's UI-dictionary format, ported): semicolon-separated
+  words in a text field, case-insensitive, persisted in settings. Words in the dictionary
+  show green and count as trusted regardless of raw confidence, and any low-confidence
+  word can be added with one click (+dict on its row).
+- **Re-recognize a region**: drag a rectangle on the page image to re-run OCR on just
+  that area (nearest words are replaced by the fresh recognition). New engine entry
+  `Document::ocrRegionDirect` shares the direct-Tesseract path with full-page OCR.
+
 ## 1.0.0 (build 40) - 2026-12-28
 
 ### Added - annotation move/resize + stamp palette

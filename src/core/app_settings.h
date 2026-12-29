@@ -40,6 +40,9 @@ struct AppSettings {
     // Workspace
     bool toolsPane = true;        // the All tools pane on the left
 
+    // OCR
+    std::wstring ocrDictionary;   // OCR verify custom dictionary (';' separated words)
+
     // Window placement, written by the shell when it closes (only used if rememberWindow)
     int windowX = -1, windowY = -1, windowWidth = 0, windowHeight = 0;
     bool windowMaximized = false;

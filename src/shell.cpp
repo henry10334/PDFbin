@@ -387,6 +387,7 @@ void Shell::loadSettings()
     }
     m_themeChoice = static_cast<ThemeChoice>(m_settings.theme);
     m_accentChoice = static_cast<AccentChoice>(std::clamp(m_settings.accent, 0, kAccentCount - 1));
+    m_ocrDictText = m_settings.ocrDictionary;
     m_railOnRight = m_settings.railOnRight;
     m_toolsPaneOpen = m_settings.toolsPane;
     if (m_settings.defaultPdfHandler)
@@ -398,6 +399,7 @@ void Shell::persistSettings()
     writeRecoveryManifest();   // the open tabs, kept in step with history.ini below
     m_settings.theme = static_cast<int>(m_themeChoice);
     m_settings.accent = static_cast<int>(m_accentChoice);
+    m_settings.ocrDictionary = m_ocrDictText;
     m_settings.railOnRight = m_railOnRight;
     m_settings.toolsPane = m_toolsPaneOpen;
     if (m_hwnd && m_settings.rememberWindow) {

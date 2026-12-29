@@ -10,6 +10,7 @@
 #include <shobjidl.h>
 #include <wininet.h>
 #include <cctype>
+#include <cwctype>
 #include <cstring>
 #include <algorithm>
 #include <cmath>
@@ -216,7 +217,7 @@ void Shell::openDialog(DialogKind kind)
     case DialogKind::BookmarkTitle:  m_dialog.rect = Ui::rect((m_width - 420) * 0.5f, (m_height - 210) * 0.5f, 420, 210); break;
     case DialogKind::AnnotNote:      m_dialog.rect = Ui::rect((m_width - 440) * 0.5f, (m_height - 240) * 0.5f, 440, 240); break;
     case DialogKind::Ocr:            m_dialog.rect = Ui::rect((m_width - 520) * 0.5f, (m_height - 460) * 0.5f, 520, 460); break;
-    case DialogKind::OcrVerify:      m_dialog.rect = Ui::rect((m_width - 600) * 0.5f, (m_height - 620) * 0.5f, 600, 620); break;
+    case DialogKind::OcrVerify:      m_dialog.rect = Ui::rect((m_width - 1020) * 0.5f, (m_height - 660) * 0.5f, 1020, 660); break;
     case DialogKind::Optimize:       m_dialog.rect = Ui::rect((m_width - 420) * 0.5f, (m_height - 240) * 0.5f, 420, 240); break;
     case DialogKind::Protect: {
         const float w = std::min(560.0f, m_width - 40.0f), h = std::min(540.0f, m_height - 40.0f);
@@ -1275,6 +1276,10 @@ void Shell::drawOcrDialog()
 // recognized there with the same settings. Runs only on the active document.
 void Shell::drawOcrVerifyDialog()
 {
+    // OCR verify (full): the page image with per-word boxes colour-coded by confidence
+    // (click a box to edit that word; drag a region to re-recognize just it), a word list
+    // grouped by line, and a custom dictionary that trusts its words regardless of raw
+    // confidence. Corrections are written as the searchable text layer on submit.
     Ui& ui = *m_ui;
     const D2D_RECT_F& r = m_dialog.rect;
     bool closed = false;
@@ -1285,6 +1290,7 @@ void Shell::drawOcrVerifyDialog()
     const int pageCount = tab->document->pageCount();
     if (m_ocrVerifyPage < 0 || m_ocrVerifyPage >= pageCount)
         m_ocrVerifyPage = std::clamp(tab->page, 0, std::max(0, pageCount - 1));
+    const int page = m_ocrVerifyPage;
 
     auto directOptions = [&]() {
         Document::DirectOcrOptions opts;
@@ -1300,38 +1306,79 @@ void Shell::drawOcrVerifyDialog()
             opts.dataDir = util::wideToUtf8(m_ocrDataDir);
         return opts;
     };
-    auto ensurePage = [&](int page) {
-        if (m_ocrVerifyTried.count(page))
+    auto ensurePage = [&](int pg) {
+        if (m_ocrVerifyTried.count(pg))
             return;
-        m_ocrVerifyTried.insert(page);
+        m_ocrVerifyTried.insert(pg);
         const HCURSOR arrow = LoadCursorW(nullptr, IDC_ARROW);
         SetCursor(LoadCursorW(nullptr, IDC_WAIT));
         try {
-            auto words = tab->document->ocrPageDirect(page, directOptions());
+            auto found = tab->document->ocrPageDirect(pg, directOptions());
             std::vector<std::wstring> texts;
-            texts.reserve(words.size());
-            for (const auto& w : words)
+            texts.reserve(found.size());
+            for (const auto& w : found)
                 texts.push_back(util::fromUtf8(w.text));
-            m_ocrReviewWords[page] = std::move(words);
-            m_ocrReviewText[page] = std::move(texts);
+            m_ocrReviewWords[pg] = std::move(found);
+            m_ocrReviewText[pg] = std::move(texts);
         } catch (const std::exception& e) {
             toast(util::fromUtf8(e.what()));
-            m_ocrReviewWords[page] = {};
-            m_ocrReviewText[page] = {};
+            m_ocrReviewWords[pg] = {};
+            m_ocrReviewText[pg] = {};
         }
         SetCursor(arrow);
     };
-    ensurePage(m_ocrVerifyPage);
+    ensurePage(page);
+
+    // The dictionary: ';'-separated words, case-insensitive (pdfcraft's UI dictionary
+    // format). Reparsed only when the text changes.
+    if (m_ocrDictText != m_ocrDictCache) {
+        m_ocrDictCache = m_ocrDictText;
+        m_ocrDictSet.clear();
+        const std::wstring& text = m_ocrDictText;
+        size_t pos = 0;
+        while (m_ocrDictSet.size() < 65536) {
+            const size_t semi = text.find(L';', pos);
+            std::wstring word = text.substr(pos, semi == std::wstring::npos ? std::wstring::npos : semi - pos);
+            const size_t b = word.find_first_not_of(L" \t\r\n");
+            const size_t e = word.find_last_not_of(L" \t\r\n");
+            word = b == std::wstring::npos ? L"" : word.substr(b, e - b + 1);
+            if (!word.empty() && word.size() <= 1024) {
+                for (wchar_t& ch : word)
+                    ch = static_cast<wchar_t>(towlower(ch));
+                m_ocrDictSet.insert(word);
+            }
+            if (semi == std::wstring::npos)
+                break;
+            pos = semi + 1;
+        }
+    }
+    auto inDict = [&](const std::wstring& w) {
+        if (m_ocrDictSet.empty() || w.empty())
+            return false;
+        std::wstring lw = w;
+        for (wchar_t& ch : lw)
+            ch = static_cast<wchar_t>(towlower(ch));
+        return m_ocrDictSet.count(lw) != 0;
+    };
+
+    auto& words = m_ocrReviewWords[page];
+    auto& texts = m_ocrReviewText[page];
+    if (texts.size() != words.size())
+        texts.assign(words.size(), L"");
+
+    int lowCount = 0, trusted = 0;
+    for (size_t i = 0; i < words.size(); ++i) {
+        if (inDict(texts[i]))
+            ++trusted;
+        else if (words[i].confidence < 60.0f)
+            ++lowCount;
+    }
 
     const float x = r.left + 24, w = Ui::width(r) - 48;
     float y = y0;
-    const auto& words = m_ocrReviewWords[m_ocrVerifyPage];
-    int lowCount = 0;
-    for (const auto& wd : words)
-        if (wd.confidence < 60.0f)
-            ++lowCount;
-    ui.text(util::format(L"Page %d of %d \\u00B7 %d word(s) \\u00B7 %d below 60%% confidence. Edit any word; clear a word to drop it.",
-                         m_ocrVerifyPage + 1, pageCount, static_cast<int>(words.size()), lowCount).c_str(),
+    ui.text(util::format(L"Page %d of %d \u00B7 %d word(s) \u00B7 %d below 60%% confidence (%d trusted by the dictionary). "
+                         L"Edit any word or click its box on the image; drag on the image to re-recognize a region.",
+                         page + 1, pageCount, static_cast<int>(words.size()), lowCount, trusted).c_str(),
             Ui::rect(x, y, w, 36), 12.0f, m_theme.textSecondary, false,
             DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, true);
     y += 40.0f;
@@ -1340,57 +1387,235 @@ void Shell::drawOcrVerifyDialog()
     ui.text(L"DPI:", Ui::rect(x + 182, y + 5, 36, 22), 12.5f, m_theme.text);
     ui.textField("ocrvdpi", Ui::rect(x + 220, y, 66, 30), m_dialog.field2, L"300");
     if (ui.textButton("ocrvre", L"Re-recognize page", Ui::rect(x + 298, y, 150, 30), 12.5f, true)) {
-        m_ocrReviewWords.erase(m_ocrVerifyPage);
-        m_ocrReviewText.erase(m_ocrVerifyPage);
-        m_ocrVerifyTried.erase(m_ocrVerifyPage);
+        m_ocrReviewWords.erase(page);
+        m_ocrReviewText.erase(page);
+        m_ocrVerifyTried.erase(page);
         m_ocrVerifyScroll = 0.0f;
-        ensurePage(m_ocrVerifyPage);
+        ensurePage(page);
     }
     y += 38.0f;
     const PrefOption psms[] = { { L"Auto", nullptr }, { L"Auto + orientation", nullptr }, { L"Single block", nullptr },
                                 { L"Sparse text", nullptr }, { L"Single column", nullptr } };
     m_ocrPsm = prefSegmented(ui, m_theme, "ocrvpsm", x, y, w, L"Segmentation",
-                             L"Applies when a page is (re-)recognized", psms, 5, m_ocrPsm);
+                             L"Applies when a page (or region) is (re-)recognized", psms, 5, m_ocrPsm);
     y += 54.0f;
-    if (ui.textButton("ocrvprev", L"\\u25C0 Prev page", Ui::rect(x, y, 120, 30), 12.5f, true) && m_ocrVerifyPage > 0) {
-        --m_ocrVerifyPage;
+    ui.text(L"Dictionary:", Ui::rect(x, y + 5, 86, 22), 12.5f, m_theme.text);
+    ui.textField("ocrvdictt", Ui::rect(x + 90, y, w - 90 - 150, 30), m_ocrDictText, L"Trusted words, separated by ;");
+    ui.text(util::format(L"%d word(s)", static_cast<int>(m_ocrDictSet.size())).c_str(),
+            Ui::rect(r.right - 24 - 140, y + 5, 140, 22), 12.0f, m_theme.textSecondary, false,
+            DWRITE_TEXT_ALIGNMENT_TRAILING);
+    y += 38.0f;
+    if (ui.textButton("ocrvprev", L"\u25C0 Prev page", Ui::rect(x, y, 120, 30), 12.5f, true) && page > 0) {
+        m_ocrVerifyPage = page - 1;
         m_ocrVerifyScroll = 0.0f;
         ensurePage(m_ocrVerifyPage);
+        closeDialog(); openDialog(DialogKind::OcrVerify);   // redraw next frame on the new page
+        return;
     }
-    if (ui.textButton("ocrvnext", L"Next page \\u25B6", Ui::rect(x + 128, y, 120, 30), 12.5f, true) && m_ocrVerifyPage + 1 < pageCount) {
-        ++m_ocrVerifyPage;
+    if (ui.textButton("ocrvnext", L"Next page \u25B6", Ui::rect(x + 128, y, 120, 30), 12.5f, true) && page + 1 < pageCount) {
+        m_ocrVerifyPage = page + 1;
         m_ocrVerifyScroll = 0.0f;
         ensurePage(m_ocrVerifyPage);
+        closeDialog(); openDialog(DialogKind::OcrVerify);
+        return;
     }
-    ui.text(util::format(L"Page %d / %d", m_ocrVerifyPage + 1, pageCount).c_str(),
+    ui.text(util::format(L"Page %d / %d", page + 1, pageCount).c_str(),
             Ui::rect(x + 260, y + 5, 160, 22), 12.5f, m_theme.textSecondary);
     y += 40.0f;
 
     const D2D_RECT_F body = Ui::rect(x, y, w, r.bottom - y - 64.0f);
-    auto& texts = m_ocrReviewText[m_ocrVerifyPage];
-    if (texts.size() != words.size())
-        texts.assign(words.size(), L"");
-    const float rowH = 26.0f;
-    const float contentH = static_cast<float>(words.size()) * rowH;
-    m_ocrVerifyScroll = std::clamp(m_ocrVerifyScroll, 0.0f, std::max(0.0f, contentH - Ui::height(body)));
-    m_ocrVerifyScroll -= ui.wheelOver(body);
-    m_ocrVerifyScroll = std::clamp(m_ocrVerifyScroll, 0.0f, std::max(0.0f, contentH - Ui::height(body)));
-    ui.pushClip(body);
-    float ly = body.top - m_ocrVerifyScroll;
+    const float imgW = w * 0.52f;
+    const D2D_RECT_F imgArea = Ui::rect(body.left, body.top, imgW - 8, Ui::height(body));
+    const D2D_RECT_F listArea = Ui::rect(body.left + imgW + 8, body.top, w - imgW - 16, Ui::height(body));
+
+    // --- page image with confidence boxes ---
+    const PageRect pb = tab->document->pageBounds(page);
+    const float pw = std::max(1.0f, pb.width()), ph = std::max(1.0f, pb.height());
+    const float fit = std::min(Ui::width(imgArea) / pw, Ui::height(imgArea) / ph);
+    const D2D_RECT_F disp = Ui::rect(imgArea.left + (Ui::width(imgArea) - pw * fit) * 0.5f,
+                                     imgArea.top + (Ui::height(imgArea) - ph * fit) * 0.5f, pw * fit, ph * fit);
+    ui.fill(disp, m_theme.paper);
+    {
+        const float ppp = tab->zoom * 96.0f / 72.0f * m_scale * (static_cast<float>(m_settings.renderScale) / 100.0f);
+        if (ID2D1Bitmap1* bmp = m_pages.get(m_graphics.dc(), *tab->document, page, ppp))
+            m_graphics.dc()->DrawBitmap(bmp, &disp, 1.0f, D2D1_INTERPOLATION_MODE_LINEAR, nullptr, nullptr);
+    }
+    ui.stroke(disp, m_theme.border, 1.0f, 0.0f);
+    auto wordScreen = [&](size_t i) {
+        const auto& wd = words[i];
+        return Ui::rect(disp.left + (wd.x0 - pb.x0) * fit, disp.top + (wd.y0 - pb.y0) * fit,
+                        (wd.x1 - wd.x0) * fit, (wd.y1 - wd.y0) * fit);
+    };
+    int focusWord = -1;
     for (size_t i = 0; i < words.size(); ++i) {
-        const float conf = words[i].confidence;
-        const Colour confColor = conf < 60.0f ? rgb(0xC42B1C) : conf < 85.0f ? rgb(0xB7791F) : m_theme.textSecondary;
-        ui.text(util::format(L"%d%%", static_cast<int>(conf + 0.5f)).c_str(),
-                Ui::rect(body.left + 2, ly + 4, 52, 20), 12.0f, confColor);
-        ui.textField(("ocrvw" + std::to_string(i)).c_str(),
-                     Ui::rect(body.left + 60, ly + 1, Ui::width(body) - 64, rowH - 2), texts[i], L"");
-        ly += rowH;
+        if (ui.isFocused(("ocrvw" + std::to_string(i)).c_str())) {
+            focusWord = static_cast<int>(i);
+            break;
+        }
+    }
+    ui.pushClip(disp);
+    for (size_t i = 0; i < words.size(); ++i) {
+        const D2D_RECT_F wr = wordScreen(i);
+        if (static_cast<int>(i) == focusWord) {
+            ui.stroke(wr, m_theme.accent, 2.0f, 0.0f);
+        } else {
+            const float conf = words[i].confidence;
+            const Colour box = inDict(texts[i]) ? rgb(0x2B8A3E)
+                               : conf < 60.0f    ? rgb(0xC42B1C)
+                               : conf < 85.0f    ? rgb(0xB7791F)
+                                                 : m_theme.border;
+            ui.stroke(wr, box, 1.0f, 0.0f);
+        }
+    }
+    ui.popClip();
+    ui.text(L"Drag to re-recognize a region \u00B7 click a box to edit its word",
+            Ui::rect(imgArea.left, imgArea.bottom - 20, Ui::width(imgArea), 18), 11.0f, m_theme.textSecondary);
+
+    // Region drag / box click on the image.
+    if (ui.pressedOn("ocrvimg", disp)) {
+        m_ocrRegionDrag = true;
+        m_ocrRegionSX = m_ocrRegionEX = m_input.x;
+        m_ocrRegionSY = m_ocrRegionEY = m_input.y;
+    }
+    if (m_ocrRegionDrag && m_input.down) {
+        m_ocrRegionEX = m_input.x;
+        m_ocrRegionEY = m_input.y;
+        const D2D_RECT_F rr = Ui::rect(std::min(m_ocrRegionSX, m_ocrRegionEX), std::min(m_ocrRegionSY, m_ocrRegionEY),
+                                       std::fabs(m_ocrRegionEX - m_ocrRegionSX), std::fabs(m_ocrRegionEY - m_ocrRegionSY));
+        ui.stroke(rr, m_theme.accent, 1.5f, 0.0f);
+    }
+    if (m_ocrRegionDrag && !m_input.down) {
+        m_ocrRegionDrag = false;
+        const float dw = std::fabs(m_ocrRegionEX - m_ocrRegionSX), dh = std::fabs(m_ocrRegionEY - m_ocrRegionSY);
+        if (std::max(dw, dh) < 5.0f) {
+            for (size_t i = words.size(); i-- > 0;) {
+                const D2D_RECT_F wr = wordScreen(i);
+                if (m_ocrRegionSX >= wr.left && m_ocrRegionSX <= wr.right &&
+                    m_ocrRegionSY >= wr.top && m_ocrRegionSY <= wr.bottom) {
+                    ui.focus(("ocrvw" + std::to_string(i)).c_str());
+                    m_ocrPendingWord = static_cast<int>(i);
+                    break;
+                }
+            }
+        } else {
+            const float lx0 = pb.x0 + (std::min(m_ocrRegionSX, m_ocrRegionEX) - disp.left) / fit;
+            const float ly0 = pb.y0 + (std::min(m_ocrRegionSY, m_ocrRegionEY) - disp.top) / fit;
+            const float lx1 = pb.x0 + (std::max(m_ocrRegionSX, m_ocrRegionEX) - disp.left) / fit;
+            const float ly1 = pb.y0 + (std::max(m_ocrRegionSY, m_ocrRegionEY) - disp.top) / fit;
+            const HCURSOR arrow = LoadCursorW(nullptr, IDC_ARROW);
+            SetCursor(LoadCursorW(nullptr, IDC_WAIT));
+            try {
+                std::vector<Document::OcrWord> fresh = tab->document->ocrRegionDirect(page, lx0, ly0, lx1, ly1, directOptions());
+                const int freshCount = static_cast<int>(fresh.size());
+                SetCursor(arrow);
+                // Splice: words intersecting the region make room for the fresh recognition.
+                std::vector<Document::OcrWord> merged;
+                std::vector<std::wstring> mtexts;
+                bool inserted = false;
+                for (size_t i = 0; i < words.size(); ++i) {
+                    const Document::OcrWord& wd = words[i];
+                    if (wd.x1 > lx0 && wd.x0 < lx1 && wd.y1 > ly0 && wd.y0 < ly1) {
+                        if (!inserted) {
+                            for (auto& fw : fresh) {
+                                mtexts.push_back(util::fromUtf8(fw.text));
+                                merged.push_back(std::move(fw));
+                            }
+                            inserted = true;
+                        }
+                        continue;
+                    }
+                    merged.push_back(wd);
+                    mtexts.push_back(texts[i]);
+                }
+                if (!inserted) {
+                    for (auto& fw : fresh) {
+                        mtexts.push_back(util::fromUtf8(fw.text));
+                        merged.push_back(std::move(fw));
+                    }
+                }
+                m_ocrReviewWords[page] = std::move(merged);
+                m_ocrReviewText[page] = std::move(mtexts);
+                toast(util::format(L"Region re-recognized: %d word(s).", freshCount).c_str());
+            } catch (const std::exception& e) {
+                SetCursor(arrow);
+                toast(util::fromUtf8(e.what()));
+            }
+        }
+    }
+
+    // --- word list, grouped by line ---
+    std::vector<std::pair<size_t, size_t>> groups;
+    for (size_t i = 0; i < words.size();) {
+        size_t j = i + 1;
+        float bandMin = words[i].y0, bandMax = words[i].y1;
+        while (j < words.size()) {
+            const float cy = (words[j].y0 + words[j].y1) * 0.5f;
+            if (cy < bandMin - 2.0f || cy > bandMax + 2.0f)
+                break;
+            bandMin = std::min(bandMin, words[j].y0);
+            bandMax = std::max(bandMax, words[j].y1);
+            ++j;
+        }
+        groups.push_back({ i, j });
+        i = j;
+    }
+    const float rowH = 26.0f, headH = 20.0f;
+    float contentH = 0.0f;
+    std::vector<float> rowTop(words.size(), 0.0f);
+    for (const auto& g : groups) {
+        for (size_t i = g.first; i < g.second; ++i)
+            rowTop[i] = contentH + headH + static_cast<float>(i - g.first) * rowH;
+        contentH += headH + static_cast<float>(g.second - g.first) * rowH;
+    }
+    if (m_ocrPendingWord >= 0 && m_ocrPendingWord < static_cast<int>(words.size())) {
+        m_ocrVerifyScroll = std::clamp(rowTop[static_cast<size_t>(m_ocrPendingWord)] - Ui::height(listArea) * 0.4f,
+                                       0.0f, std::max(0.0f, contentH - Ui::height(listArea)));
+        m_ocrPendingWord = -1;
+    }
+    m_ocrVerifyScroll = std::clamp(m_ocrVerifyScroll, 0.0f, std::max(0.0f, contentH - Ui::height(listArea)));
+    m_ocrVerifyScroll -= ui.wheelOver(listArea);
+    m_ocrVerifyScroll = std::clamp(m_ocrVerifyScroll, 0.0f, std::max(0.0f, contentH - Ui::height(listArea)));
+    ui.pushClip(listArea);
+    float ly = listArea.top - m_ocrVerifyScroll;
+    int lineNo = 0;
+    for (const auto& g : groups) {
+        ++lineNo;
+        std::wstring preview;
+        for (size_t i = g.first; i < g.second && preview.size() < 90; ++i) {
+            if (!preview.empty())
+                preview += L" ";
+            preview += texts[i];
+        }
+        ui.text((L"Line " + std::to_wstring(lineNo) + L": " + preview).c_str(),
+                Ui::rect(listArea.left + 2, ly + 2, Ui::width(listArea) - 4, 18), 11.0f, m_theme.textSecondary);
+        ly += headH;
+        for (size_t i = g.first; i < g.second; ++i) {
+            const float conf = words[i].confidence;
+            const bool dict = inDict(texts[i]);
+            const Colour confColor = dict ? rgb(0x2B8A3E)
+                                 : conf < 60.0f ? rgb(0xC42B1C)
+                                 : conf < 85.0f ? rgb(0xB7791F)
+                                                : m_theme.textSecondary;
+            ui.text(util::format(L"%d%%", static_cast<int>(conf + 0.5f)).c_str(),
+                    Ui::rect(listArea.left + 6, ly + 4, 44, 20), 12.0f, confColor);
+            const bool showDict = !dict && conf < 85.0f && !texts[i].empty();
+            const float nameW = Ui::width(listArea) - 64.0f - (showDict ? 34.0f : 4.0f);
+            ui.textField(("ocrvw" + std::to_string(i)).c_str(),
+                         Ui::rect(listArea.left + 54, ly + 1, nameW, rowH - 2), texts[i], L"");
+            if (showDict && ui.textButton(("ocrvdict" + std::to_string(i)).c_str(), L"+dict",
+                                          Ui::rect(listArea.left + 54 + nameW + 4, ly + 3, 30, rowH - 6), 10.5f, true)) {
+                if (!m_ocrDictText.empty())
+                    m_ocrDictText += L"; ";
+                m_ocrDictText += texts[i];
+            }
+            ly += rowH;
+        }
     }
     if (words.empty())
-        ui.text(L"No words recognized on this page.", Ui::rect(body.left, body.top + 4, Ui::width(body), 22),
+        ui.text(L"No words recognized on this page.", Ui::rect(listArea.left, listArea.top + 4, Ui::width(listArea), 22),
                 12.5f, m_theme.textSecondary);
     ui.popClip();
-    ui.endScroll(body, contentH, m_ocrVerifyScroll);
+    ui.endScroll(listArea, contentH, m_ocrVerifyScroll);
 
     const int button = dialogButtons(ui, m_theme, r, L"Create searchable PDF", L"Close");
     if (button == 2) { closeDialog(); return; }
@@ -1399,8 +1624,9 @@ void Shell::drawOcrVerifyDialog()
         // (empty-text words dropped) to the direct engine; unvisited pages are recognized
         // there with the same settings.
         auto& curWords = m_ocrReviewWords[m_ocrVerifyPage];
-        for (size_t i = 0; i < curWords.size() && i < texts.size(); ++i)
-            curWords[i].text = util::wideToUtf8(texts[i]);
+        auto& curTexts = m_ocrReviewText[m_ocrVerifyPage];
+        for (size_t i = 0; i < curWords.size() && i < curTexts.size(); ++i)
+            curWords[i].text = util::wideToUtf8(curTexts[i]);
         std::map<int, std::vector<Document::OcrWord>> reviewed;
         for (const auto& kv : m_ocrReviewWords) {
             std::vector<Document::OcrWord> kept;

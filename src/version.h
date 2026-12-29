@@ -7,8 +7,8 @@
 #define PDFBIN_VERSION_MAJOR 1
 #define PDFBIN_VERSION_MINOR 0
 #define PDFBIN_VERSION_PATCH 0
-#define PDFBIN_VERSION_BUILD  40
+#define PDFBIN_VERSION_BUILD  41
 
 #define PDFBIN_VERSION_STRING      "1.0.0"    // major.minor.patch
-#define PDFBIN_VERSION_FULL_STRING "1.0.0.40"  // major.minor.patch.build
+#define PDFBIN_VERSION_FULL_STRING "1.0.0.41"  // major.minor.patch.build
 #define PDFBIN_PRODUCT_NAME        "PDFbin"

@@ -809,6 +809,10 @@ public:
     // Recognizes one page with the direct engine (no edit). Throws when no language data
     // is found or Tesseract cannot initialise.
     std::vector<OcrWord> ocrPageDirect(int page, const DirectOcrOptions& options) const;
+    // Recognizes one rectangle of a page (page points, same space as ocrPageDirect's words)
+    // with the direct engine, for the OCR Verify screen's region re-recognition. Words come
+    // back in the same page coordinates (offsets applied).
+    std::vector<OcrWord> ocrRegionDirect(int page, float x0, float y0, float x1, float y1, const DirectOcrOptions& options) const;
     // Builds a searchable copy with the direct engine: each page is rendered, recognized
     // and written back with an invisible text layer. `reviewed` (0-based page -> words)
     // replaces recognition for those pages (the OCR Verify screen's corrections).

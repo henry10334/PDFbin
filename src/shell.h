@@ -658,6 +658,12 @@ private:
     std::set<int> m_ocrVerifyTried;                        // OCR verify: pages already attempted
     int m_ocrVerifyPage = -1;                              // OCR verify: page being reviewed
     float m_ocrVerifyScroll = 0.0f;
+    std::wstring m_ocrDictText;                          // OCR verify dictionary (';' separated, persisted)
+    std::wstring m_ocrDictCache;                         // last parsed text of m_ocrDictText
+    std::set<std::wstring> m_ocrDictSet;                 // parsed dictionary (lower-cased words)
+    bool m_ocrRegionDrag = false;                        // dragging a region on the verify page image
+    float m_ocrRegionSX = 0, m_ocrRegionSY = 0, m_ocrRegionEX = 0, m_ocrRegionEY = 0;   // screen points
+    int m_ocrPendingWord = -1;                           // word to scroll into view (image box click)
     bool m_ocrMultiple = false;
     std::vector<std::wstring> m_ocrFiles;
 

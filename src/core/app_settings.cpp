@@ -47,6 +47,8 @@ void AppSettings::load(const Settings& store)
 
     toolsPane = store.flag("Workspace", "ToolsPane", d.toolsPane);
 
+    ocrDictionary = store.text("Ocr", "Dictionary", d.ocrDictionary);
+
     windowX = store.integer("Window", "X", d.windowX);
     windowY = store.integer("Window", "Y", d.windowY);
     windowWidth = store.integer("Window", "Width", d.windowWidth);
@@ -83,6 +85,8 @@ void AppSettings::save(Settings& store) const
     store.setInteger("Rendering", "CacheMiB", cacheMiB);
 
     store.setFlag("Workspace", "ToolsPane", toolsPane);
+
+    store.setText("Ocr", "Dictionary", ocrDictionary);
 
     store.setInteger("Window", "X", windowX);
     store.setInteger("Window", "Y", windowY);

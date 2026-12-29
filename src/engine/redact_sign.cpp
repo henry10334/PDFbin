@@ -1139,9 +1139,11 @@ fz_pixmap* renderOcrPage(fz_context* ctx, pdf_document* doc, int page, int dpi, 
 
 // Recognizes an already-rendered page image. Words come back in page points (72/dpi per
 // pixel) with Tesseract's confidence (0..100, -1 reported as 0).
-std::vector<Document::OcrWord> recognizeOcrPixmap(fz_pixmap* pix, int dpi, TessBaseAPI* api)
+std::vector<uint8_t> pixmapToGray(fz_pixmap* pix, int& wOut, int& hOut)
 {
     const int w = pix->w, h = pix->h;
+    wOut = w;
+    hOut = h;
     const int comps = pix->alpha ? pix->n - 1 : pix->n;
     std::vector<uint8_t> gray(static_cast<size_t>(w) * static_cast<size_t>(h));
     for (int y = 0; y < h; ++y) {
@@ -1153,7 +1155,16 @@ std::vector<Document::OcrWord> recognizeOcrPixmap(fz_pixmap* pix, int dpi, TessB
                                 : static_cast<uint8_t>((p[0] * 77 + p[1] * 150 + p[2] * 29) >> 8);
         }
     }
-    TessBaseAPISetImage(api, gray.data(), w, h, 1, w);
+    return gray;
+}
+
+// Recognizes a grayscale image (1 byte/pixel, `stride` bytes per row from `data`). Words
+// come back in page points (72/dpi per pixel) offset by (offX, offY) - the sub-image's
+// origin within the full page, for region recognition.
+std::vector<Document::OcrWord> recognizeOcrGray(const uint8_t* data, int w, int h, int stride, int dpi,
+                                                TessBaseAPI* api, float offX, float offY)
+{
+    TessBaseAPISetImage(api, data, w, h, 1, stride);
     std::vector<Document::OcrWord> words;
     TessResultIterator* it = TessBaseAPIGetIterator(api);
     if (!it)
@@ -1179,10 +1190,10 @@ std::vector<Document::OcrWord> recognizeOcrPixmap(fz_pixmap* pix, int dpi, TessB
         if (!TessPageIteratorBoundingBox(pageIt, RIL_WORD, &x0, &y0, &x1, &y1))
             continue;
         Document::OcrWord word;
-        word.x0 = static_cast<float>(x0) * scale;
-        word.y0 = static_cast<float>(y0) * scale;
-        word.x1 = static_cast<float>(x1) * scale;
-        word.y1 = static_cast<float>(y1) * scale;
+        word.x0 = static_cast<float>(x0) * scale + offX;
+        word.y0 = static_cast<float>(y0) * scale + offY;
+        word.x1 = static_cast<float>(x1) * scale + offX;
+        word.y1 = static_cast<float>(y1) * scale + offY;
         const float conf = TessResultIteratorConfidence(it, RIL_WORD);
         word.confidence = conf < 0.0f ? 0.0f : conf;
         word.text = trimmed;
@@ -1200,6 +1211,13 @@ std::vector<Document::OcrWord> recognizeOcrPixmap(fz_pixmap* pix, int dpi, TessB
     } while (TessPageIteratorNext(pageIt, RIL_WORD));
     TessResultIteratorDelete(it);
     return words;
+}
+
+std::vector<Document::OcrWord> recognizeOcrPixmap(fz_pixmap* pix, int dpi, TessBaseAPI* api)
+{
+    int w = 0, h = 0;
+    const std::vector<uint8_t> gray = pixmapToGray(pix, w, h);
+    return recognizeOcrGray(gray.data(), w, h, w, dpi, api, 0.0f, 0.0f);
 }
 
 // One OCR output page: the rendered page as a full-bleed image with the words written over
@@ -1269,6 +1287,38 @@ std::vector<Document::OcrWord> Document::ocrPageDirect(int page, const DirectOcr
     fz_pixmap* pix = renderOcrPage(ctx, doc, page, options.dpi, bound);
     mupdf::Owner<fz_pixmap, fz_drop_pixmap> pixOwner(ctx, pix);
     return recognizeOcrPixmap(pix, options.dpi, tess.api);
+}
+
+std::vector<Document::OcrWord> Document::ocrRegionDirect(int page, float x0, float y0, float x1, float y1,
+                                                         const DirectOcrOptions& options) const
+{
+    if (!isOpen())
+        fail("no document is open");
+    if (page < 0 || page >= pageCount())
+        fail("the page does not exist");
+    if (options.dpi < 72 || options.dpi > 1200)
+        fail("invalid resolution");
+    if (options.pageSegMode < 0 || options.pageSegMode > 12)
+        fail("invalid segmentation mode");
+    fz_context* ctx = ctxOf(*m_impl);
+    pdf_document* doc = docOf(*m_impl);
+    TessApi tess;
+    initDirectTess(tess, options);
+    fz_rect bound;
+    fz_pixmap* pix = renderOcrPage(ctx, doc, page, options.dpi, bound);
+    mupdf::Owner<fz_pixmap, fz_drop_pixmap> pixOwner(ctx, pix);
+    int w = 0, h = 0;
+    const std::vector<uint8_t> gray = pixmapToGray(pix, w, h);
+    const float scale = static_cast<float>(options.dpi) / 72.0f;
+    const int px0 = std::clamp(static_cast<int>(std::floor(std::min(x0, x1) * scale)), 0, std::max(0, w - 1));
+    const int py0 = std::clamp(static_cast<int>(std::floor(std::min(y0, y1) * scale)), 0, std::max(0, h - 1));
+    const int px1 = std::clamp(static_cast<int>(std::ceil(std::max(x0, x1) * scale)), px0, w);
+    const int py1 = std::clamp(static_cast<int>(std::ceil(std::max(y0, y1) * scale)), py0, h);
+    if (px1 - px0 < 8 || py1 - py0 < 8)
+        return {};
+    const uint8_t* sub = gray.data() + static_cast<size_t>(py0) * static_cast<size_t>(w) + static_cast<size_t>(px0);
+    return recognizeOcrGray(sub, px1 - px0, py1 - py0, w, options.dpi, tess.api,
+                            static_cast<float>(px0) / scale, static_cast<float>(py0) / scale);
 }
 
 std::unique_ptr<Document> Document::ocrDocumentDirect(const DirectOcrOptions& options,
