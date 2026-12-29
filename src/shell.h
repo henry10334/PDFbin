@@ -252,7 +252,11 @@ private:
     std::string documentText(const DocumentTab& tab) const;
     void copySelection();
     void selectAllText();
-    void printDocument();
+    // Print dialog v2 (build 42): our dialog collects range/layout/subset, then the OS
+    // dialog picks printer/paper/copies/duplex; execution honours Fit/Actual/Shrink/Custom
+    // or imposed sheets (2-up, 4-up, booklet via the engine's impose()).
+    void printPages(const std::vector<int>& pages, int layout, int scalePct);
+    void drawPrintDialog();                              // File > Print (range + layout)
     void openLink(const LinkInfo& link);
     // The floating mini-menu over a text selection (highlight / underline / strikethrough /
     // copy / web+AI search / dictionary / edit text) and its actions.
@@ -529,7 +533,7 @@ private:
 
     // ---- dialogs ------------------------------------------------------------------
     enum class DialogKind : uint8_t { None, About, Preferences, Properties, Password, Shortcuts, UnsavedChanges, RevertConfirm, EditTextLine, AddText, HeaderFooter, Watermark, Background, Bates, WordCount, PageNumber, BookmarkTitle, AnnotNote, Ocr,
-                                      Optimize, Protect, UnlockOwner, RecentFiles, ExtractPages, SplitPages, PagesMove, RotatePages, PageBoxes, PageProperties, FieldAdd, FieldProps, CalcOrder, FormData, Sign, SignStamp, SignClear, JavaScript, DocScripts, ActionWizard, InitialView, Report, MeasureScale, ReadingOptions, SetAltText, AddLink, StampName, AnnotProps, AttachmentDesc, NewTextDoc, FillText, PrinterMarksD, RedactOptionsD, RecolorText, FromImagesOpt, OcrVerify };
+                                      Optimize, Protect, UnlockOwner, RecentFiles, ExtractPages, SplitPages, PagesMove, RotatePages, PageBoxes, PageProperties, FieldAdd, FieldProps, CalcOrder, FormData, Sign, SignStamp, SignClear, JavaScript, DocScripts, ActionWizard, InitialView, Report, MeasureScale, ReadingOptions, SetAltText, AddLink, StampName, AnnotProps, AttachmentDesc, NewTextDoc, FillText, PrinterMarksD, RedactOptionsD, RecolorText, FromImagesOpt, OcrVerify, Print };
     struct Dialog {
         DialogKind kind = DialogKind::None;
         D2D_RECT_F rect{};
@@ -664,6 +668,13 @@ private:
     bool m_ocrRegionDrag = false;                        // dragging a region on the verify page image
     float m_ocrRegionSX = 0, m_ocrRegionSY = 0, m_ocrRegionEX = 0, m_ocrRegionEY = 0;   // screen points
     int m_ocrPendingWord = -1;                           // word to scroll into view (image box click)
+    int m_printLayout = 0;                               // Print: 0 fit, 1 actual, 2 shrink, 3 custom %, 4 = 2-up, 5 = 4-up, 6 booklet
+    int m_printSubset = 0;                               // Print: 0 all, 1 odd, 2 even (by page number)
+    bool m_printReverse = false;                         // Print: reverse page order
+    std::map<std::wstring, int> m_printLabelIndex;       // Print: page label -> first page index (cached)
+    size_t m_printLabelLongest = 0;                      // Print: longest label (lookup guard)
+    const Document* m_printLabelsDoc = nullptr;          // Print: labels cached for this document...
+    int m_printLabelsCount = -1;                         // ...at this page count
     bool m_ocrMultiple = false;
     std::vector<std::wstring> m_ocrFiles;
 

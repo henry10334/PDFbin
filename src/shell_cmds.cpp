@@ -218,6 +218,7 @@ void Shell::openDialog(DialogKind kind)
     case DialogKind::AnnotNote:      m_dialog.rect = Ui::rect((m_width - 440) * 0.5f, (m_height - 240) * 0.5f, 440, 240); break;
     case DialogKind::Ocr:            m_dialog.rect = Ui::rect((m_width - 520) * 0.5f, (m_height - 460) * 0.5f, 520, 460); break;
     case DialogKind::OcrVerify:      m_dialog.rect = Ui::rect((m_width - 1020) * 0.5f, (m_height - 660) * 0.5f, 1020, 660); break;
+    case DialogKind::Print:          m_dialog.rect = Ui::rect((m_width - 520) * 0.5f, (m_height - 500) * 0.5f, 520, 500); break;
     case DialogKind::Optimize:       m_dialog.rect = Ui::rect((m_width - 420) * 0.5f, (m_height - 240) * 0.5f, 420, 240); break;
     case DialogKind::Protect: {
         const float w = std::min(560.0f, m_width - 40.0f), h = std::min(540.0f, m_height - 40.0f);
@@ -312,6 +313,7 @@ void Shell::drawDialogs()
     case DialogKind::AnnotNote:      drawAnnotNoteDialog(); break;
     case DialogKind::Ocr:            drawOcrDialog(); break;
     case DialogKind::OcrVerify:      drawOcrVerifyDialog(); break;
+    case DialogKind::Print:          drawPrintDialog(); break;
     case DialogKind::Optimize:       drawOptimizeDialog(); break;
     case DialogKind::Protect:        drawProtectDialog(); break;
     case DialogKind::UnlockOwner:    drawUnlockOwnerDialog(); break;
@@ -5205,9 +5207,17 @@ void Shell::runCommand(CommandId command)
     case CommandId::EditCopy:
         copySelection();
         break;
-    case CommandId::FilePrint:
-        printDocument();
+    case CommandId::FilePrint: {
+        DocumentTab* tab = activeTab();
+        if (!tab || !tab->document || !tab->document->isOpen() || tab->document->pageCount() == 0) {
+            toast(L"Open a document to print it.");
+            break;
+        }
+        openDialog(DialogKind::Print);
+        m_dialog.field1 = util::format(L"1-%d", tab->document->pageCount());
+        m_dialog.field2 = L"100";
         break;
+    }
     case CommandId::ToolHand:
         m_tool = Tool::Hand;
         break;
@@ -6709,22 +6719,347 @@ void Shell::openLink(const LinkInfo& link)
         toast(L"That link could not be opened.");
 }
 
-void Shell::printDocument()
+namespace {
+
+std::wstring trimPrintWide(const std::wstring& s)
+{
+    const size_t b = s.find_first_not_of(L" \t\r\n");
+    if (b == std::wstring::npos)
+        return {};
+    const size_t e = s.find_last_not_of(L" \t\r\n");
+    return s.substr(b, e - b + 1);
+}
+
+// One range token -> 0-based page, or -1 with `error` set. Labels win (first page carrying
+// the label); "(n)" names the page at position n; otherwise a 1-based number. Port of
+// pdfcraft print/src/range.rs page_of().
+int printPageOf(const std::wstring& tokRaw, int count, const std::map<std::wstring, int>& labelIndex,
+                size_t longestLabel, std::wstring& error)
+{
+    const std::wstring t = trimPrintWide(tokRaw);
+    if (t.size() <= longestLabel) {
+        const auto it = labelIndex.find(t);
+        if (it != labelIndex.end())
+            return it->second;
+    }
+    std::wstring number = t;
+    if (number.size() >= 2 && number.front() == L'(' && number.back() == L')')
+        number = trimPrintWide(number.substr(1, number.size() - 2));
+    bool digits = !number.empty();
+    for (wchar_t c : number)
+        digits = digits && c >= L'0' && c <= L'9';
+    if (!digits) {
+        error = util::format(L"\u201C%s\u201D is not a page number or label.", t.c_str());
+        return -1;
+    }
+    long long n = 0;
+    for (wchar_t c : number) {
+        n = n * 10 + (c - L'0');
+        if (n > 1000000000LL)
+            break;
+    }
+    if (n < 1 || n > count) {
+        error = util::format(L"Page %lld is out of range (1\u2013%d).", n, count);
+        return -1;
+    }
+    return static_cast<int>(n - 1);
+}
+
+struct PrintPageSelection {
+    std::vector<int> pages;
+    std::wstring error;                  // non-empty: selection failed, pages unusable
+};
+
+// pdfcraft print select_pages, ported: comma/semicolon tokens, labels and "(n)" positions,
+// "a-b" spans (reversed spans run backwards), open ends ("5-", "-3", "-"), hyphenated-label
+// ranges ("A-1-A-3"), a 100k-page selection cap, then the odd/even subset by page number
+// (first page = 1 = odd) and optional reversal. Empty range text selects all pages.
+PrintPageSelection selectPrintPages(int count, const std::wstring& rangeText,
+                                    const std::map<std::wstring, int>& labelIndex, size_t longestLabel,
+                                    int subset, bool reverse)
+{
+    PrintPageSelection out;
+    if (count <= 0) {
+        out.error = L"The document has no pages.";
+        return out;
+    }
+    auto hasLabel = [&](const std::wstring& t) {
+        return t.size() <= longestLabel && labelIndex.count(t) != 0;
+    };
+    const long long limit = std::max<long long>(count, 100000);
+    long long selected = 0;
+    auto take = [&](int from, int to) {
+        const long long span = from > to ? static_cast<long long>(from) - to : static_cast<long long>(to) - from;
+        selected += span + 1;
+        return selected <= limit;
+    };
+    auto tooMany = [&]() {
+        out.pages.clear();
+        out.error = util::format(L"More than %lld pages selected \u2014 shorten the range.", limit);
+    };
+    auto extendSpan = [&](int from, int to) {
+        if (from <= to) {
+            for (int p = from; p <= to; ++p)
+                out.pages.push_back(p);
+        } else {
+            for (int p = from; p >= to; --p)
+                out.pages.push_back(p);
+        }
+    };
+    const std::wstring trimmed = trimPrintWide(rangeText);
+    if (trimmed.empty()) {
+        for (int p = 0; p < count; ++p)
+            out.pages.push_back(p);
+    } else {
+        size_t start = 0;
+        while (start <= trimmed.size()) {
+            const size_t sep = trimmed.find_first_of(L",;", start);
+            const std::wstring part = trimPrintWide(
+                trimmed.substr(start, sep == std::wstring::npos ? std::wstring::npos : sep - start));
+            if (!part.empty()) {
+                std::wstring error;
+                bool done = false;
+                // Hyphenated-label ranges ("A-1-A-3"): try every '-' split where a side is a
+                // hyphenated label (pdfcraft hyphenated_label_range).
+                if (!hasLabel(part)) {
+                    for (size_t dash = part.find(L'-'); dash != std::wstring::npos; dash = part.find(L'-', dash + 1)) {
+                        const std::wstring first = trimPrintWide(part.substr(0, dash));
+                        const std::wstring last = trimPrintWide(part.substr(dash + 1));
+                        auto hyphenLabel = [&](const std::wstring& t) {
+                            return t.find(L'-') != std::wstring::npos && hasLabel(t);
+                        };
+                        if (!hyphenLabel(first) && !hyphenLabel(last))
+                            continue;
+                        std::wstring e1, e2;
+                        const int from = first.empty() ? 0 : printPageOf(first, count, labelIndex, longestLabel, e1);
+                        const int to = last.empty() ? count - 1 : printPageOf(last, count, labelIndex, longestLabel, e2);
+                        if (from >= 0 && to >= 0) {
+                            if (!take(from, to)) {
+                                tooMany();
+                                return out;
+                            }
+                            extendSpan(from, to);
+                            done = true;
+                            break;
+                        }
+                    }
+                }
+                if (!done) {
+                    if (hasLabel(part)) {
+                        if (!take(0, 0)) {
+                            tooMany();
+                            return out;
+                        }
+                        const int p = printPageOf(part, count, labelIndex, longestLabel, error);
+                        if (p < 0) {
+                            out.error = error;
+                            out.pages.clear();
+                            return out;
+                        }
+                        out.pages.push_back(p);
+                    } else {
+                        const size_t dash = part.find(L'-');
+                        if (dash == std::wstring::npos) {
+                            if (!take(0, 0)) {
+                                tooMany();
+                                return out;
+                            }
+                            const int p = printPageOf(part, count, labelIndex, longestLabel, error);
+                            if (p < 0) {
+                                out.error = error;
+                                out.pages.clear();
+                                return out;
+                            }
+                            out.pages.push_back(p);
+                        } else {
+                            const std::wstring a = trimPrintWide(part.substr(0, dash));
+                            const std::wstring b = trimPrintWide(part.substr(dash + 1));
+                            const int from = a.empty() ? 0 : printPageOf(a, count, labelIndex, longestLabel, error);
+                            if (from < 0) {
+                                out.error = error;
+                                out.pages.clear();
+                                return out;
+                            }
+                            const int to = b.empty() ? count - 1 : printPageOf(b, count, labelIndex, longestLabel, error);
+                            if (to < 0) {
+                                out.error = error;
+                                out.pages.clear();
+                                return out;
+                            }
+                            if (!take(from, to)) {
+                                tooMany();
+                                return out;
+                            }
+                            extendSpan(from, to);
+                        }
+                    }
+                }
+            }
+            if (sep == std::wstring::npos)
+                break;
+            start = sep + 1;
+        }
+    }
+    // narrow(): subset by page number, then reverse.
+    std::vector<int> narrowed;
+    narrowed.reserve(out.pages.size());
+    for (int p : out.pages) {
+        if (subset == 1 && p % 2 != 0)
+            continue;
+        if (subset == 2 && p % 2 == 0)
+            continue;
+        narrowed.push_back(p);
+    }
+    if (reverse)
+        std::reverse(narrowed.begin(), narrowed.end());
+    out.pages = std::move(narrowed);
+    if (out.pages.empty())
+        out.error = L"No pages selected.";
+    return out;
+}
+
+} // namespace
+
+void Shell::drawPrintDialog()
+{
+    // Print dialog v2 (build 42): pdfcraft's print model adapted to the Windows driver
+    // dialog - we own the page selection (range text with labels/positions, odd/even
+    // subset, reverse) and the layout (Fit / Actual / Shrink / Custom %, or imposed
+    // 2-up / 4-up / booklet sheets via Document::impose); the system dialog that follows
+    // picks the printer, paper, copies and duplex.
+    Ui& ui = *m_ui;
+    const D2D_RECT_F& r = m_dialog.rect;
+    bool closed = false;
+    const float y0 = dialogHeader(ui, m_theme, r, L"Print", closed);
+    if (closed) { closeDialog(); return; }
+    DocumentTab* tab = activeTab();
+    if (!tab || !tab->document || !tab->document->isOpen()) { closeDialog(); return; }
+    const int count = tab->document->pageCount();
+    if (count == 0) { closeDialog(); return; }
+
+    // Page labels, cached per document (rebuilt when the document or its length changes).
+    if (m_printLabelsDoc != tab->document.get() || m_printLabelsCount != count) {
+        m_printLabelsDoc = tab->document.get();
+        m_printLabelsCount = count;
+        m_printLabelIndex.clear();
+        m_printLabelLongest = 0;
+        for (int i = 0; i < count; ++i) {
+            std::wstring label = util::fromUtf8(tab->document->pageLabel(i));
+            m_printLabelIndex.emplace(label, i);          // first page with a label wins
+            m_printLabelLongest = std::max(m_printLabelLongest, label.size());
+        }
+    }
+
+    const float x = r.left + 24, w = Ui::width(r) - 48;
+    float y = y0 + 4.0f;
+    ui.text(L"Pages to print:", Ui::rect(x, y, w, 20), 12.5f, m_theme.text);
+    y += 22.0f;
+    ui.textField("printrange", Ui::rect(x, y, w, 30), m_dialog.field1, L"All pages");
+    y += 34.0f;
+    ui.text(L"E.g. 1-3, 5, 8- \u2014 page labels (A-1) and positions in (n) work too; empty = all pages.",
+            Ui::rect(x, y, w, 18), 11.0f, m_theme.textSecondary);
+    y += 22.0f;
+    const PrintPageSelection sel = selectPrintPages(count, m_dialog.field1, m_printLabelIndex,
+                                                    m_printLabelLongest, m_printSubset, m_printReverse);
+    int scalePct = 100;
+    swscanf_s(m_dialog.field2.c_str(), L"%d", &scalePct);
+    scalePct = std::clamp(scalePct, 1, 1600);
+    std::wstring summary;
+    if (!sel.error.empty()) {
+        summary = sel.error;
+    } else {
+        const int n = static_cast<int>(sel.pages.size());
+        if (m_printLayout == 4)
+            summary = util::format(L"%d page(s) \u2192 %d sheet(s) at 2-up", n, (n + 1) / 2);
+        else if (m_printLayout == 5)
+            summary = util::format(L"%d page(s) \u2192 %d sheet(s) at 4-up", n, (n + 3) / 4);
+        else if (m_printLayout == 6) {
+            const int padded = ((n + 3) / 4) * 4;
+            summary = util::format(L"%d page(s) \u2192 %d sheet(s) booklet (%d with blanks)", n, padded / 2, padded);
+        } else {
+            summary = util::format(L"%d page(s), one per sheet", n);
+        }
+    }
+    ui.text(summary.c_str(), Ui::rect(x, y, w, 20), 12.0f,
+            sel.error.empty() ? m_theme.textSecondary : rgb(0xC42B1C));
+    y += 26.0f;
+    const PrefOption subsets[] = { { L"All pages", nullptr }, { L"Odd only", nullptr }, { L"Even only", nullptr } };
+    m_printSubset = prefSegmented(ui, m_theme, "printsubset", x, y, w, L"Subset",
+                                  L"Page-number parity of the pages above", subsets, 3, m_printSubset);
+    y += 54.0f;
+    ui.text(L"Print last page first", Ui::rect(x, y + 5, 240, 20), 12.5f, m_theme.text);
+    if (ui.textButton("printrev", m_printReverse ? L"Reverse order: On" : L"Reverse order: Off",
+                      Ui::rect(r.right - 24 - 170, y, 170, 28), 12.0f, true))
+        m_printReverse = !m_printReverse;
+    y += 36.0f;
+    const PrefOption single[] = { { L"Fit", nullptr }, { L"Actual size", nullptr }, { L"Shrink", nullptr }, { L"Custom", nullptr } };
+    const int singleVal = m_printLayout < 4 ? m_printLayout : -1;
+    const int singlePick = prefSegmented(ui, m_theme, "printsingle", x, y, w, L"Single page",
+                                         L"One page per sheet", single, 4, singleVal);
+    if (singlePick >= 0)
+        m_printLayout = singlePick;
+    y += 54.0f;
+    const PrefOption multi[] = { { L"2-up", nullptr }, { L"4-up", nullptr }, { L"Booklet", nullptr } };
+    const int multiVal = m_printLayout >= 4 ? m_printLayout - 4 : -1;
+    const int multiPick = prefSegmented(ui, m_theme, "printmulti", x, y, w, L"Multiple per sheet",
+                                        L"Imposed sheets \u2014 booklet: duplex, flip on short edge", multi, 3, multiVal);
+    if (multiPick >= 0)
+        m_printLayout = multiPick + 4;
+    y += 54.0f;
+    ui.text(L"Custom scale:", Ui::rect(x, y + 5, 110, 22), 12.5f, m_theme.text);
+    ui.textField("printscale", Ui::rect(x + 114, y, 80, 30), m_dialog.field2, L"100");
+    ui.text(L"% of actual size (Custom layout)", Ui::rect(x + 202, y + 5, 280, 22), 11.5f, m_theme.textSecondary);
+    y += 38.0f;
+    ui.text(L"Printer, paper, copies and duplex come from the system dialog that follows.",
+            Ui::rect(x, y, w, 18), 11.0f, m_theme.textSecondary);
+
+    const int button = dialogButtons(ui, m_theme, r, L"Print\u2026", L"Close");
+    if (button == 2) { closeDialog(); return; }
+    if (button == 1) {
+        if (!sel.error.empty()) {
+            toast(sel.error.c_str());
+            return;
+        }
+        const std::vector<int> pages = sel.pages;
+        const int layout = m_printLayout;
+        closeDialog();
+        printPages(pages, layout, scalePct);
+    }
+}
+
+void Shell::printPages(const std::vector<int>& pages, int layout, int scalePct)
 {
     DocumentTab* tab = activeTab();
-    if (!tab || !tab->document || !tab->document->isOpen() || tab->document->pageCount() == 0) {
+    if (!tab || !tab->document || !tab->document->isOpen() || pages.empty()) {
         toast(L"Open a document to print it.");
         return;
     }
-    const int pageCount = tab->document->pageCount();
+    // Imposed layouts (2-up, 4-up, booklet) print generated sheets: extract the selected
+    // pages in print order, then impose (the print-production route).
+    std::unique_ptr<Document> imposed;
+    const Document* source = tab->document.get();
+    std::vector<int> order = pages;
+    const wchar_t* sheetWord = L"page";
+    try {
+        if (layout == 4 || layout == 5 || layout == 6) {
+            auto sub = tab->document->extractPages(pages);
+            imposed = layout == 6 ? sub->impose(2, true) : sub->impose(layout == 4 ? 2 : 4, false);
+            order.clear();
+            for (int i = 0; i < imposed->pageCount(); ++i)
+                order.push_back(i);
+            sheetWord = L"sheet";
+        }
+    } catch (const std::exception& e) {
+        toast(util::fromUtf8(e.what()));
+        return;
+    }
+    if (imposed)
+        source = imposed.get();
+
     PRINTDLGW pd{};
     pd.lStructSize = sizeof(pd);
     pd.hwndOwner = m_hwnd;
-    pd.Flags = PD_ALLPAGES | PD_PAGENUMS | PD_NOSELECTION | PD_USEDEVMODECOPIESANDCOLLATE | PD_RETURNDC;
-    pd.nMinPage = 1;
-    pd.nMaxPage = static_cast<WORD>(pageCount);
-    pd.nFromPage = 1;
-    pd.nToPage = static_cast<WORD>(pageCount);
+    pd.Flags = PD_RETURNDC | PD_NOSELECTION | PD_NOPAGENUMS | PD_USEDEVMODECOPIESANDCOLLATE;
     if (!PrintDlgW(&pd))
         return;                                     // cancelled
     std::wstring printerName;
@@ -6737,11 +7072,6 @@ void Shell::printDocument()
     HDC dc = pd.hDC;
     const int dpi = std::max(GetDeviceCaps(dc, LOGPIXELSX), GetDeviceCaps(dc, LOGPIXELSY));
     const int paperW = GetDeviceCaps(dc, HORZRES), paperH = GetDeviceCaps(dc, VERTRES);   // printable pixels
-    int first = 1, last = pageCount;
-    if ((pd.Flags & PD_PAGENUMS) != 0) {
-        first = std::clamp(static_cast<int>(pd.nFromPage), 1, pageCount);
-        last = std::clamp(static_cast<int>(pd.nToPage), first, pageCount);
-    }
     DOCINFOW info{};
     info.cbSize = sizeof(info);
     info.lpszDocName = tab->title.c_str();
@@ -6752,31 +7082,43 @@ void Shell::printDocument()
         toast(L"The print job could not be started.");
         return;
     }
-    // Render each page at up to 240 dpi, flattened onto white, and centre it on the paper.
-    const double ppp = std::min(dpi, 240) / 72.0;
+    // Render each page at up to 300 dpi, flattened onto white. Placement per layout:
+    // Fit into the printable area, Actual size (100% = page points at printer dpi),
+    // Shrink = fit but never enlarge, Custom = a percentage of actual. Imposed sheets
+    // always fit. Oversized placements centre-crop off the paper edge.
+    const double ppp = std::min(dpi, 300) / 72.0;
+    const double actualScale = static_cast<double>(dpi) / 72.0 / ppp;   // dest px per bitmap px at 100%
     int printed = 0;
-    for (int p = first - 1; p < last; ++p) {
+    for (int p : order) {
         PageBitmap bmp;
         try {
-            bmp = tab->document->renderPage(p, ppp, false);
+            bmp = source->renderPage(p, ppp, false);
         } catch (const std::exception&) {
             continue;
         }
         if (bmp.empty())
             continue;
-        const double scale = std::min(static_cast<double>(paperW) / bmp.width, static_cast<double>(paperH) / bmp.height);
+        const double fitScale = std::min(static_cast<double>(paperW) / bmp.width,
+                                         static_cast<double>(paperH) / bmp.height);
+        double scale = fitScale;
+        if (layout == 1)
+            scale = actualScale;
+        else if (layout == 2)
+            scale = std::min(fitScale, actualScale);
+        else if (layout == 3)
+            scale = actualScale * static_cast<double>(std::clamp(scalePct, 1, 1600)) / 100.0;
         const int w = std::max(1, static_cast<int>(bmp.width * scale)), h = std::max(1, static_cast<int>(bmp.height * scale));
         const int ox = (paperW - w) / 2, oy = (paperH - h) / 2;
         const int rowBytes = (bmp.width * 3 + 3) & ~3;
         std::vector<uint8_t> dib(static_cast<size_t>(rowBytes) * static_cast<size_t>(bmp.height), 0);
-        for (int y = 0; y < bmp.height; ++y) {
-            const uint8_t* src = bmp.pixels.data() + static_cast<size_t>(y) * static_cast<size_t>(bmp.stride);
-            uint8_t* dst = dib.data() + static_cast<size_t>(y) * static_cast<size_t>(rowBytes);
-            for (int x = 0; x < bmp.width; ++x, src += 4, dst += 3) {
-                const uint8_t a = src[3];
-                dst[0] = static_cast<uint8_t>(std::min<int>(255, src[0] + (255 - a)));   // B
-                dst[1] = static_cast<uint8_t>(std::min<int>(255, src[1] + (255 - a)));   // G
-                dst[2] = static_cast<uint8_t>(std::min<int>(255, src[2] + (255 - a)));   // R
+        for (int yy = 0; yy < bmp.height; ++yy) {
+            const uint8_t* srcRow = bmp.pixels.data() + static_cast<size_t>(yy) * static_cast<size_t>(bmp.stride);
+            uint8_t* dst = dib.data() + static_cast<size_t>(yy) * static_cast<size_t>(rowBytes);
+            for (int px = 0; px < bmp.width; ++px, srcRow += 4, dst += 3) {
+                const uint8_t a = srcRow[3];
+                dst[0] = static_cast<uint8_t>(std::min<int>(255, srcRow[0] + (255 - a)));   // B
+                dst[1] = static_cast<uint8_t>(std::min<int>(255, srcRow[1] + (255 - a)));   // G
+                dst[2] = static_cast<uint8_t>(std::min<int>(255, srcRow[2] + (255 - a)));   // R
             }
         }
         BITMAPINFO bmi{};
@@ -6796,7 +7138,7 @@ void Shell::printDocument()
     GlobalFree(pd.hDevMode);
     GlobalFree(pd.hDevNames);
     if (printed > 0)
-        toast(util::format(L"Sent %d page%s to %s.", printed, printed == 1 ? L"" : L"s",
+        toast(util::format(L"Sent %d %s%s to %s.", printed, sheetWord, printed == 1 ? L"" : L"s",
                            printerName.empty() ? L"the printer" : printerName.c_str()));
 }
 

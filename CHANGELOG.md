@@ -3,6 +3,22 @@
 All notable changes to PDFbin, newest first. Every change to the source tree bumps the build
 number in `src/version.h` and adds an entry here (see `docs/VERSIONING.md`).
 
+## 1.0.0 (build 42) - 2026-12-28
+
+### Added - Print dialog v2: ranges, layouts, imposition
+- **Our own Print dialog** (File > Print / Ctrl+P): the page selection is ours now, and the
+  system dialog that follows only picks printer, paper, copies and duplex.
+- **Page ranges** ported from pdfcraft's print range parser: `1-3, 5, 8-`, open ends (`-3`,
+  `-`), reversed spans (`5-2` prints backwards), logical page labels win over numbers
+  (`A-1-A-3`), `(n)` names the page at position n, and a 100k-page selection cap. The
+  dialog validates live and shows "N pages -> M sheets" (or the error) as you type.
+- **Subset & order**: All/Odd/Even by page number (Acrobat's counting: range `2,7-10` +
+  Even prints 2, 8, 10) and a Reverse-order toggle.
+- **Layouts**: Fit to paper, Actual size, Shrink oversized only, or Custom scale % for
+  single pages; **2-up, 4-up and Booklet** impose sheets through the engine (selected
+  pages extracted in print order, then imposed - booklet pads to a multiple of 4 and
+  wants duplex flipped on the short edge). Rendering at up to 300 dpi (was 240).
+
 ## 1.0.0 (build 41) - 2026-12-28
 
 ### Added - OCR Verify (full): page image, dictionary, region re-recognition
