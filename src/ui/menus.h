@@ -84,7 +84,7 @@ enum class CommandId : uint32_t {
     Autotag, TagFields, AccessibilityCheck, UntaggedCount, ReadingOptions, SetAltText, TagsReport,
     // Remaining engine surfaces
     Annots3d, SignClear, PagesMove, InitialViewEdit, FileNewText, BookmarksExport, BookmarksImport,
-    RedactProperties,
+    RedactProperties, ViewThemeBlack,
 };
 
 struct MenuItem {

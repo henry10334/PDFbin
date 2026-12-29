@@ -23,7 +23,7 @@
 namespace pdfbin {
 
 enum class Mode { AllTools, Read, Edit, Convert, Sign };
-enum class ThemeChoice : uint8_t { System, Light, Dark };
+enum class ThemeChoice : uint8_t { System, Light, Dark, Black };
 enum class RightPanelKind : uint8_t { None, Comments, Bookmarks, Pages, Fields, Layers, Attachments, Signatures };
 enum class Tool : uint8_t { Select, Hand, Comment, Draw, Highlight, EditText,
                              DrawRect, DrawOval, DrawLine, DrawArrow, DrawInk, FreeText, RedactMark,
@@ -498,6 +498,7 @@ private:
     bool applyPageEdit(DocumentTab& tab, const char* label, Document::Right right, const std::function<void(Document&)>& fn);
     void applyTheme();
     void setTheme(ThemeChoice choice);
+    void setAccent(ui::AccentChoice choice);
     void cycleTheme() noexcept;
     void setMode(Mode mode);
     void showPanel(RightPanelKind kind);
@@ -561,6 +562,7 @@ private:
     ui::Graphics m_graphics;
     ui::Theme m_theme = ui::Theme::lightTheme();
     ThemeChoice m_themeChoice = ThemeChoice::System;
+    ui::AccentChoice m_accentChoice = ui::AccentChoice::Orange;
     core::AppSettings m_settings;                    // persisted settings (typed)
     std::wstring m_settingsPath;                     // settings.ini: next to PDFbin.exe, else %APPDATA%\PDFbin (empty = none)
     std::wstring m_historyPath;                      // history.ini (open documents, recent files), same folder

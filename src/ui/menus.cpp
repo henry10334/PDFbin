@@ -284,7 +284,7 @@ std::vector<Menu> buildMenus()
         item(L"Full screen mode", CommandId::ViewFullScreen, shortcutFor(CommandId::ViewFullScreen)),
         item(L"Read mode", CommandId::ViewReadMode),
         menu(L"Display theme", { item(L"System", CommandId::ViewThemeSystem), item(L"Light", CommandId::ViewThemeLight),
-                                item(L"Dark", CommandId::ViewThemeDark) }),
+                                item(L"Dark", CommandId::ViewThemeDark), item(L"Black", CommandId::ViewThemeBlack) }),
         sep(),
         menu(L"Tools", { item(L"All tools", CommandId::ViewSidePanel) }),
         item(L"Find tools and commands\u2026", CommandId::ViewPalette, shortcutFor(CommandId::ViewPalette)),

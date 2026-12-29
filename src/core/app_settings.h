@@ -7,7 +7,8 @@ namespace pdfbin::core {
 
 struct AppSettings {
     // Appearance
-    int theme = 0;                // ThemeChoice: 0 = system, 1 = light, 2 = dark
+    int theme = 0;                // ThemeChoice: 0 = system, 1 = light, 2 = dark, 3 = black (OLED)
+    int accent = 0;               // AccentChoice index (ui::kAccentCount values)
     bool railOnRight = true;      // side of the view rail (zoom / view buttons) next to the page
 
     // General

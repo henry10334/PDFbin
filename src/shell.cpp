@@ -386,6 +386,7 @@ void Shell::loadSettings()
         }
     }
     m_themeChoice = static_cast<ThemeChoice>(m_settings.theme);
+    m_accentChoice = static_cast<AccentChoice>(std::clamp(m_settings.accent, 0, kAccentCount - 1));
     m_railOnRight = m_settings.railOnRight;
     m_toolsPaneOpen = m_settings.toolsPane;
     if (m_settings.defaultPdfHandler)
@@ -396,6 +397,7 @@ void Shell::persistSettings()
 {
     writeRecoveryManifest();   // the open tabs, kept in step with history.ini below
     m_settings.theme = static_cast<int>(m_themeChoice);
+    m_settings.accent = static_cast<int>(m_accentChoice);
     m_settings.railOnRight = m_railOnRight;
     m_settings.toolsPane = m_toolsPaneOpen;
     if (m_hwnd && m_settings.rememberWindow) {
@@ -832,8 +834,10 @@ void Shell::onSize()
 void Shell::applyTheme()
 {
     m_systemDark = util::isSystemDarkTheme();
-    const bool dark = m_themeChoice == ThemeChoice::Dark || (m_themeChoice == ThemeChoice::System && m_systemDark);
-    m_theme = dark ? Theme::darkTheme() : Theme::lightTheme();
+    const bool black = m_themeChoice == ThemeChoice::Black;
+    const bool dark = black || m_themeChoice == ThemeChoice::Dark || (m_themeChoice == ThemeChoice::System && m_systemDark);
+    m_theme = black ? Theme::blackTheme() : dark ? Theme::darkTheme() : Theme::lightTheme();
+    m_theme.setAccent(m_accentChoice);
     if (m_hwnd) {
         const BOOL useDark = dark ? TRUE : FALSE;
         DwmSetWindowAttribute(m_hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &useDark, sizeof(useDark));
@@ -844,6 +848,13 @@ void Shell::applyTheme()
 void Shell::setTheme(ThemeChoice choice)
 {
     m_themeChoice = choice;
+    applyTheme();
+    persistSettings();
+}
+
+void Shell::setAccent(AccentChoice choice)
+{
+    m_accentChoice = choice;
     applyTheme();
     persistSettings();
 }
@@ -1129,9 +1140,9 @@ LRESULT Shell::handleMessage(UINT msg, WPARAM wParam, LPARAM lParam)
         // Title bar appearance button: "Appearance settings…" context menu (chrome.rs).
         if (m_ui && m_ui->inside(m_appearanceRect)) {
             std::vector<MenuItem> items;
-            const wchar_t* labels[] = { L"System", L"Light", L"Dark" };
-            const CommandId cmds[] = { CommandId::ViewThemeSystem, CommandId::ViewThemeLight, CommandId::ViewThemeDark };
-            for (int i = 0; i < 3; ++i) {
+            const wchar_t* labels[] = { L"System", L"Light", L"Dark", L"Black" };
+            const CommandId cmds[] = { CommandId::ViewThemeSystem, CommandId::ViewThemeLight, CommandId::ViewThemeDark, CommandId::ViewThemeBlack };
+            for (int i = 0; i < 4; ++i) {
                 MenuItem it;
                 it.label = labels[i];
                 it.command = cmds[i];

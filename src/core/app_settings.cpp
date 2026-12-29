@@ -14,7 +14,8 @@ int clampInt(int value, int low, int high, int fallback) noexcept
 void AppSettings::load(const Settings& store)
 {
     const AppSettings d;
-    theme = clampInt(store.integer("Appearance", "Theme", d.theme), 0, 2, d.theme);
+    theme = clampInt(store.integer("Appearance", "Theme", d.theme), 0, 3, d.theme);
+    accent = clampInt(store.integer("Appearance", "Accent", d.accent), 0, 5, d.accent);
     railOnRight = store.flag("Appearance", "RailOnRight", d.railOnRight);
 
     openInNewTab = store.flag("General", "OpenInNewTab", d.openInNewTab);
@@ -56,6 +57,7 @@ void AppSettings::load(const Settings& store)
 void AppSettings::save(Settings& store) const
 {
     store.setInteger("Appearance", "Theme", theme);
+    store.setInteger("Appearance", "Accent", accent);
     store.setFlag("Appearance", "RailOnRight", railOnRight);
 
     store.setFlag("General", "OpenInNewTab", openInNewTab);

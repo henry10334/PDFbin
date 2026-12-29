@@ -3,6 +3,21 @@
 All notable changes to PDFbin, newest first. Every change to the source tree bumps the build
 number in `src/version.h` and adds an entry here (see `docs/VERSIONING.md`).
 
+## 1.0.0 (build 38) - 2026-12-29
+
+### Added - Black (OLED) theme + selectable accent colours
+- **Black theme**: pure-black (#000000) title bar, panels, canvas and fields with
+  dark-grey borders/hover layers, so nothing but the white pages emits light - made
+  for OLED displays. Available everywhere Light/Dark are: Preferences > Appearance,
+  View > Display theme, the title-bar appearance menu, and the theme cycle command.
+  ("System" still follows the Windows app mode between Light and Dark.)
+- **Accent colour picker** (Preferences > Appearance > Accent colour): Orange (the
+  original brand colour, unchanged), Blue, Violet, Teal, Green, Rose. Each preset has
+  a deeper light-theme and a brighter dark-theme variant; accent-derived surfaces
+  (selected row, banner) are re-tinted from the accent by colour mixing instead of
+  being hard-coded orange shades. The choice persists in settings.ini
+  ([Appearance] Accent) alongside the theme and applies instantly.
+
 ## 1.0.0 (build 37) - 2026-12-29
 
 ### Fixed - Tools pane catalog routing (full-source audit follow-up)

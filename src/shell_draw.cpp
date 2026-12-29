@@ -26,6 +26,7 @@ const char* appearanceIconFor(ThemeChoice choice) noexcept
     case ThemeChoice::System: return "monitor";
     case ThemeChoice::Light:  return "sun";
     case ThemeChoice::Dark:   return "moon";
+    case ThemeChoice::Black:  return "circle";
     }
     return "monitor";
 }

@@ -566,12 +566,33 @@ void Shell::drawPreferencesDialog()
     }
     case 1: {   // Appearance
         y = prefHeading(ui, m_theme, bx, y, bw, L"THEME");
-        const PrefOption themes[] = { { L"System", "monitor" }, { L"Light", "sun" }, { L"Dark", "moon" } };
+        const PrefOption themes[] = { { L"System", "monitor" }, { L"Light", "sun" }, { L"Dark", "moon" }, { L"Black", "circle" } };
         const int theme = prefSegmented(ui, m_theme, "pref-theme", bx, y, bw, L"Display theme",
-                                        L"System follows the Windows app colour mode.", themes, 3, static_cast<int>(m_themeChoice));
+                                        L"Black is pure black, for OLED screens. System follows the Windows app colour mode.",
+                                        themes, 4, static_cast<int>(m_themeChoice));
         if (theme != static_cast<int>(m_themeChoice))
             setTheme(static_cast<ThemeChoice>(theme));
         y += rowStep;
+        y = prefHeading(ui, m_theme, bx, y, bw, L"ACCENT COLOUR");
+        ui.text(L"Accent colour", Ui::rect(bx, y + 3, bw, 20), 13.0f, m_theme.text, false, DWRITE_TEXT_ALIGNMENT_LEADING);
+        ui.text(L"Primary buttons, selection and highlights, in every theme.", Ui::rect(bx, y + 23, bw, 20), 11.5f,
+                m_theme.textSecondary, false, DWRITE_TEXT_ALIGNMENT_LEADING);
+        {
+            const wchar_t* const accentNames[kAccentCount] = { L"Orange", L"Blue", L"Violet", L"Teal", L"Green", L"Rose" };
+            const float sw = 36.0f, gap = 10.0f;
+            for (int i = 0; i < kAccentCount; ++i) {
+                const D2D_RECT_F swatch = Ui::rect(bx + i * (sw + gap), y + 50, sw, sw);
+                ui.fill(swatch, accentColor(static_cast<AccentChoice>(i), m_theme.dark), sw * 0.28f);
+                if (i == static_cast<int>(m_accentChoice))
+                    ui.stroke(Ui::rect(swatch.left - 3, swatch.top - 3, sw + 6, sw + 6), m_theme.text, 2.0f, sw * 0.28f + 3.0f);
+                if (ui.clicked(("pref-accent" + std::to_string(i)).c_str(), swatch))
+                    setAccent(static_cast<AccentChoice>(i));
+            }
+            ui.text(accentNames[static_cast<int>(m_accentChoice)],
+                    Ui::rect(bx + kAccentCount * (sw + gap) + 4, y + 50, 140, sw), 13.0f, m_theme.textSecondary, false,
+                    DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+        }
+        y += 50.0f + 36.0f + 10.0f;
         y = prefHeading(ui, m_theme, bx, y, bw, L"PAGE VIEW");
         const PrefOption sides[] = { { L"Left", "panel-left" }, { L"Right", "panel-right" } };
         const int side = prefSegmented(ui, m_theme, "pref-rail", bx, y, bw, L"View rail side",
@@ -4295,11 +4316,12 @@ void Shell::setMode(Mode mode)
 
 void Shell::cycleTheme() noexcept
 {
-    // System -> Light -> Dark -> System (app/settings.rs). applyTheme runs on the next frame.
+    // System -> Light -> Dark -> Black -> System (app/settings.rs, + Black). applyTheme runs on the next frame.
     switch (m_themeChoice) {
     case ThemeChoice::System: m_themeChoice = ThemeChoice::Light; break;
     case ThemeChoice::Light:  m_themeChoice = ThemeChoice::Dark; break;
-    case ThemeChoice::Dark:   m_themeChoice = ThemeChoice::System; break;
+    case ThemeChoice::Dark:   m_themeChoice = ThemeChoice::Black; break;
+    case ThemeChoice::Black:  m_themeChoice = ThemeChoice::System; break;
     }
     m_themeDirty = true;
 }
@@ -4409,6 +4431,7 @@ void Shell::decorateMenuItem(ui::MenuItem& it)
     case CommandId::ViewThemeSystem:      it.checked = m_themeChoice == ThemeChoice::System; break;
     case CommandId::ViewThemeLight:       it.checked = m_themeChoice == ThemeChoice::Light; break;
     case CommandId::ViewThemeDark:        it.checked = m_themeChoice == ThemeChoice::Dark; break;
+    case CommandId::ViewThemeBlack:       it.checked = m_themeChoice == ThemeChoice::Black; break;
     case CommandId::ViewBookmarks:        it.checked = m_rightPanelOpen && m_rightPanel == RightPanelKind::Bookmarks; break;
     case CommandId::ViewPageThumbnails:   it.checked = m_rightPanelOpen && m_rightPanel == RightPanelKind::Pages; break;
     case CommandId::ViewCommentsList:     it.checked = m_rightPanelOpen && m_rightPanel == RightPanelKind::Comments; break;
@@ -4639,6 +4662,7 @@ void Shell::runCommand(CommandId command)
     case CommandId::ViewThemeSystem: setTheme(ThemeChoice::System); settingsChanged(); break;
     case CommandId::ViewThemeLight: setTheme(ThemeChoice::Light); settingsChanged(); break;
     case CommandId::ViewThemeDark: setTheme(ThemeChoice::Dark); settingsChanged(); break;
+    case CommandId::ViewThemeBlack: setTheme(ThemeChoice::Black); settingsChanged(); break;
     case CommandId::WindowMinimize:
         ReleaseCapture();
         PostMessageW(m_hwnd, WM_SYSCOMMAND, SC_MINIMIZE, 0);

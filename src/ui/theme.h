@@ -22,6 +22,12 @@ constexpr Colour rgb(uint32_t hex, float alpha = 1.0f) noexcept
 
 constexpr bool operator==(const Colour& a, const Colour& b) noexcept { return a.r == b.r && a.g == b.g && a.b == b.b && a.a == b.a; }
 
+// Selectable accent colours (Preferences > Appearance). Each has a deeper light-base
+// variant and a brighter dark-base variant, like the original orange pair.
+enum class AccentChoice : uint8_t { Orange, Blue, Violet, Teal, Green, Rose };
+inline constexpr int kAccentCount = 6;
+Colour accentColor(AccentChoice choice, bool darkBase) noexcept;
+
 struct Theme {
     bool dark = false;
 
@@ -62,6 +68,10 @@ struct Theme {
 
     static Theme lightTheme() noexcept;
     static Theme darkTheme() noexcept;
+    static Theme blackTheme() noexcept;   // pure-black surfaces for OLED screens
+
+    // Re-tints accent/link and the accent-derived surfaces (selected row, banner) from a preset.
+    void setAccent(AccentChoice choice) noexcept;
 };
 
 // The catalogue hues of pdfcraft_engine::catalog (RED, PURPLE, BLUE, GREEN, ORANGE, TEAL, PINK).
