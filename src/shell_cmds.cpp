@@ -201,7 +201,11 @@ void Shell::openDialog(DialogKind kind)
         m_dialog.rect = Ui::rect((m_width - w) * 0.5f, (m_height - h) * 0.5f, w, h);
         break;
     }
-    case DialogKind::Properties:  m_dialog.rect = Ui::rect((m_width - 520) * 0.5f, (m_height - 480) * 0.5f, 520, 480); break;
+    case DialogKind::Properties: {
+        const float h = std::min(720.0f, m_height - 32.0f);   // editable fields + custom list (build 44)
+        m_dialog.rect = Ui::rect((m_width - 560) * 0.5f, (m_height - h) * 0.5f, 560, h);
+        break;
+    }
     case DialogKind::Shortcuts:   m_dialog.rect = Ui::rect((m_width - 640) * 0.5f, (m_height - 520) * 0.5f, 640, 520); break;
     case DialogKind::Password:    m_dialog.rect = Ui::rect((m_width - 400) * 0.5f, (m_height - 200) * 0.5f, 400, 200); break;
     case DialogKind::UnsavedChanges: m_dialog.rect = Ui::rect((m_width - 440) * 0.5f, (m_height - 214) * 0.5f, 440, 214); break;
@@ -214,12 +218,17 @@ void Shell::openDialog(DialogKind kind)
     case DialogKind::Bates:          m_dialog.rect = Ui::rect((m_width - 460) * 0.5f, (m_height - 330) * 0.5f, 460, 330); break;
     case DialogKind::WordCount:      m_dialog.rect = Ui::rect((m_width - 380) * 0.5f, (m_height - 260) * 0.5f, 380, 260); break;
     case DialogKind::PageNumber:     m_dialog.rect = Ui::rect((m_width - 460) * 0.5f, (m_height - 300) * 0.5f, 460, 300); break;
-    case DialogKind::BookmarkTitle:  m_dialog.rect = Ui::rect((m_width - 420) * 0.5f, (m_height - 210) * 0.5f, 420, 210); break;
+    case DialogKind::BookmarkTitle: {
+        const float h = m_bmPath.empty() ? 210.0f : 470.0f;   // rename mode also carries properties (build 44)
+        m_dialog.rect = Ui::rect((m_width - 420) * 0.5f, (m_height - h) * 0.5f, 420, h);
+        break;
+    }
     case DialogKind::AnnotNote:      m_dialog.rect = Ui::rect((m_width - 440) * 0.5f, (m_height - 240) * 0.5f, 440, 240); break;
     case DialogKind::Ocr:            m_dialog.rect = Ui::rect((m_width - 520) * 0.5f, (m_height - 460) * 0.5f, 520, 460); break;
     case DialogKind::OcrVerify:      m_dialog.rect = Ui::rect((m_width - 1020) * 0.5f, (m_height - 660) * 0.5f, 1020, 660); break;
     case DialogKind::Print:          m_dialog.rect = Ui::rect((m_width - 520) * 0.5f, (m_height - 500) * 0.5f, 520, 500); break;
     case DialogKind::LayerEdit:      m_dialog.rect = Ui::rect((m_width - 440) * 0.5f, (m_height - 250) * 0.5f, 440, 250); break;
+    case DialogKind::PageLabels:     m_dialog.rect = Ui::rect((m_width - 520) * 0.5f, (m_height - 540) * 0.5f, 520, 540); break;
     case DialogKind::Optimize:       m_dialog.rect = Ui::rect((m_width - 420) * 0.5f, (m_height - 240) * 0.5f, 420, 240); break;
     case DialogKind::Protect: {
         const float w = std::min(560.0f, m_width - 40.0f), h = std::min(540.0f, m_height - 40.0f);
@@ -316,6 +325,7 @@ void Shell::drawDialogs()
     case DialogKind::OcrVerify:      drawOcrVerifyDialog(); break;
     case DialogKind::Print:          drawPrintDialog(); break;
     case DialogKind::LayerEdit:      drawLayerEditDialog(); break;
+    case DialogKind::PageLabels:     drawPageLabelsDialog(); break;
     case DialogKind::Optimize:       drawOptimizeDialog(); break;
     case DialogKind::Protect:        drawProtectDialog(); break;
     case DialogKind::UnlockOwner:    drawUnlockOwnerDialog(); break;
@@ -748,34 +758,129 @@ void Shell::drawPropertiesDialog()
     Ui& ui = *m_ui;
     const D2D_RECT_F& r = m_dialog.rect;
     bool closed = false;
-    dialogHeader(ui, m_theme, r, L"Properties", closed);
+    const float y0 = dialogHeader(ui, m_theme, r, L"Properties", closed);
     if (closed) { closeDialog(); return; }
-    const DocumentTab* tab = activeTab();
-    float y = r.top + 64;
-    auto row = [&](const wchar_t* label, const std::wstring& value) {
-        ui.text(label, Ui::rect(r.left + 24, y, 140, 22), 12.5f, m_theme.textSecondary, false, DWRITE_TEXT_ALIGNMENT_LEADING);
-        ui.text(value.c_str(), Ui::rect(r.left + 170, y, Ui::width(r) - 194, 22), 12.5f, m_theme.text, false, DWRITE_TEXT_ALIGNMENT_LEADING);
-        y += 26;
-    };
-    if (tab && tab->document) {
-        row(L"File name", tab->title);
-        row(L"Location", tab->path);
-        row(L"Title", util::fromUtf8(tab->document->metadata(meta::kTitle)));
-        row(L"Author", util::fromUtf8(tab->document->metadata(meta::kAuthor)));
-        row(L"Subject", util::fromUtf8(tab->document->metadata(meta::kSubject)));
-        row(L"Keywords", util::fromUtf8(tab->document->metadata(meta::kKeywords)));
-        row(L"Creator", util::fromUtf8(tab->document->metadata(meta::kCreator)));
-        row(L"Producer", util::fromUtf8(tab->document->metadata(meta::kProducer)));
-        row(L"Created", util::fromUtf8(tab->document->metadata(meta::kCreationDate)));
-        row(L"Modified", util::fromUtf8(tab->document->metadata(meta::kModificationDate)));
-        row(L"PDF version", util::fromUtf8(tab->document->metadata(meta::kFormat)));
-        row(L"Pages", std::to_wstring(tab->document->pageCount()));
-        row(L"Encryption", util::fromUtf8(tab->document->metadata(meta::kEncryption)));
-    } else {
-        ui.text(L"No document is open.", Ui::rect(r.left + 24, y, Ui::width(r) - 48, 22), 12.5f, m_theme.textSecondary);
+    DocumentTab* tab = activeTab();
+    if (!tab || !tab->document) {
+        ui.text(L"No document is open.", Ui::rect(r.left + 24, y0 + 8, Ui::width(r) - 48, 22),
+                12.5f, m_theme.textSecondary);
+        if (dialogButtons(ui, m_theme, r, L"OK", nullptr) == 1)
+            closeDialog();
+        return;
     }
-    if (dialogButtons(ui, m_theme, r, L"OK", nullptr) == 1)
+    Document& doc = *tab->document;
+    const float contentW = Ui::width(r) - 48;
+    // Editable layout: content scrolls inside the dialog body (File info stays pinned).
+    const D2D_RECT_F body = Ui::rect(r.left + 24, y0 + 8, contentW, Ui::height(r) - (y0 + 8 - r.top) - 64);
+    const float labelW = 110.0f;
+    const float fieldX = body.left + labelW + 8;
+    const float fieldW = contentW - labelW - 8;
+    const auto custom = doc.customInfo();   // vector of (key, value) pairs
+    // Total content height (mirrors the row increments below), so the wheel is applied
+    // before drawing.
+    const float contentH = 7 * 38.0f + 8.0f + 6 * 38.0f + 4.0f + 26.0f
+        + (custom.empty() ? 26.0f : 36.0f * static_cast<float>(custom.size())) + 40.0f;
+    m_propScroll = std::clamp(m_propScroll, 0.0f, std::max(0.0f, contentH - Ui::height(body)));
+    m_propScroll -= ui.wheelOver(body);
+    m_propScroll = std::clamp(m_propScroll, 0.0f, std::max(0.0f, contentH - Ui::height(body)));
+    ui.pushClip(body);
+    float y = body.top - m_propScroll;
+    auto infoRow = [&](const wchar_t* label, std::wstring& value, const char* id, const wchar_t* hint) {
+        ui.text(label, Ui::rect(body.left, y, labelW, 30), 12.5f, m_theme.textSecondary,
+                false, DWRITE_TEXT_ALIGNMENT_LEADING);
+        ui.textField(id, Ui::rect(fieldX, y, fieldW, 30), value, hint);
+        y += 38.0f;
+    };
+    auto infoText = [&](const wchar_t* label, const std::string& value) {
+        ui.text(label, Ui::rect(body.left, y, labelW, 30), 12.5f, m_theme.textSecondary,
+                false, DWRITE_TEXT_ALIGNMENT_LEADING);
+        ui.text(util::fromUtf8(value).c_str(), Ui::rect(fieldX, y, fieldW, 30), 12.5f, m_theme.text,
+                false, DWRITE_TEXT_ALIGNMENT_LEADING);
+        y += 38.0f;
+    };
+    // File facts (read-only).
+    infoText(L"File name", util::wideToUtf8(tab->title));
+    infoText(L"Location", util::wideToUtf8(tab->path));
+    infoText(L"Created", doc.metadata(meta::kCreationDate));
+    infoText(L"Modified", doc.metadata(meta::kModificationDate));
+    infoText(L"PDF version", doc.metadata(meta::kFormat));
+    infoText(L"Pages", std::to_string(doc.pageCount()));
+    infoText(L"Encryption", doc.metadata(meta::kEncryption));
+    y += 8.0f;
+    // Editable Info fields (engine setInfo, one call per field; empty clears the key).
+    infoRow(L"Title", m_propTitle, "ptitle", L"Document title");
+    infoRow(L"Author", m_propAuthor, "pauthor", L"Author");
+    infoRow(L"Subject", m_propSubject, "psubject", L"Subject");
+    infoRow(L"Keywords", m_propKeywords, "pkeywords", L"Keywords");
+    infoRow(L"Creator", m_propCreator, "pcreator", L"Creator application");
+    infoRow(L"Producer", m_propProducer, "pproducer", L"Producer");
+    y += 4.0f;
+    // Custom properties (engine customInfo + setInfo under a custom key).
+    ui.text(L"Custom properties", Ui::rect(body.left, y, contentW, 22), 13.0f, m_theme.text, true);
+    y += 26.0f;
+    for (const auto& [key, value] : custom) {
+        ui.text(util::fromUtf8(key).c_str(), Ui::rect(body.left, y, 200, 30), 12.5f, m_theme.text,
+                false, DWRITE_TEXT_ALIGNMENT_LEADING);
+        ui.text(util::fromUtf8(value).c_str(), Ui::rect(body.left + 208, y, fieldW - 120, 30), 12.5f,
+                m_theme.textSecondary, false, DWRITE_TEXT_ALIGNMENT_LEADING);
+        const D2D_RECT_F del = Ui::rect(body.right - 92, y, 92, 30);
+        ui.fill(del, m_theme.fieldBg, 6.0f);
+        ui.stroke(del, m_theme.border, 1.0f, 6.0f);
+        ui.text(L"Remove", del, 12.0f, m_theme.text, false, DWRITE_TEXT_ALIGNMENT_CENTER);
+        if (ui.clicked(("pdel" + key).c_str(), del)) {
+            const std::string k = key;
+            applyPageEdit(*tab, "Remove property", Document::Right::Modify,
+                          [k](Document& d) { d.setInfo(k, ""); });
+        }
+        y += 36.0f;
+    }
+    if (custom.empty()) {
+        ui.text(L"No custom properties.", Ui::rect(body.left, y, contentW, 22), 12.5f, m_theme.textTertiary);
+        y += 26.0f;
+    }
+    // Add/edit a custom property: key + value fields with an Add button.
+    ui.textField("pckey", Ui::rect(body.left, y, 200, 30), m_propCustomKey, L"Custom key");
+    ui.textField("pcval", Ui::rect(body.left + 208, y, fieldW - 120, 30), m_propCustomVal, L"Value");
+    const D2D_RECT_F add = Ui::rect(body.right - 92, y, 92, 30);
+    ui.fill(add, m_theme.fieldBg, 6.0f);
+    ui.stroke(add, m_theme.border, 1.0f, 6.0f);
+    ui.text(L"Add", add, 12.0f, m_theme.text, false, DWRITE_TEXT_ALIGNMENT_CENTER);
+    if (ui.clicked("pcadd", add)) {
+        const std::string k = util::wideToUtf8(m_propCustomKey);
+        const std::string v = util::wideToUtf8(m_propCustomVal);
+        if (k.empty()) {
+            toast(L"Type a property name first.");
+        } else if (auto problem = Document::customKeyProblem(k)) {
+            toast(util::fromUtf8(*problem));
+        } else {
+            applyPageEdit(*tab, "Set property", Document::Right::Modify,
+                          [k, v](Document& d) { d.setInfo(k, v); });
+            m_propCustomKey.clear();
+            m_propCustomVal.clear();
+        }
+    }
+    y += 40.0f;
+    (void)y;
+    ui.popClip();
+    ui.endScroll(body, contentH, m_propScroll);
+    const int button = dialogButtons(ui, m_theme, r, L"Apply", L"Close");
+    if (button == 2) { closeDialog(); return; }
+    if (button == 1) {
+        struct Field { const char* key; const std::wstring* value; };
+        const Field fields[] = {
+            { "Title", &m_propTitle }, { "Author", &m_propAuthor }, { "Subject", &m_propSubject },
+            { "Keywords", &m_propKeywords }, { "Creator", &m_propCreator }, { "Producer", &m_propProducer },
+        };
+        for (const Field& f : fields) {
+            const std::string want = util::wideToUtf8(*f.value);
+            if (want != doc.info(f.key)) {
+                const std::string k = f.key;
+                applyPageEdit(*tab, "Change document information", Document::Right::Modify,
+                              [k, want](Document& d) { d.setInfo(k, want); });
+            }
+        }
         closeDialog();
+    }
 }
 
 void Shell::drawShortcutsDialog()
@@ -1745,20 +1850,23 @@ void Shell::drawBookmarkTitleDialog()
     const D2D_RECT_F& r = m_dialog.rect;
     bool closed = false;
     const bool rename = !m_bmPath.empty();
-    const float y0 = dialogHeader(ui, m_theme, r, rename ? L"Rename bookmark" : L"Add bookmark", closed);
+    const float y0 = dialogHeader(ui, m_theme, r, rename ? L"Bookmark properties" : L"Add bookmark", closed);
     if (closed) { closeDialog(); return; }
     if (!rename)
-        ui.text(util::format(L"New top-level bookmark, going to page %d:", activeTab() ? activeTab()->page + 1 : 1).c_str(),
+        ui.text(util::format(L"New top-level bookmark, going to page %d:",
+                activeTab() ? activeTab()->page + 1 : 1).c_str(),
                 Ui::rect(r.left + 24, y0, Ui::width(r) - 48, 22), 12.5f, m_theme.textSecondary);
     const D2D_RECT_F field = Ui::rect(r.left + 24, y0 + (rename ? 4 : 28), Ui::width(r) - 48, 32);
     if (!m_ui->isFocused("prompt"))
         m_ui->focus("prompt");
     const bool enter = ui.textField("prompt", field, m_dialog.field1, L"Bookmark title");
+    DocumentTab* tab = activeTab();
+    bool propsOk = true;      // rename mode: validate the property fields before applying
     if (rename) {
+        float y = field.bottom + 12.0f;
         // Move this bookmark among its siblings (engine moveBookmark within the same parent).
-        DocumentTab* tab = activeTab();
-        const D2D_RECT_F upBtn = Ui::rect(r.left + 24, field.bottom + 12, 110, 30);
-        const D2D_RECT_F downBtn = Ui::rect(upBtn.right + 8, field.bottom + 12, 110, 30);
+        const D2D_RECT_F upBtn = Ui::rect(r.left + 24, y, 110, 30);
+        const D2D_RECT_F downBtn = Ui::rect(upBtn.right + 8, y, 110, 30);
         bool canUp = false, canDown = false;
         if (tab && tab->document && !m_bmPath.empty()) {
             const Document::OutlineTree tree = tab->document->outlineTree();
@@ -1791,23 +1899,272 @@ void Shell::drawBookmarkTitleDialog()
                               [&moved, path, parent, ni](Document& doc) { moved = doc.moveBookmark(path, parent, ni); }))
                 m_bmPath = moved;
         }
+        y += 42.0f;
+        // Properties (build 44, engine setBookmarkPage/Open/Style/Color).
+        ui.text(L"Destination page", Ui::rect(r.left + 24, y, 150, 30), 12.5f, m_theme.textSecondary);
+        ui.textField("bmpage", Ui::rect(r.left + 180, y, 120, 30), m_bmPage, L"Page no.");
+        ui.text(L"(1-based; blank = unchanged)", Ui::rect(r.left + 308, y, 180, 30), 11.5f, m_theme.textTertiary);
+        y += 38.0f;
+        m_bmBold = prefSwitch(ui, m_theme, "bmbold", r.left + 24, y, Ui::width(r) - 48, L"Bold",
+                              L"Title shown in bold", m_bmBold);
+        y += 52.0f;
+        m_bmItalic = prefSwitch(ui, m_theme, "bmitalic", r.left + 24, y, Ui::width(r) - 48, L"Italic",
+                                L"Title shown in italic", m_bmItalic);
+        y += 52.0f;
+        m_bmOpen = prefSwitch(ui, m_theme, "bmopen", r.left + 24, y, Ui::width(r) - 48, L"Expanded",
+                              L"Children visible when opened", m_bmOpen);
+        y += 52.0f;
+        ui.text(L"Title colour", Ui::rect(r.left + 24, y, 150, 30), 12.5f, m_theme.textSecondary);
+        ui.textField("bmcolor", Ui::rect(r.left + 180, y, 120, 30), m_bmColor, L"RRGGBB or blank");
+        ui.text(L"(hex; blank = default)", Ui::rect(r.left + 308, y, 180, 30), 11.5f, m_theme.textTertiary);
+        // Validate: destination page must be a number in range; colour must be 6 hex digits.
+        if (!m_bmPage.empty()) {   // blank = leave the destination unchanged
+            int pg = -1;
+            try { pg = std::stoi(util::wideToUtf8(m_bmPage)); } catch (...) { pg = -1; }
+            const int count = tab && tab->document ? tab->document->pageCount() : 0;
+            if (pg < 1 || pg > count)
+                propsOk = false;
+        }
+        if (!m_bmColor.empty()) {
+            bool hex = m_bmColor.size() == 6;
+            for (wchar_t c : m_bmColor)
+                hex = hex && ((c >= L'0' && c <= L'9') || (c >= L'a' && c <= L'f') || (c >= L'A' && c <= L'F'));
+            if (!hex)
+                propsOk = false;
+        }
+        if (!propsOk)
+            ui.text(L"Use a page number in range and a 6-digit hex colour (or leave the colour blank).",
+                    Ui::rect(r.left + 24, y + 36, Ui::width(r) - 48, 22), 11.5f, m_theme.accent);
     }
-    const int button = dialogButtons(ui, m_theme, r, rename ? L"Rename" : L"Add", L"Cancel");
+    const int button = dialogButtons(ui, m_theme, r, rename ? L"Apply" : L"Add", L"Cancel");
     if (button == 2) { closeDialog(); return; }
     if (enter || button == 1) {
-        DocumentTab* tab = activeTab();
+        if (rename && !propsOk) {
+            toast(L"Check the bookmark properties first.");
+            return;
+        }
         const std::string title = util::wideToUtf8(m_dialog.field1);
         if (tab && tab->document && !title.empty()) {
             if (rename) {
                 const std::vector<int> path = m_bmPath;
-                applyPageEdit(*tab, "Rename bookmark", Document::Right::Assemble,
-                              [path, title](Document& doc) { doc.renameBookmark(path, title); });
+                int page = -1;
+                float rgb[3] = {0.0f, 0.0f, 0.0f};
+                bool hasColor = false;
+                if (!m_bmPage.empty()) {
+                    try { page = std::stoi(util::wideToUtf8(m_bmPage)) - 1; } catch (...) { page = -1; }
+                }
+                if (m_bmColor.size() == 6) {
+                    auto byte = [](const std::string& s, size_t at) {
+                        auto val = [](char c) {
+                            return (c >= '0' && c <= '9') ? c - '0' : (c >= 'a' && c <= 'f') ? c - 'a' + 10 : c - 'A' + 10;
+                        };
+                        return static_cast<float>(val(s[at]) * 16 + val(s[at + 1])) / 255.0f;
+                    };
+                    const std::string hex = util::wideToUtf8(m_bmColor);
+                    rgb[0] = byte(hex, 0);
+                    rgb[1] = byte(hex, 2);
+                    rgb[2] = byte(hex, 4);
+                    hasColor = true;
+                }
+                const bool bold = m_bmBold, italic = m_bmItalic, open = m_bmOpen;
+                const std::vector<int> finalPath = path;
+                const bool titleChanged = [&] {
+                    const auto bms = tab->document->bookmarks();
+                    for (const auto& b : bms)
+                        if (b.path == path)
+                            return b.title != title;
+                    return false;
+                }();
+                if (!titleChanged) {
+                    // Properties only: one undo entry, all the property setters.
+                    applyPageEdit(*tab, "Bookmark properties", Document::Right::Assemble,
+                                  [finalPath, page, hasColor, rgb, bold, italic, open](Document& doc) {
+                                      if (page >= 0)
+                                          doc.setBookmarkPage(finalPath, page);
+                                      doc.setBookmarkOpen(finalPath, open);
+                                      doc.setBookmarkStyle(finalPath, bold, italic);
+                                      doc.setBookmarkColor(finalPath, hasColor, rgb);
+                                  });
+                } else {
+                    // Title changed too: rename, then properties (two undo entries).
+                    const std::vector<int> p2 = path;
+                    applyPageEdit(*tab, "Rename bookmark", Document::Right::Assemble,
+                                  [p2, title](Document& doc) { doc.renameBookmark(p2, title); });
+                    applyPageEdit(*tab, "Bookmark properties", Document::Right::Assemble,
+                                  [finalPath, page, hasColor, rgb, bold, italic, open](Document& doc) {
+                                      if (page >= 0)
+                                          doc.setBookmarkPage(finalPath, page);
+                                      doc.setBookmarkOpen(finalPath, open);
+                                      doc.setBookmarkStyle(finalPath, bold, italic);
+                                      doc.setBookmarkColor(finalPath, hasColor, rgb);
+                                  });
+                }
             } else {
                 const int page = tab->page;
                 const int count = static_cast<int>(tab->document->bookmarks().size());
                 applyPageEdit(*tab, "Add bookmark", Document::Right::Assemble,
                               [page, count, title](Document& doc) { doc.addBookmark({}, count, title, page); });
             }
+            rebuildTabModel(*tab);
+        }
+        closeDialog();
+    }
+}
+
+// The Page labels editor fields <- the currently selected row (build 44).
+void Shell::loadLabelEditorFields()
+{
+    if (m_labelSel >= 0 && m_labelSel < static_cast<int>(m_labelRows.size())) {
+        const PageLabelRow& row = m_labelRows[static_cast<size_t>(m_labelSel)];
+        m_labelStart = std::to_wstring(row.start + 1);
+        m_labelPrefix = row.prefix;
+        m_labelFirst = std::to_wstring(row.first);
+        m_labelStyle = std::clamp(row.style, 0, 5);
+    } else {
+        m_labelStart.clear();
+        m_labelPrefix.clear();
+        m_labelFirst = L"1";
+        m_labelStyle = 0;
+    }
+}
+
+// Pages menu > Page labels... (build 44): edit / add / remove the logical page-label ranges
+// that Acrobat's "Numbering" shows (engine pageLabelRanges / setPageLabelRanges; print page
+// ranges understand the labels). The list is a working copy until Apply.
+void Shell::drawPageLabelsDialog()
+{
+    Ui& ui = *m_ui;
+    const D2D_RECT_F& r = m_dialog.rect;
+    bool closed = false;
+    const float y0 = dialogHeader(ui, m_theme, r, L"Page labels", closed);
+    if (closed) { closeDialog(); return; }
+    DocumentTab* tab = activeTab();
+    const int pageCount = tab && tab->document ? tab->document->pageCount() : 0;
+    float y = y0 + 8.0f;
+    ui.text(util::format(L"Logical numbering for %d pages. Print ranges accept labels like \"iii-6\" "
+                         L"as well as positions.", pageCount).c_str(),
+            Ui::rect(r.left + 24, y, Ui::width(r) - 48, 36), 12.5f, m_theme.textSecondary);
+    y += 44.0f;
+    // Style cycle (Decimal / Roman / letters / none) for the selected row.
+    static const wchar_t* const kLabelStyleNames[] = { L"1, 2, 3", L"I, II, III", L"i, ii, iii",
+                                                       L"A, B, C", L"a, b, c", L"(none: prefix only)" };
+    const int selStyle = m_labelStyle;   // editor state; committed by Add range
+    ui.text(L"Style:", Ui::rect(r.left + 24, y, 60, 30), 12.5f, m_theme.textSecondary);
+    for (int s = 0; s < 6; ++s) {
+        const D2D_RECT_F chip = Ui::rect(r.left + 90 + static_cast<float>(s) * 68.0f, y, 62, 30);
+        const bool on = s == selStyle;
+        ui.fill(chip, on ? m_theme.accent : m_theme.fieldBg, 6.0f);
+        ui.stroke(chip, m_theme.border, 1.0f, 6.0f);
+        ui.text(kLabelStyleNames[s], chip, 11.5f, on ? Colour{1, 1, 1} : m_theme.text, false, DWRITE_TEXT_ALIGNMENT_CENTER);
+        if (ui.clicked(("lbstyle" + std::to_string(s)).c_str(), chip))
+            m_labelStyle = s;
+    }
+    y += 38.0f;
+    ui.text(L"Starts at page", Ui::rect(r.left + 24, y, 120, 30), 12.5f, m_theme.textSecondary);
+    ui.textField("lbstart", Ui::rect(r.left + 150, y, 90, 30), m_labelStart, L"1");
+    ui.text(L"Prefix", Ui::rect(r.left + 252, y, 60, 30), 12.5f, m_theme.textSecondary);
+    ui.textField("lbprefix", Ui::rect(r.left + 318, y, 150, 30), m_labelPrefix, L"e.g. A-");
+    y += 38.0f;
+    ui.text(L"First number", Ui::rect(r.left + 24, y, 120, 30), 12.5f, m_theme.textSecondary);
+    ui.textField("lbfirst", Ui::rect(r.left + 150, y, 90, 30), m_labelFirst, L"1");
+    // Add / update / remove.
+    const D2D_RECT_F addBtn = Ui::rect(r.left + 252, y, 120, 30);
+    const D2D_RECT_F delBtn = Ui::rect(r.left + 380, y, 88, 30);
+    ui.fill(addBtn, m_theme.fieldBg, 6.0f);
+    ui.stroke(addBtn, m_theme.border, 1.0f, 6.0f);
+    ui.text(L"Add range", addBtn, 12.5f, m_theme.text, false, DWRITE_TEXT_ALIGNMENT_CENTER);
+    ui.fill(delBtn, m_theme.fieldBg, 6.0f);
+    ui.stroke(delBtn, m_theme.border, 1.0f, 6.0f);
+    ui.text(L"Remove", delBtn, 12.5f, m_theme.text, false, DWRITE_TEXT_ALIGNMENT_CENTER);
+    const bool addHit = ui.clicked("lbadd", addBtn);
+    const bool delHit = ui.clicked("lbdel", delBtn);
+    auto parsePos = [](const std::wstring& s, bool allowEmpty, int fallback) {
+        if (s.empty())
+            return allowEmpty ? fallback : -999;
+        int v = -1;
+        try { v = std::stoi(util::wideToUtf8(s)); } catch (...) { v = -1; }
+        return v;
+    };
+    if (addHit) {
+        const int start1 = parsePos(m_labelStart, false, 0);
+        const int first = parsePos(m_labelFirst, true, 1);
+        if (start1 < 1 || start1 > pageCount || first < 0) {
+            toast(L"Starts-at page out of range, or a bad first number.");
+        } else {
+            PageLabelRow row;
+            row.start = start1 - 1;
+            row.style = selStyle;
+            row.prefix = m_labelPrefix;
+            row.first = first;
+            // Replace an existing row at the same start, else append; then sort by start.
+            bool replaced = false;
+            for (PageLabelRow& existing : m_labelRows) {
+                if (existing.start == row.start) {
+                    existing = row;
+                    replaced = true;
+                    break;
+                }
+            }
+            if (!replaced)
+                m_labelRows.push_back(row);
+            std::sort(m_labelRows.begin(), m_labelRows.end(),
+                      [](const PageLabelRow& a, const PageLabelRow& b) { return a.start < b.start; });
+            for (size_t i = 0; i < m_labelRows.size(); ++i)
+                if (m_labelRows[i].start == row.start)
+                    m_labelSel = static_cast<int>(i);
+            loadLabelEditorFields();
+        }
+    }
+    if (delHit && m_labelSel >= 0 && m_labelSel < static_cast<int>(m_labelRows.size())) {
+        m_labelRows.erase(m_labelRows.begin() + m_labelSel);
+        m_labelSel = m_labelRows.empty() ? -1 : std::min(m_labelSel, static_cast<int>(m_labelRows.size()) - 1);
+        if (m_labelSel < 0 && !m_labelRows.empty())
+            m_labelSel = 0;
+        loadLabelEditorFields();
+    }
+    y += 40.0f;
+    // The ranges list (working copy). Row: "p. 1: 1, 2, 3 — prefix \"A-\" starts at 1".
+    const D2D_RECT_F listBody = Ui::rect(r.left + 24, y, Ui::width(r) - 48, 150);
+    ui.fill(listBody, m_theme.fieldBg, 6.0f);
+    ui.stroke(listBody, m_theme.border, 1.0f, 6.0f);
+    float contentH = 34.0f * static_cast<float>(m_labelRows.size());
+    m_labelScroll = std::clamp(m_labelScroll, 0.0f, std::max(0.0f, contentH - Ui::height(listBody)));
+    m_labelScroll -= ui.wheelOver(listBody);
+    m_labelScroll = std::clamp(m_labelScroll, 0.0f, std::max(0.0f, contentH - Ui::height(listBody)));
+    ui.pushClip(listBody);
+    float ly = listBody.top - m_labelScroll;
+    if (m_labelRows.empty())
+        ui.text(L"No custom labels: pages are numbered 1, 2, 3 \u2026", Ui::rect(listBody.left + 12, ly + 8, Ui::width(listBody) - 24, 34),
+                12.5f, m_theme.textTertiary);
+    for (size_t i = 0; i < m_labelRows.size(); ++i) {
+        const PageLabelRow& row = m_labelRows[i];
+        const D2D_RECT_F rr = Ui::rect(listBody.left + 4, ly, Ui::width(listBody) - 8, 34);
+        if (static_cast<int>(i) == m_labelSel)
+            ui.fill(rr, m_theme.hover, 6.0f);
+        std::wstring text = util::format(L"p. %d: %s", row.start + 1, kLabelStyleNames[row.style]).c_str();
+        if (!row.prefix.empty())
+            text += L" \u2014 prefix \u201c" + row.prefix + L"\u201d";
+        if (row.first != 1)
+            text += util::format(L" \u2014 first number %d", row.first).c_str();
+        ui.text(text.c_str(), Ui::rect(rr.left + 10, rr.top, Ui::width(rr) - 20, 34), 12.5f, m_theme.text);
+        if (ui.listRow(("lbrow" + std::to_string(i)).c_str(), rr, false)) {
+            m_labelSel = static_cast<int>(i);
+            loadLabelEditorFields();
+        }
+        ly += 34.0f;
+    }
+    ui.popClip();
+    ui.endScroll(listBody, contentH, m_labelScroll);
+    const int button = dialogButtons(ui, m_theme, r, L"Apply", L"Cancel");
+    if (button == 2) { closeDialog(); return; }
+    if (button == 1) {
+        if (tab && tab->document) {
+            std::vector<Document::LabelRange> ranges;
+            for (const PageLabelRow& row : m_labelRows)
+                ranges.push_back({ row.start, static_cast<Document::LabelStyle>(row.style),
+                                   util::wideToUtf8(row.prefix), static_cast<uint32_t>(row.first) });
+            applyPageEdit(*tab, "Set page labels", Document::Right::Assemble,
+                          [ranges](Document& doc) { doc.setPageLabelRanges(ranges); });
             rebuildTabModel(*tab);
         }
         closeDialog();
@@ -4608,7 +4965,7 @@ bool Shell::commandNeedsDocument(CommandId id) const noexcept
     case CommandId::PagesSplit: case CommandId::PagesDuplicate: case CommandId::PagesDelete:
     case CommandId::PagesRotate: case CommandId::PagesRotateBack: case CommandId::PagesRotateDialog:
     case CommandId::PagesReverse: case CommandId::PagesCrop: case CommandId::PagesBoxes:
-    case CommandId::PagesNumber: case CommandId::PagesProperties: case CommandId::PagesBookmarkAdd:
+    case CommandId::PagesNumber: case CommandId::PagesLabels: case CommandId::PagesProperties: case CommandId::PagesBookmarkAdd:
     case CommandId::PagesBookmarkFromStructure: case CommandId::PagesBookmarkFromTextStyles: case CommandId::SignChangeSignature:
     case CommandId::SignChangeInitials: case CommandId::SignRemoveSignature: case CommandId::SignRemoveInitials:
     case CommandId::SignDigital: case CommandId::SignCertify: case CommandId::SignCertifyInvisible:
@@ -4700,10 +5057,22 @@ void Shell::decorateMenuItem(ui::MenuItem& it)
         if (sec.method.empty() && !sec.pending)
             it.disabled = true;
     }
-    if (it.command == CommandId::EditUndo)
+    if (it.command == CommandId::EditUndo) {
         it.disabled = !doc || !tab->document->canUndo();
-    if (it.command == CommandId::EditRedo)
+        if (doc && tab->document->canUndo()) {
+            const std::string step = tab->document->undoLabel();
+            if (!step.empty())
+                it.dynamicLabel = L"Undo " + util::fromUtf8(step);
+        }
+    }
+    if (it.command == CommandId::EditRedo) {
         it.disabled = !doc || !tab->document->canRedo();
+        if (doc && tab->document->canRedo()) {
+            const std::string step = tab->document->redoLabel();
+            if (!step.empty())
+                it.dynamicLabel = L"Redo " + util::fromUtf8(step);
+        }
+    }
     if (it.command == CommandId::FileRevert)
         it.disabled = !doc || tab->path.empty();
     if (it.command == CommandId::ViewPreviousView)
@@ -4778,9 +5147,22 @@ void Shell::runCommand(CommandId command)
         // pdfcraft File > Close all: clean documents close at once, unsaved ones ask.
         beginClose(PendingClose::CloseAllTabs);
         break;
-    case CommandId::FileProperties:
+    case CommandId::FileProperties: {
+        if (DocumentTab* tab = activeTab(); tab && tab->document) {
+            Document& d = *tab->document;
+            m_propTitle = util::fromUtf8(d.info("Title"));
+            m_propAuthor = util::fromUtf8(d.info("Author"));
+            m_propSubject = util::fromUtf8(d.info("Subject"));
+            m_propKeywords = util::fromUtf8(d.info("Keywords"));
+            m_propCreator = util::fromUtf8(d.info("Creator"));
+            m_propProducer = util::fromUtf8(d.info("Producer"));
+            m_propCustomKey.clear();
+            m_propCustomVal.clear();
+            m_propScroll = 0.0f;
+        }
         openDialog(DialogKind::Properties);
         break;
+    }
     case CommandId::EditPreferences:
         openDialog(DialogKind::Preferences);
         break;
@@ -5356,6 +5738,19 @@ void Shell::runCommand(CommandId command)
         m_pnFrom.clear(); m_pnTo.clear(); m_pnPrefix.clear(); m_pnFirst = L"1"; m_pnStyle = 0;
         openDialog(DialogKind::PageNumber);
         break;
+    case CommandId::PagesLabels: {
+        if (DocumentTab* tab = activeTab(); tab && tab->document) {
+            m_labelRows.clear();
+            for (const Document::LabelRange& r : tab->document->pageLabelRanges())
+                m_labelRows.push_back({ r.start, std::clamp(static_cast<int>(r.style), 0, 5),
+                                        util::fromUtf8(r.prefix), static_cast<int>(r.first) });
+            m_labelSel = m_labelRows.empty() ? -1 : 0;
+            m_labelScroll = 0.0f;
+            loadLabelEditorFields();
+            openDialog(DialogKind::PageLabels);
+        }
+        break;
+    }
     // pdfcraft `organize` over the current page (the engine write half is in, build 25).
     case CommandId::PagesRotate:
     case CommandId::PagesRotateBack:

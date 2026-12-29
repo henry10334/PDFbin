@@ -64,7 +64,8 @@ void popupSize(const std::vector<MenuItem>& items, Graphics& g, float minWidth, 
             h += 9.0f;
         else {
             h += 32.0f;
-            w = std::max(w, textWidth(g, it.label, 13.0f) + (it.shortcut ? 110.0f : 56.0f));
+            w = std::max(w, textWidth(g, it.dynamicLabel.empty() ? it.label : it.dynamicLabel.c_str(), 13.0f) +
+                               (it.shortcut ? 110.0f : 56.0f));
         }
     }
 }
@@ -431,7 +432,8 @@ void Shell::drawPopup(Popup& popup, std::vector<D2D_RECT_F>& openRects, bool roo
         const Colour fg = it.disabled ? m_theme.textTertiary : m_theme.text;
         if (it.checked)
             ui.icon("check", Ui::rect(row.left + 6, row.top, 20, 32), fg, 14.0f);
-        ui.text(it.label, Ui::rect(row.left + 30, row.top, Ui::width(row) - 30 - (it.shortcut ? 100 : 30) - (it.submenu.empty() ? 0 : 20), 32), 13.0f, fg, it.bold);
+        ui.text(it.dynamicLabel.empty() ? it.label : it.dynamicLabel.c_str(),
+                Ui::rect(row.left + 30, row.top, Ui::width(row) - 30 - (it.shortcut ? 100 : 30) - (it.submenu.empty() ? 0 : 20), 32), 13.0f, fg, it.bold);
         if (it.shortcut)
             ui.text(it.shortcut, Ui::rect(row.right - 106, row.top, 96, 32), 11.5f, it.disabled ? m_theme.textTertiary : m_theme.textSecondary, false, DWRITE_TEXT_ALIGNMENT_TRAILING);
         if (!it.submenu.empty())

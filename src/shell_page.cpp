@@ -1707,6 +1707,23 @@ void Shell::drawRightPanel()
                 if (ui.iconButton(("bmren" + std::to_string(index)).c_str(), "pencil", ren, m_theme.textSecondary, false, 13.0f, 3.0f)) {
                     m_bmPath = bms[static_cast<size_t>(index)].path;
                     m_dialog.field1 = util::fromUtf8(bms[static_cast<size_t>(index)].title);
+                    // Bookmark properties (build 44), prefilled from the panel entry.
+                    m_bmBold = e.bold;
+                    m_bmItalic = e.italic;
+                    m_bmOpen = e.open;
+                    m_bmPage = e.page >= 0 ? std::to_wstring(e.page + 1) : L"";
+                    m_bmColor.clear();
+                    if (e.hasColor) {
+                        auto hex2 = [](float v) {
+                            const int n = static_cast<int>(std::clamp(v, 0.0f, 1.0f) * 255.0f + 0.5f);
+                            const wchar_t* digits = L"0123456789ABCDEF";
+                            std::wstring s;
+                            s += digits[(n >> 4) & 0xF];
+                            s += digits[n & 0xF];
+                            return s;
+                        };
+                        m_bmColor = hex2(e.color[0]) + hex2(e.color[1]) + hex2(e.color[2]);
+                    }
                     openDialog(DialogKind::BookmarkTitle);
                 }
                 const D2D_RECT_F del = Ui::rect(row.right - 30, row.top + 3, 24, 26);

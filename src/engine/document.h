@@ -614,17 +614,6 @@ public:
     // names kept apart (Rename), page labels, attachments and outline carried over.
     static std::unique_ptr<Document> combine(const std::vector<CombineSource>& sources);
 
-    // ---- rendering for snapshots (pdfcraft copy_image.rs, edit.snapshot) --------------------
-    // Renders the part of page `pageIndex` inside `rect` (page points as displayed) at
-    // `pixelsPerPoint` to a bitmap with an opaque white background (a snapshot, copy image).
-    PageBitmap renderRegion(int pageIndex, const PageRect& rect, double pixelsPerPoint, bool nightMode = false) const;
-    // The images drawn on a page that cover `point` (page points as displayed), largest first:
-    // their bounds and, for `copyImage`, their encoded bytes as the stored filter allows.
-    struct ImageOnPage { float x0, y0, x1, y1; int width = 0, height = 0; };
-    std::vector<ImageOnPage> imagesOnPage(int pageIndex) const;
-    // The image `index` of imagesOnPage as a PNG (MuPDF re-encodes when the stored bytes are not
-    // a PNG it can hand out as such).
-    std::vector<uint8_t> imagePng(int pageIndex, int index) const;
     // Encodes a bitmap as PNG (the clipboard's image formats).
     static std::vector<uint8_t> encodePng(const PageBitmap& bitmap);
 

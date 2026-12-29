@@ -621,7 +621,7 @@ static CommandId commandForToolItem(const char* groupId, const char* label)
     if (l == "Page grid")
         return CommandId::PagesOrganize;
     if (l == "Page labels")
-        return CommandId::PagesNumber;
+        return CommandId::PagesLabels;
     if (l == "Comment list")
         return CommandId::ViewCommentsList;
     if (l == "Remove hidden info")

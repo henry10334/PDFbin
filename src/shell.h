@@ -259,6 +259,8 @@ private:
     void printPages(const std::vector<int>& pages, int layout, int scalePct);
     void drawPrintDialog();                              // File > Print (range + layout)
     void drawLayerEditDialog();                          // Layers panel: new/rename layer
+    void drawPageLabelsDialog();                         // Pages menu: logical page labels (build 44)
+    void loadLabelEditorFields();                        // Page labels: editor fields <- selected row
     void openLink(const LinkInfo& link);
     // The floating mini-menu over a text selection (highlight / underline / strikethrough /
     // copy / web+AI search / dictionary / edit text) and its actions.
@@ -535,7 +537,7 @@ private:
 
     // ---- dialogs ------------------------------------------------------------------
     enum class DialogKind : uint8_t { None, About, Preferences, Properties, Password, Shortcuts, UnsavedChanges, RevertConfirm, EditTextLine, AddText, HeaderFooter, Watermark, Background, Bates, WordCount, PageNumber, BookmarkTitle, AnnotNote, Ocr,
-                                      Optimize, Protect, UnlockOwner, RecentFiles, ExtractPages, SplitPages, PagesMove, RotatePages, PageBoxes, PageProperties, FieldAdd, FieldProps, CalcOrder, FormData, Sign, SignStamp, SignClear, JavaScript, DocScripts, ActionWizard, InitialView, Report, MeasureScale, ReadingOptions, SetAltText, AddLink, StampName, AnnotProps, AttachmentDesc, NewTextDoc, FillText, PrinterMarksD, RedactOptionsD, RecolorText, FromImagesOpt, OcrVerify, Print, LayerEdit };
+                                      Optimize, Protect, UnlockOwner, RecentFiles, ExtractPages, SplitPages, PagesMove, RotatePages, PageBoxes, PageProperties, FieldAdd, FieldProps, CalcOrder, FormData, Sign, SignStamp, SignClear, JavaScript, DocScripts, ActionWizard, InitialView, Report, MeasureScale, ReadingOptions, SetAltText, AddLink, StampName, AnnotProps, AttachmentDesc, NewTextDoc, FillText, PrinterMarksD, RedactOptionsD, RecolorText, FromImagesOpt, OcrVerify, Print, LayerEdit, PageLabels };
     struct Dialog {
         DialogKind kind = DialogKind::None;
         D2D_RECT_F rect{};
@@ -676,6 +678,20 @@ private:
     int m_layerEditNum = -1, m_layerEditGen = 0;         // Layer dialog: OCG being renamed
     bool m_layerEditIsNew = false;                       // Layer dialog: creating vs renaming
     bool m_layerEditVisible = true;                      // Layer dialog (new): default visibility
+    // Properties dialog (build 44): editable information fields and custom-property drafts.
+    std::wstring m_propTitle, m_propAuthor, m_propSubject, m_propKeywords, m_propCreator, m_propProducer;
+    std::wstring m_propCustomKey, m_propCustomVal;
+    float m_propScroll = 0.0f;
+    // Bookmark properties (BookmarkTitle rename mode, build 44).
+    std::wstring m_bmPage, m_bmColor;
+    bool m_bmBold = false, m_bmItalic = false, m_bmOpen = false;
+    // Page labels editor (build 44): the working copy, edited until Apply.
+    struct PageLabelRow { int start = 0; int style = 0; std::wstring prefix; int first = 1; };
+    std::vector<PageLabelRow> m_labelRows;
+    int m_labelSel = -1;
+    int m_labelStyle = 0;                   // editor style chips (all six LabelStyle values)
+    std::wstring m_labelStart, m_labelPrefix, m_labelFirst;
+    float m_labelScroll = 0.0f;
     std::map<std::wstring, int> m_printLabelIndex;       // Print: page label -> first page index (cached)
     size_t m_printLabelLongest = 0;                      // Print: longest label (lookup guard)
     const Document* m_printLabelsDoc = nullptr;          // Print: labels cached for this document...

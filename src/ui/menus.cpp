@@ -215,6 +215,7 @@ std::vector<Menu> buildMenus()
         item(L"Crop", CommandId::PagesCrop),
         item(L"Page boxes\u2026", CommandId::PagesBoxes),
         item(L"Number\u2026", CommandId::PagesNumber),
+        item(L"Page labels\u2026", CommandId::PagesLabels),
         item(L"Page properties\u2026", CommandId::PagesProperties),
         item(L"Move pages\u2026", CommandId::PagesMove),
         item(L"Impose booklet", CommandId::ImposeBooklet),

@@ -34,7 +34,7 @@ enum class CommandId : uint32_t {
     ViewPalette,
     // Pages
     PagesOrganize, PagesInsertBlank, PagesInsert, PagesReplace, PagesExtract, PagesSplit, PagesDuplicate, PagesDelete,
-    PagesRotate, PagesRotateBack, PagesRotateDialog, PagesReverse, PagesCrop, PagesBoxes, PagesNumber, PagesProperties,
+    PagesRotate, PagesRotateBack, PagesRotateDialog, PagesReverse, PagesCrop, PagesBoxes, PagesNumber, PagesLabels, PagesProperties,
     PagesBookmarkAdd, PagesBookmarkFromStructure, PagesBookmarkFromTextStyles,
     // Sign
     SignChangeSignature, SignChangeInitials, SignRemoveSignature, SignRemoveInitials, SignDigital, SignCertify,
@@ -95,6 +95,7 @@ struct MenuItem {
     bool disabled = false;
     bool bold = false;                 // default action
     const wchar_t* recentPath = nullptr; // for File ▸ Open recent entries
+    std::wstring dynamicLabel;           // decorated per open (e.g. "Undo Add layer"); empty = label
     std::vector<MenuItem> submenu;
 };
 

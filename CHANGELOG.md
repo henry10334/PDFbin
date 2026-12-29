@@ -3,6 +3,44 @@
 All notable changes to PDFbin, newest first. Every change to the source tree bumps the build
 number in `src/version.h` and adds an entry here (see `docs/VERSIONING.md`).
 
+## 1.0.0 (build 44) - 2026-12-29
+
+### Added - UI/engine wiring audit: four engine features reach the UI at last
+A full audit of every `Document::` method against shell callers found four features that
+existed in the engine but were unreachable, plus three dead declarations. All wired now,
+before the Windows smoke test:
+
+- **Bookmark properties** (Bookmarks panel pencil): the rename dialog is now "Bookmark
+  properties" - destination page (1-based; blank leaves it unchanged), bold, italic,
+  expanded/collapsed, and title colour as RRGGBB hex (blank clears to the default).
+  Wires `setBookmarkPage/Open/Style/Color`. Title edits rename as before; properties
+  apply as one undo step ("Bookmark properties").
+- **Editable Properties** (File > Properties): Title, Author, Subject, Keywords, Creator
+  and Producer are text fields prefilled from the document Info dictionary (empty clears
+  the key), applied via `setInfo` only when changed. Below, **custom properties** list
+  every non-standard Info key (`customInfo`) with Remove, and an add row validates the
+  key with `customKeyProblem` before `setInfo`. File facts (name, path, dates, version,
+  pages, encryption) stay read-only at the top; the body scrolls.
+- **Page labels editor** (Pages > Page labels..., and the catalog's "Page labels" tool
+  now routes here instead of the stamp-style Number dialog): edit/add/remove the logical
+  numbering ranges - style chips (1,2,3 / I,II,III / i,ii,iii / A,B,C / a,b,c / none),
+  start page, prefix, first number - then Apply writes via `setPageLabelRanges`. Print
+  ranges already accept the resulting labels.
+- **Dynamic Undo/Redo menu labels**: Edit > Undo/Redo now read e.g. "Undo Add layer" /
+  "Redo Set bookmark colour" (engine `undoLabel()`/`redoLabel()`), still greyed out when
+  there is nothing to undo/redo.
+
+### Removed
+- Dead engine declarations with no definition and no caller: `renderRegion`,
+  `imagesOnPage`, `imagePng` (and the `ImageOnPage` struct) - they only existed as
+  build-33-style link traps.
+
+### Verified wired (audit leftovers, no change needed)
+Signature-field placement (`addField` handles `FieldKind::Signature` -> `/FT /Sig`),
+field filling (`setFieldValue` by name), Bookmarks from structure/text styles,
+`searchDocument`/`canSaveIncrementally`/`tabOrder` (engine-internal plumbing behind
+wired features).
+
 ## 1.0.0 (build 43) - 2026-12-29
 
 ### Added - Layer authoring (OCG dictionaries)
