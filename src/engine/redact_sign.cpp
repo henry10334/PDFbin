@@ -20,6 +20,38 @@
 extern "C" {
 #include "mupdf/helpers/pkcs7-openssl.h"
 }
+// Direct libtesseract OCR (build 35) declares only the C-API surface it uses, here,
+// instead of including <tesseract/capi.h>: that header pulls in baseapi.h, which needs
+// the build-generated tesseract/version.h - not present in the vendored source tree.
+// The C ABI is stable, and libtesseract.lib is already linked (for MuPDF's pdfocr).
+struct TessBaseAPI;
+struct TessResultIterator;
+struct TessPageIterator;
+enum TessPageSegMode {
+    PSM_OSD_ONLY = 0, PSM_AUTO_OSD = 1, PSM_AUTO_ONLY = 2, PSM_AUTO = 3, PSM_SINGLE_COLUMN = 4,
+    PSM_SINGLE_BLOCK_VERT_TEXT = 5, PSM_SINGLE_BLOCK = 6, PSM_SINGLE_LINE = 7, PSM_SINGLE_WORD = 8,
+    PSM_CIRCLE_WORD = 9, PSM_SINGLE_CHAR = 10, PSM_SPARSE_TEXT = 11, PSM_SPARSE_TEXT_OSD = 12, PSM_RAW_LINE = 13,
+};
+enum TessPageIteratorLevel { RIL_BLOCK = 0, RIL_PARA = 1, RIL_TEXTLINE = 2, RIL_WORD = 3, RIL_SYMBOL = 4 };
+extern "C" {
+TessBaseAPI* TessBaseAPICreate();
+void TessBaseAPIDelete(TessBaseAPI* handle);
+int TessBaseAPIInit3(TessBaseAPI* handle, const char* datapath, const char* language);
+void TessBaseAPIEnd(TessBaseAPI* handle);
+void TessBaseAPISetImage(TessBaseAPI* handle, const unsigned char* imagedata, int width, int height,
+                         int bytes_per_pixel, int bytes_per_line);
+void TessBaseAPISetSourceResolution(TessBaseAPI* handle, int ppi);
+void TessBaseAPISetPageSegMode(TessBaseAPI* handle, TessPageSegMode mode);
+TessResultIterator* TessBaseAPIGetIterator(TessBaseAPI* handle);
+void TessResultIteratorDelete(TessResultIterator* handle);
+void TessPageIteratorBegin(TessPageIterator* handle);
+int TessPageIteratorNext(TessPageIterator* handle, TessPageIteratorLevel level);
+int TessPageIteratorBoundingBox(const TessPageIterator* handle, TessPageIteratorLevel level,
+                                int* left, int* top, int* right, int* bottom);
+char* TessResultIteratorGetUTF8Text(const TessResultIterator* handle, TessPageIteratorLevel level);
+float TessResultIteratorConfidence(const TessResultIterator* handle, TessPageIteratorLevel level);
+void TessDeleteText(char* text);
+}
 #include "util.h"
 #include <algorithm>
 #include <array>
@@ -1021,6 +1053,260 @@ std::unique_ptr<Document> Document::ocrDocument(const OcrOptions& options) const
     auto result = std::make_unique<Document>();
     result->openBytes(bytes);
     return result;
+}
+
+// ============================================================================================
+// Direct Tesseract OCR (build 35)
+//
+// The same libtesseract MuPDF's pdfocr writer uses, called directly through its C API: the
+// caller chooses the segmentation mode and resolution, and recognition returns per-word
+// boxes and confidences (what the OCR Verify screen reviews). The MuPDF path above stays
+// the one-click default; this path writes its own invisible text layer (alpha 0) over the
+// rendered page image, word by word - invisible, but searchable and selectable.
+// ============================================================================================
+
+namespace {
+
+struct TessApi {
+    TessApi() = default;
+    TessBaseAPI* api = nullptr;
+    ~TessApi()
+    {
+        if (api) {
+            TessBaseAPIEnd(api);
+            TessBaseAPIDelete(api);
+        }
+    }
+    TessApi(const TessApi&) = delete;
+    TessApi& operator=(const TessApi&) = delete;
+};
+
+// The tessdata folder for the direct engine, resolved like the MuPDF path: the caller's
+// folder, else $TESSDATA_PREFIX (direct or nested), else an actionable failure.
+std::string resolveDirectTessDir(const Document::DirectOcrOptions& options)
+{
+    const std::string lang = options.language.empty() ? "eng" : options.language;
+    const std::string fileName = lang + ".traineddata";
+    auto hasData = [&](const std::filesystem::path& dir) {
+        std::error_code ec;
+        return std::filesystem::exists(dir / util::utf8ToWide(fileName), ec);
+    };
+    if (!options.dataDir.empty()) {
+        if (hasData(util::utf8ToWide(options.dataDir)))
+            return options.dataDir;
+        fail("OCR data for \"" + lang + "\" was not found in the folder given. Pick the folder holding " + fileName + ".");
+    }
+    if (const char* prefix = std::getenv("TESSDATA_PREFIX")) {
+        const std::filesystem::path dir = util::utf8ToWide(prefix);
+        if (hasData(dir))
+            return prefix;
+        if (hasData(dir / "tessdata"))
+            return util::wideToUtf8((dir / "tessdata").wstring());
+    }
+    fail("OCR data for \"" + lang + "\" was not found. Put the tessdata files next to the executable or set the folder in the OCR dialog.");
+    return {};
+}
+
+void initDirectTess(TessApi& tess, const Document::DirectOcrOptions& options)
+{
+    tess.api = TessBaseAPICreate();
+    if (!tess.api)
+        fail("Tesseract could not be started");
+    const std::string dir = resolveDirectTessDir(options);
+    const std::string lang = options.language.empty() ? "eng" : options.language;
+    if (TessBaseAPIInit3(tess.api, dir.c_str(), lang.c_str()) != 0)
+        fail("Tesseract could not load the \"" + lang + "\" language data from " + dir + ".");
+    TessBaseAPISetSourceResolution(tess.api, options.dpi);
+    TessBaseAPISetPageSegMode(tess.api, static_cast<TessPageSegMode>(options.pageSegMode));
+}
+
+// Renders one page for OCR (opaque RGB pixmap at the requested DPI) and reports its crop
+// box, so pixel coordinates map to page points from the box's top-left corner.
+fz_pixmap* renderOcrPage(fz_context* ctx, pdf_document* doc, int page, int dpi, fz_rect& boundOut)
+{
+    pdf_page* pg = loadPageRaw(ctx, doc, page);
+    mupdf::PageRef keep(ctx, &pg->super);
+    fz_rect bound = fz_empty_rect;
+    guarded(ctx, [&](fz_context* c) { bound = pdf_bound_page(c, pg, FZ_CROP_BOX); });
+    boundOut = bound;
+    fz_pixmap* pix = nullptr;
+    guarded(ctx, [&](fz_context* c) {
+        const float scale = static_cast<float>(dpi) / 72.0f;
+        pix = fz_new_pixmap_from_page(c, &pg->super, fz_scale(scale, scale), fz_device_rgb(c), 0);
+    });
+    return pix;
+}
+
+// Recognizes an already-rendered page image. Words come back in page points (72/dpi per
+// pixel) with Tesseract's confidence (0..100, -1 reported as 0).
+std::vector<Document::OcrWord> recognizeOcrPixmap(fz_pixmap* pix, int dpi, TessBaseAPI* api)
+{
+    const int w = pix->w, h = pix->h;
+    const int comps = pix->alpha ? pix->n - 1 : pix->n;
+    std::vector<uint8_t> gray(static_cast<size_t>(w) * static_cast<size_t>(h));
+    for (int y = 0; y < h; ++y) {
+        const uint8_t* row = pix->samples + static_cast<size_t>(y) * pix->stride;
+        uint8_t* out = gray.data() + static_cast<size_t>(y) * w;
+        for (int x = 0; x < w; ++x) {
+            const uint8_t* p = row + static_cast<size_t>(x) * pix->n;
+            out[x] = comps == 1 ? p[0]
+                                : static_cast<uint8_t>((p[0] * 77 + p[1] * 150 + p[2] * 29) >> 8);
+        }
+    }
+    TessBaseAPISetImage(api, gray.data(), w, h, 1, w);
+    std::vector<Document::OcrWord> words;
+    TessResultIterator* it = TessBaseAPIGetIterator(api);
+    if (!it)
+        return words;
+    TessPageIterator* pageIt = reinterpret_cast<TessPageIterator*>(it);
+    const float scale = 72.0f / static_cast<float>(dpi);
+    int lineNo = -1;
+    float bandMin = 0.0f, bandMax = 0.0f;
+    TessPageIteratorBegin(pageIt);
+    do {
+        char* raw = TessResultIteratorGetUTF8Text(it, RIL_WORD);
+        if (!raw)
+            continue;
+        std::string text(raw);
+        TessDeleteText(raw);
+        std::string trimmed;
+        for (char c : text)
+            if (c != ' ' && c != '\t' && c != '\n' && c != '\r')
+                trimmed += c;
+        if (trimmed.empty())
+            continue;
+        int x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+        if (!TessPageIteratorBoundingBox(pageIt, RIL_WORD, &x0, &y0, &x1, &y1))
+            continue;
+        Document::OcrWord word;
+        word.x0 = static_cast<float>(x0) * scale;
+        word.y0 = static_cast<float>(y0) * scale;
+        word.x1 = static_cast<float>(x1) * scale;
+        word.y1 = static_cast<float>(y1) * scale;
+        const float conf = TessResultIteratorConfidence(it, RIL_WORD);
+        word.confidence = conf < 0.0f ? 0.0f : conf;
+        word.text = trimmed;
+        const float cy = (word.y0 + word.y1) * 0.5f;
+        if (lineNo < 0 || cy < bandMin - 2.0f || cy > bandMax + 2.0f) {
+            ++lineNo;
+            bandMin = word.y0;
+            bandMax = word.y1;
+        } else {
+            bandMin = std::min(bandMin, word.y0);
+            bandMax = std::max(bandMax, word.y1);
+        }
+        word.line = lineNo;
+        words.push_back(std::move(word));
+    } while (TessPageIteratorNext(pageIt, RIL_WORD));
+    TessResultIteratorDelete(it);
+    return words;
+}
+
+// One OCR output page: the rendered page as a full-bleed image with the words written over
+// it in completely transparent ink (alpha 0) - invisible, but searchable, selectable and
+// copyable. Each word is stretched to its recognized box so selection lands where the
+// word was read.
+void buildOcrPage(fz_context* ctx, pdf_document* doc, fz_pixmap* pix, float pw, float ph,
+                  const std::vector<Document::OcrWord>& words)
+{
+    fz_image* img = nullptr;
+    guarded(ctx, [&](fz_context* c) { img = fz_new_image_from_pixmap(c, pix, nullptr); });
+    mupdf::Owner<fz_image, fz_drop_image> image(ctx, img);
+    PageBuild build;
+    const fz_rect mediabox = fz_make_rect(0, 0, pw, ph);
+    guarded(ctx, [&](fz_context* c) { build.dev = pdf_page_write(c, doc, mediabox, &build.resources, &build.contents); });
+    guarded(ctx, [&](fz_context* c) {
+        fz_fill_image(c, build.dev, img, fz_scale(pw, ph), 1.0f, fz_default_color_params);
+        fz_font* font = pagewrite::base14Font(c, "Helvetica");
+        const float black[3] = { 0.0f, 0.0f, 0.0f };
+        for (const Document::OcrWord& w : words) {
+            if (w.text.empty())
+                continue;
+            const float hgt = std::max(1.0f, w.y1 - w.y0);
+            const float size = std::max(1.0f, hgt * 0.85f);
+            const float adv = pagewrite::textWidthPts(c, font, size, w.text);
+            float sx = adv > 0.0f ? (w.x1 - w.x0) / adv : 1.0f;
+            sx = std::clamp(sx, 0.2f, 5.0f);
+            const float baseline = w.y1 - hgt * 0.18f;
+            fz_text* t = fz_new_text(c);
+            fz_var(t);
+            fz_try(c) {
+                fz_matrix trm = fz_scale(size * sx, -size);
+                fz_show_string(c, t, font, trm, w.text.c_str(), 0, 0, FZ_BIDI_LTR, FZ_LANG_UNSET);
+                fz_fill_text(c, build.dev, t, fz_translate(w.x0, baseline), fz_device_rgb(c), black, 0.0f,
+                             fz_default_color_params);
+            }
+            fz_always(c) { fz_drop_text(c, t); }
+            fz_catch(c) { fz_rethrow(c); }
+        }
+        fz_close_device(c, build.dev);
+        fz_drop_device(c, build.dev);
+        pdf_obj* page = pdf_add_page(c, doc, mediabox, 0, build.resources, build.contents);
+        pdf_insert_page(c, doc, -1, page);
+        pdf_drop_obj(c, page);
+        pdf_drop_obj(c, build.resources);
+        fz_drop_buffer(c, build.contents);
+    });
+}
+
+} // namespace
+
+std::vector<Document::OcrWord> Document::ocrPageDirect(int page, const DirectOcrOptions& options) const
+{
+    if (!isOpen())
+        fail("no document is open");
+    if (page < 0 || page >= pageCount())
+        fail("the page does not exist");
+    if (options.dpi < 72 || options.dpi > 1200)
+        fail("invalid resolution");
+    if (options.pageSegMode < 0 || options.pageSegMode > 12)
+        fail("invalid segmentation mode");
+    fz_context* ctx = ctxOf(*m_impl);
+    pdf_document* doc = docOf(*m_impl);
+    TessApi tess;
+    initDirectTess(tess, options);
+    fz_rect bound;
+    fz_pixmap* pix = renderOcrPage(ctx, doc, page, options.dpi, bound);
+    mupdf::Owner<fz_pixmap, fz_drop_pixmap> pixOwner(ctx, pix);
+    return recognizeOcrPixmap(pix, options.dpi, tess.api);
+}
+
+std::unique_ptr<Document> Document::ocrDocumentDirect(const DirectOcrOptions& options,
+                                                      const std::map<int, std::vector<OcrWord>>* reviewed) const
+{
+    if (!isOpen())
+        fail("no document is open");
+    if (options.dpi < 72 || options.dpi > 1200)
+        fail("invalid resolution");
+    if (options.pageSegMode < 0 || options.pageSegMode > 12)
+        fail("invalid segmentation mode");
+    fz_context* ctx = ctxOf(*m_impl);
+    pdf_document* doc = docOf(*m_impl);
+    TessApi tess;
+    initDirectTess(tess, options);
+    fz_document* handle = organize::newDocumentHandle(ctx);
+    try {
+        pdf_document* out = pdfOf(handle);
+        const int count = pageCount();
+        for (int p = 0; p < count; ++p) {
+            fz_rect bound;
+            fz_pixmap* pix = renderOcrPage(ctx, doc, p, options.dpi, bound);
+            mupdf::Owner<fz_pixmap, fz_drop_pixmap> pixOwner(ctx, pix);
+            std::vector<OcrWord> words;
+            const auto found = reviewed ? reviewed->find(p) : std::map<int, std::vector<OcrWord>>::const_iterator{};
+            if (reviewed && found != reviewed->end())
+                words = found->second;
+            else
+                words = recognizeOcrPixmap(pix, options.dpi, tess.api);
+            const float pw = std::max(1.0f, bound.x1 - bound.x0);
+            const float ph = std::max(1.0f, bound.y1 - bound.y0);
+            buildOcrPage(ctx, out, pix, pw, ph, words);
+        }
+    } catch (...) {
+        organize::dropHandle(ctx, handle);
+        throw;
+    }
+    return organize::adoptNew(handle);
 }
 
 std::unique_ptr<Document> Document::enhanceScannedDocument(int dpi) const

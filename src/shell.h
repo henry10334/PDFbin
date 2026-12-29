@@ -6,6 +6,8 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <map>
+#include <set>
 #include <vector>
 #include "core/app_settings.h"
 #include "core/find/find_matches.h"
@@ -272,6 +274,7 @@ private:
     void drawWordCountDialog();                            // File > Word count (engine wordCount)
     void drawPageNumberDialog();                           // Pages > Number (engine numberPages)
     void drawOcrDialog();                                  // Scan & OCR: recognize text (MuPDF pdfocr + Tesseract)
+    void drawOcrVerifyDialog();                            // Scan & OCR: correct recognized text (direct Tesseract)
     void drawOptimizeDialog();                             // File > Optimize > Advanced optimization
     void drawProtectDialog();                              // File > Protect > Password protection
     void drawUnlockOwnerDialog();                          // File > Protect > Unlock owner password
@@ -499,7 +502,7 @@ private:
 
     // ---- dialogs ------------------------------------------------------------------
     enum class DialogKind : uint8_t { None, About, Preferences, Properties, Password, GoToPage, Shortcuts, UnsavedChanges, RevertConfirm, EditTextLine, AddText, HeaderFooter, Watermark, Background, Bates, WordCount, PageNumber, BookmarkTitle, AnnotNote, Ocr,
-                                      Optimize, Protect, UnlockOwner, RecentFiles, ExtractPages, SplitPages, PagesMove, RotatePages, PageBoxes, PageProperties, FieldAdd, FieldProps, CalcOrder, FormData, Sign, SignStamp, SignClear, JavaScript, DocScripts, ActionWizard, InitialView, Report, MeasureScale, ReadingOptions, SetAltText, AddLink, StampName, AnnotProps, AttachmentDesc, NewTextDoc, FillText, PrinterMarksD, RedactOptionsD, RecolorText, FromImagesOpt };
+                                      Optimize, Protect, UnlockOwner, RecentFiles, ExtractPages, SplitPages, PagesMove, RotatePages, PageBoxes, PageProperties, FieldAdd, FieldProps, CalcOrder, FormData, Sign, SignStamp, SignClear, JavaScript, DocScripts, ActionWizard, InitialView, Report, MeasureScale, ReadingOptions, SetAltText, AddLink, StampName, AnnotProps, AttachmentDesc, NewTextDoc, FillText, PrinterMarksD, RedactOptionsD, RecolorText, FromImagesOpt, OcrVerify };
     struct Dialog {
         DialogKind kind = DialogKind::None;
         D2D_RECT_F rect{};
@@ -620,6 +623,13 @@ private:
     // OCR dialog (shell_cmds.cpp): the chosen tessdata folder ("" = auto: exe\tessdata,
     // the exe folder, then TESSDATA_PREFIX) and, for a multiple-files run, the picked files.
     std::wstring m_ocrDataDir;
+    int m_ocrEngine = 0;                                   // OCR dialog: 0 = MuPDF pdfocr, 1 = direct Tesseract
+    int m_ocrPsm = 0;                                      // OCR dialog/verify: segmentation choice index
+    std::map<int, std::vector<Document::OcrWord>> m_ocrReviewWords;   // OCR verify: recognized words per page
+    std::map<int, std::vector<std::wstring>> m_ocrReviewText;         // OCR verify: editable word texts per page
+    std::set<int> m_ocrVerifyTried;                        // OCR verify: pages already attempted
+    int m_ocrVerifyPage = -1;                              // OCR verify: page being reviewed
+    float m_ocrVerifyScroll = 0.0f;
     bool m_ocrMultiple = false;
     std::vector<std::wstring> m_ocrFiles;
 

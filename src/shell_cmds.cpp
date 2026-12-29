@@ -216,7 +216,8 @@ void Shell::openDialog(DialogKind kind)
     case DialogKind::PageNumber:     m_dialog.rect = Ui::rect((m_width - 460) * 0.5f, (m_height - 300) * 0.5f, 460, 300); break;
     case DialogKind::BookmarkTitle:  m_dialog.rect = Ui::rect((m_width - 420) * 0.5f, (m_height - 210) * 0.5f, 420, 210); break;
     case DialogKind::AnnotNote:      m_dialog.rect = Ui::rect((m_width - 440) * 0.5f, (m_height - 240) * 0.5f, 440, 240); break;
-    case DialogKind::Ocr:            m_dialog.rect = Ui::rect((m_width - 520) * 0.5f, (m_height - 340) * 0.5f, 520, 340); break;
+    case DialogKind::Ocr:            m_dialog.rect = Ui::rect((m_width - 520) * 0.5f, (m_height - 460) * 0.5f, 520, 460); break;
+    case DialogKind::OcrVerify:      m_dialog.rect = Ui::rect((m_width - 600) * 0.5f, (m_height - 620) * 0.5f, 600, 620); break;
     case DialogKind::Optimize:       m_dialog.rect = Ui::rect((m_width - 420) * 0.5f, (m_height - 240) * 0.5f, 420, 240); break;
     case DialogKind::Protect: {
         const float w = std::min(560.0f, m_width - 40.0f), h = std::min(540.0f, m_height - 40.0f);
@@ -311,6 +312,7 @@ void Shell::drawDialogs()
     case DialogKind::BookmarkTitle:  drawBookmarkTitleDialog(); break;
     case DialogKind::AnnotNote:      drawAnnotNoteDialog(); break;
     case DialogKind::Ocr:            drawOcrDialog(); break;
+    case DialogKind::OcrVerify:      drawOcrVerifyDialog(); break;
     case DialogKind::Optimize:       drawOptimizeDialog(); break;
     case DialogKind::Protect:        drawProtectDialog(); break;
     case DialogKind::UnlockOwner:    drawUnlockOwnerDialog(); break;
@@ -1179,6 +1181,18 @@ void Shell::drawBatesDialog()
 // tesseract-ocr tessdata_fast project, fetched by tools\fetch_tessdata.ps1 into
 // build\tessdata and installed to {app}\tessdata) is resolved by findOcrDataDir. The result
 // is a searchable copy - the original document is untouched - opened in a new tab.
+namespace {
+
+// Segmentation-mode choices shared by the OCR and OCR Verify dialogs (Tesseract PSM values:
+// 3 auto, 1 auto + orientation detection, 6 single uniform block, 11 sparse text, 4 single column).
+int ocrPsmValue(int choice)
+{
+    static const int kPsm[] = { 3, 1, 6, 11, 4 };
+    return kPsm[std::clamp(choice, 0, 4)];
+}
+
+} // namespace
+
 void Shell::drawOcrDialog()
 {
     Ui& ui = *m_ui;
@@ -1191,7 +1205,9 @@ void Shell::drawOcrDialog()
                              static_cast<int>(m_ocrFiles.size())).c_str(),
                 Ui::rect(r.left + 24, y0, Ui::width(r) - 48, 20), 12.5f, m_theme.text);
     } else {
-        ui.text(L"Creates a searchable copy: every page is rendered and read with Tesseract (via MuPDF).",
+        ui.text(m_ocrEngine == 1
+                    ? L"Creates a searchable copy: every page is rendered and read with Tesseract directly."
+                    : L"Creates a searchable copy: every page is rendered and read with Tesseract (via MuPDF).",
                 Ui::rect(r.left + 24, y0, Ui::width(r) - 48, 20), 12.5f, m_theme.text);
         ui.text(L"The original document is unchanged; the copy opens in a new tab.",
                 Ui::rect(r.left + 24, y0 + 20, Ui::width(r) - 48, 20), 12.5f, m_theme.text);
@@ -1227,6 +1243,17 @@ void Shell::drawOcrDialog()
     ui.text(status.c_str(), Ui::rect(r.left + 24, y, Ui::width(r) - 48, 40), 12.0f,
             found ? m_theme.textSecondary : rgb(0xC42B1C), false, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, true);
     y += 46.0f;
+    const PrefOption engines[] = { { L"MuPDF", nullptr }, { L"Tesseract direct", nullptr } };
+    m_ocrEngine = prefSegmented(ui, m_theme, "ocrengine", r.left + 24, y, Ui::width(r) - 48, L"Engine",
+                                L"MuPDF is the one-click default; Tesseract direct adds segmentation control", engines, 2, m_ocrEngine);
+    y += 54.0f;
+    if (m_ocrEngine == 1) {
+        const PrefOption psms[] = { { L"Auto", nullptr }, { L"Auto + orientation", nullptr }, { L"Single block", nullptr },
+                                    { L"Sparse text", nullptr }, { L"Single column", nullptr } };
+        m_ocrPsm = prefSegmented(ui, m_theme, "ocrpsm", r.left + 24, y, Ui::width(r) - 48, L"Segmentation",
+                                 L"How Tesseract groups the page into blocks of text", psms, 5, m_ocrPsm);
+        y += 54.0f;
+    }
     ui.text(L"Recognition runs on this computer and can take a while on large documents; PDFbin is busy until it finishes.",
             Ui::rect(r.left + 24, y, Ui::width(r) - 48, 40), 12.0f, m_theme.textSecondary, false,
             DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, true);
@@ -1234,6 +1261,163 @@ void Shell::drawOcrDialog()
     if (button == 2) { closeDialog(); return; }
     if (enter || button == 1)
         runOcr();
+}
+
+// OCR verify (build 35): review direct-Tesseract words page by page before applying.
+// Recognition is lazy per page and cached (words + editable texts); accepted corrections
+// are handed to ocrDocumentDirect as the reviewed-words map, unvisited pages are
+// recognized there with the same settings. Runs only on the active document.
+void Shell::drawOcrVerifyDialog()
+{
+    Ui& ui = *m_ui;
+    const D2D_RECT_F& r = m_dialog.rect;
+    bool closed = false;
+    const float y0 = dialogHeader(ui, m_theme, r, L"OCR verify", closed);
+    if (closed) { closeDialog(); return; }
+    DocumentTab* tab = activeTab();
+    if (!tab || !tab->document) { closeDialog(); return; }
+    const int pageCount = tab->document->pageCount();
+    if (m_ocrVerifyPage < 0 || m_ocrVerifyPage >= pageCount)
+        m_ocrVerifyPage = std::clamp(tab->page, 0, std::max(0, pageCount - 1));
+
+    auto directOptions = [&]() {
+        Document::DirectOcrOptions opts;
+        opts.language = m_dialog.field1.empty() ? std::string("eng") : util::wideToUtf8(m_dialog.field1);
+        int dpi = 300;
+        swscanf_s(m_dialog.field2.c_str(), L"%d", &dpi);
+        opts.dpi = std::clamp(dpi, 72, 1200);
+        opts.pageSegMode = ocrPsmValue(m_ocrPsm);
+        std::wstring folder;
+        if (findOcrDataDir(util::fromUtf8(opts.language), folder))
+            opts.dataDir = util::wideToUtf8(folder);
+        else if (!m_ocrDataDir.empty())
+            opts.dataDir = util::wideToUtf8(m_ocrDataDir);
+        return opts;
+    };
+    auto ensurePage = [&](int page) {
+        if (m_ocrVerifyTried.count(page))
+            return;
+        m_ocrVerifyTried.insert(page);
+        const HCURSOR arrow = LoadCursorW(nullptr, IDC_ARROW);
+        SetCursor(LoadCursorW(nullptr, IDC_WAIT));
+        try {
+            auto words = tab->document->ocrPageDirect(page, directOptions());
+            std::vector<std::wstring> texts;
+            texts.reserve(words.size());
+            for (const auto& w : words)
+                texts.push_back(util::fromUtf8(w.text));
+            m_ocrReviewWords[page] = std::move(words);
+            m_ocrReviewText[page] = std::move(texts);
+        } catch (const std::exception& e) {
+            toast(util::fromUtf8(e.what()));
+            m_ocrReviewWords[page] = {};
+            m_ocrReviewText[page] = {};
+        }
+        SetCursor(arrow);
+    };
+    ensurePage(m_ocrVerifyPage);
+
+    const float x = r.left + 24, w = Ui::width(r) - 48;
+    float y = y0;
+    const auto& words = m_ocrReviewWords[m_ocrVerifyPage];
+    int lowCount = 0;
+    for (const auto& wd : words)
+        if (wd.confidence < 60.0f)
+            ++lowCount;
+    ui.text(util::format(L"Page %d of %d \\u00B7 %d word(s) \\u00B7 %d below 60%% confidence. Edit any word; clear a word to drop it.",
+                         m_ocrVerifyPage + 1, pageCount, static_cast<int>(words.size()), lowCount).c_str(),
+            Ui::rect(x, y, w, 36), 12.0f, m_theme.textSecondary, false,
+            DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, true);
+    y += 40.0f;
+    ui.text(L"Language:", Ui::rect(x, y + 5, 74, 22), 12.5f, m_theme.text);
+    ui.textField("ocrvlang", Ui::rect(x + 78, y, 92, 30), m_dialog.field1, L"eng");
+    ui.text(L"DPI:", Ui::rect(x + 182, y + 5, 36, 22), 12.5f, m_theme.text);
+    ui.textField("ocrvdpi", Ui::rect(x + 220, y, 66, 30), m_dialog.field2, L"300");
+    if (ui.textButton("ocrvre", L"Re-recognize page", Ui::rect(x + 298, y, 150, 30), 12.5f, true)) {
+        m_ocrReviewWords.erase(m_ocrVerifyPage);
+        m_ocrReviewText.erase(m_ocrVerifyPage);
+        m_ocrVerifyTried.erase(m_ocrVerifyPage);
+        m_ocrVerifyScroll = 0.0f;
+        ensurePage(m_ocrVerifyPage);
+    }
+    y += 38.0f;
+    const PrefOption psms[] = { { L"Auto", nullptr }, { L"Auto + orientation", nullptr }, { L"Single block", nullptr },
+                                { L"Sparse text", nullptr }, { L"Single column", nullptr } };
+    m_ocrPsm = prefSegmented(ui, m_theme, "ocrvpsm", x, y, w, L"Segmentation",
+                             L"Applies when a page is (re-)recognized", psms, 5, m_ocrPsm);
+    y += 54.0f;
+    if (ui.textButton("ocrvprev", L"\\u25C0 Prev page", Ui::rect(x, y, 120, 30), 12.5f, true) && m_ocrVerifyPage > 0) {
+        --m_ocrVerifyPage;
+        m_ocrVerifyScroll = 0.0f;
+        ensurePage(m_ocrVerifyPage);
+    }
+    if (ui.textButton("ocrvnext", L"Next page \\u25B6", Ui::rect(x + 128, y, 120, 30), 12.5f, true) && m_ocrVerifyPage + 1 < pageCount) {
+        ++m_ocrVerifyPage;
+        m_ocrVerifyScroll = 0.0f;
+        ensurePage(m_ocrVerifyPage);
+    }
+    ui.text(util::format(L"Page %d / %d", m_ocrVerifyPage + 1, pageCount).c_str(),
+            Ui::rect(x + 260, y + 5, 160, 22), 12.5f, m_theme.textSecondary);
+    y += 40.0f;
+
+    const D2D_RECT_F body = Ui::rect(x, y, w, r.bottom - y - 64.0f);
+    auto& texts = m_ocrReviewText[m_ocrVerifyPage];
+    if (texts.size() != words.size())
+        texts.assign(words.size(), L"");
+    const float rowH = 26.0f;
+    const float contentH = static_cast<float>(words.size()) * rowH;
+    m_ocrVerifyScroll = std::clamp(m_ocrVerifyScroll, 0.0f, std::max(0.0f, contentH - Ui::height(body)));
+    m_ocrVerifyScroll -= ui.wheelOver(body);
+    m_ocrVerifyScroll = std::clamp(m_ocrVerifyScroll, 0.0f, std::max(0.0f, contentH - Ui::height(body)));
+    ui.pushClip(body);
+    float ly = body.top - m_ocrVerifyScroll;
+    for (size_t i = 0; i < words.size(); ++i) {
+        const float conf = words[i].confidence;
+        const Colour confColor = conf < 60.0f ? rgb(0xC42B1C) : conf < 85.0f ? rgb(0xB7791F) : m_theme.textSecondary;
+        ui.text(util::format(L"%d%%", static_cast<int>(conf + 0.5f)).c_str(),
+                Ui::rect(body.left + 2, ly + 4, 52, 20), 12.0f, confColor);
+        ui.textField(("ocrvw" + std::to_string(i)).c_str(),
+                     Ui::rect(body.left + 60, ly + 1, Ui::width(body) - 64, rowH - 2), texts[i], L"");
+        ly += rowH;
+    }
+    if (words.empty())
+        ui.text(L"No words recognized on this page.", Ui::rect(body.left, body.top + 4, Ui::width(body), 22),
+                12.5f, m_theme.textSecondary);
+    ui.popClip();
+    ui.endScroll(body, contentH, m_ocrVerifyScroll);
+
+    const int button = dialogButtons(ui, m_theme, r, L"Create searchable PDF", L"Close");
+    if (button == 2) { closeDialog(); return; }
+    if (button == 1) {
+        // Sync the current page's edits into its word list, then hand every reviewed page
+        // (empty-text words dropped) to the direct engine; unvisited pages are recognized
+        // there with the same settings.
+        auto& curWords = m_ocrReviewWords[m_ocrVerifyPage];
+        for (size_t i = 0; i < curWords.size() && i < texts.size(); ++i)
+            curWords[i].text = util::wideToUtf8(texts[i]);
+        std::map<int, std::vector<Document::OcrWord>> reviewed;
+        for (const auto& kv : m_ocrReviewWords) {
+            std::vector<Document::OcrWord> kept;
+            for (const auto& wd : kv.second)
+                if (!wd.text.empty())
+                    kept.push_back(wd);
+            reviewed[kv.first] = std::move(kept);
+        }
+        const HCURSOR arrow = LoadCursorW(nullptr, IDC_ARROW);
+        SetCursor(LoadCursorW(nullptr, IDC_WAIT));
+        std::unique_ptr<Document> result;
+        try {
+            result = tab->document->ocrDocumentDirect(directOptions(), &reviewed);
+        } catch (const std::exception& e) {
+            SetCursor(arrow);
+            toast(util::fromUtf8(e.what()));
+            return;                                   // the dialog stays open for correction
+        }
+        SetCursor(arrow);
+        const std::wstring title = tab->title + L" (OCR)";
+        closeDialog();
+        openDocumentTab(std::move(result), title, L"", 0);
+    }
 }
 
 // Word count (File > Word count; engine Document::wordCount).
@@ -3425,7 +3609,16 @@ void Shell::runOcr()
         SetCursor(LoadCursorW(nullptr, IDC_WAIT));
         std::unique_ptr<Document> result;
         try {
-            result = source.ocrDocument(options);
+            if (m_ocrEngine == 1) {
+                Document::DirectOcrOptions direct;
+                direct.language = language;
+                direct.dpi = options.dpi;
+                direct.dataDir = options.dataDir;
+                direct.pageSegMode = ocrPsmValue(m_ocrPsm);
+                result = source.ocrDocumentDirect(direct);
+            } else {
+                result = source.ocrDocument(options);
+            }
         } catch (const std::exception&) {
             SetCursor(arrow);
             throw;
@@ -4169,7 +4362,7 @@ bool Shell::commandNeedsDocument(CommandId id) const noexcept
     case CommandId::AnnotExportXfdf: case CommandId::AnnotImportXfdf: case CommandId::AnnotSummary:
     case CommandId::RedactMarkText: case CommandId::RedactApply: case CommandId::RedactClear:
     case CommandId::RedactSanitize: case CommandId::RedactRemoveHidden: case CommandId::RedactAudit:
-    case CommandId::ScanRecognize: case CommandId::ScanEnhanceScanned: case CommandId::ExportPng:
+    case CommandId::ScanRecognize: case CommandId::ScanEnhanceScanned: case CommandId::ScanOcrVerify: case CommandId::ExportPng:
     case CommandId::ExportJpeg: case CommandId::ExportAllImages: case CommandId::ExportText:
     case CommandId::ExportMarkdown: case CommandId::ExportRtf: case CommandId::ExportDocx:
     case CommandId::ExportOdt: case CommandId::ExportXhtml: case CommandId::ExportHtml:
@@ -4679,6 +4872,22 @@ void Shell::runCommand(CommandId command)
             m_dialog.field2 = L"300";
         }
         break;
+    case CommandId::ScanOcrVerify: {
+        DocumentTab* tab = activeTab();
+        if (!tab || !tab->document)
+            break;
+        m_ocrReviewWords.clear();
+        m_ocrReviewText.clear();
+        m_ocrVerifyTried.clear();
+        m_ocrVerifyPage = tab->page;
+        m_ocrVerifyScroll = 0.0f;
+        if (m_dialog.field1.empty())
+            m_dialog.field1 = L"eng";
+        if (m_dialog.field2.empty())
+            m_dialog.field2 = L"300";
+        openDialog(DialogKind::OcrVerify);
+        break;
+    }
     case CommandId::ScanEnhanceScanned: {
         DocumentTab* tab = activeTab();
         if (!tab || !tab->document)

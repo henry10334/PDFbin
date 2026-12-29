@@ -782,6 +782,29 @@ public:
     // folder must hold <language>.traineddata (tools/fetch_tessdata.cmd puts one next to the exe).
     std::unique_ptr<Document> ocrDocument(const OcrOptions& options) const;
     std::unique_ptr<Document> ocrDocument() const { return ocrDocument(OcrOptions{}); }
+    // Direct libtesseract recognition: the same engine MuPDF's pdfocr writer uses, called
+    // directly so the segmentation mode, resolution and per-word confidences are ours.
+    // Words come back in page points (top-left origin, y down) at the requested DPI.
+    struct OcrWord {
+        float x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+        float confidence = 0.0f;                 // 0..100 (Tesseract(-1) when none reported)
+        int block = 0, paragraph = 0, line = 0;  // reading-order grouping (estimated)
+        std::string text;                        // UTF-8
+    };
+    struct DirectOcrOptions {
+        std::string language = "eng";
+        std::string dataDir;                     // tessdata folder; "" = resolved like OcrOptions
+        int dpi = 300;
+        int pageSegMode = 3;                     // Tesseract PSM: 3 auto, 1 auto+OSD, 6 single block, 11 sparse, 4 single column
+    };
+    // Recognizes one page with the direct engine (no edit). Throws when no language data
+    // is found or Tesseract cannot initialise.
+    std::vector<OcrWord> ocrPageDirect(int page, const DirectOcrOptions& options) const;
+    // Builds a searchable copy with the direct engine: each page is rendered, recognized
+    // and written back with an invisible text layer. `reviewed` (0-based page -> words)
+    // replaces recognition for those pages (the OCR Verify screen's corrections).
+    std::unique_ptr<Document> ocrDocumentDirect(const DirectOcrOptions& options,
+                                                const std::map<int, std::vector<OcrWord>>* reviewed = nullptr) const;
     // Enhances a scanned document page by page (deskew + contrast) as image pages.
     std::unique_ptr<Document> enhanceScannedDocument(int dpi = 300) const;
     // Enhances one camera/scanned image (any format MuPDF reads): grayscale, deskew, contrast.

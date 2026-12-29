@@ -3,6 +3,25 @@
 All notable changes to PDFbin, newest first. Every change to the source tree bumps the build
 number in `src/version.h` and adds an entry here (see `docs/VERSIONING.md`).
 
+## 1.0.0 (build 35) - 2026-12-29
+
+### Added - direct Tesseract OCR engine + OCR Verify screen
+The MuPDF pdfocr writer and the direct libtesseract engine are the same recognizer
+(Tesseract's LSTM, the same .traineddata files); what the direct path adds is control:
+segmentation mode, declared DPI, and per-word confidences. MuPDF stays the one-click
+default; the direct engine powers the new review workflow.
+
+- **Engine choice in Recognize text**: the OCR dialog gains an Engine picker (MuPDF /
+  Tesseract direct) and, for the direct engine, a Segmentation picker (Auto, Auto +
+  orientation detection, Single block, Sparse text, Single column).
+- **OCR Verify (Scan & OCR > Verify recognized text)**: recognize a page with the direct
+  engine, review every word with its confidence (red below 60%, amber below 85%), edit
+  words in place, clear a word to drop it, flip pages, re-recognize with other settings -
+  then create the searchable PDF: reviewed pages use your corrections, unvisited pages are
+  recognized with the same settings in the same step. Engine: `ocrPageDirect` /
+  `ocrDocumentDirect` (invisible alpha-0 text layer, each word fitted to its recognized
+  box, so selection lands where the word was read).
+
 ## 1.0.0 (build 34) - 2026-12-29
 
 ### Added - measure depth, redaction audit, smarter tagging, PDF/A verify

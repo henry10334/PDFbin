@@ -26,7 +26,7 @@ const CatalogItem kCommentMarkup[] = { {"Sticky note"}, {"Highlight"}, {"Underli
 const CatalogItem kCommentDrawing[] = { {"Freehand"}, {"Rectangle"}, {"Oval"}, {"Line"}, {"Arrow"}, {"Cloud"}, {"Stamp"} };
 const CatalogItem kCommentReview[] = { {"Comment list"}, {"Flatten"} };
 const CatalogItem kScan[] = { {"Recognize in this file"}, {"Recognize in multiple files"}, {"Enhance scanned file"},
-                              {"Enhance camera image"}, {"Correct recognized text", true} };
+                              {"Enhance camera image"}, {"Correct recognized text"} };
 const CatalogItem kProtect[] = { {"Password"}, {"Remove hidden info"}, {"Certificate"}, {"Properties"}, {"Remove security"} };
 const CatalogItem kRedact[] = { {"Mark text / images"}, {"Redact pages"}, {"Find & redact"}, {"Properties"}, {"Sanitize"} };
 const CatalogItem kCompress[] = { {"Reduce file size"}, {"Advanced optimization"}, {"Audit space"} };

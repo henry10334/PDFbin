@@ -53,7 +53,7 @@ enum class CommandId : uint32_t {
     // Stamps (pdfcraft edit marks.rs): header/footer, watermark, background, Bates numbering
     EditHeaderFooter, EditWatermark, EditBackground, EditBates,
     // Scan & OCR (pdfcraft ocr): Tesseract recognition through MuPDF's pdfocr writer
-    ScanRecognize, ScanRecognizeMultiple, ScanEnhanceScanned, ScanEnhanceImage,
+    ScanRecognize, ScanRecognizeMultiple, ScanEnhanceScanned, ScanEnhanceImage, ScanOcrVerify,
     // Title bar / tab strip
     TabOpen, TabClose, TabSelect, HomeOpen, AppearanceCycle, SettingsOpen, CommentsToggle, PagesToggle,
     CommentsClose, BookmarksToggle,

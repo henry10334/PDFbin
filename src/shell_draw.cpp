@@ -572,6 +572,8 @@ static CommandId commandForToolItem(const char* groupId, const char* label)
             return CommandId::ScanRecognizeMultiple;
         if (l == "Enhance scanned file")
             return CommandId::ScanEnhanceScanned;
+        if (l == "Correct recognized text")
+            return CommandId::ScanOcrVerify;
         if (l == "Enhance camera image")
             return CommandId::ScanEnhanceImage;
     }

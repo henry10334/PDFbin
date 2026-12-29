@@ -187,7 +187,8 @@ std::vector<Menu> buildMenus()
                              item(L"Recognize text in multiple files\u2026", CommandId::ScanRecognizeMultiple),
                              sep(),
                              item(L"Enhance scanned document", CommandId::ScanEnhanceScanned),
-                             item(L"Enhance camera image\u2026", CommandId::ScanEnhanceImage) }),
+                             item(L"Enhance camera image\u2026", CommandId::ScanEnhanceImage),
+                             item(L"Verify recognized text\u2026", CommandId::ScanOcrVerify) }),
         sep(),
         item(L"Preferences\u2026", CommandId::EditPreferences, shortcutFor(CommandId::EditPreferences)),
     };
