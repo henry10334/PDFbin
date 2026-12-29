@@ -710,6 +710,28 @@ void Shell::markupSelection(Document::AnnotKind kind)
 
 // Web / AI search over the selection: the query is "<selected text>" means, sent to Google's AI
 // mode (google.com/ai); a popup shows the query and opens the prepared URL in the browser.
+namespace {
+
+// The web/AI search URLs (title-bar toggle picks the side): Google AI mode or classic
+// web search, with the selected text URL-encoded as the query.
+std::wstring aiSearchUrl(const std::string& text, bool aiMode)
+{
+    std::string enc;
+    static const char kHex[] = "0123456789ABCDEF";
+    for (const unsigned char c : text) {
+        if (std::isalnum(c) || c == '-' || c == '_' || c == '.' || c == '~')
+            enc += static_cast<char>(c);
+        else {
+            enc += '%';
+            enc += kHex[c >> 4];
+            enc += kHex[c & 15];
+        }
+    }
+    return util::fromUtf8(std::string(aiMode ? "https://www.google.com/ai?q=" : "https://www.google.com/search?q=") + enc);
+}
+
+} // namespace
+
 void Shell::webSearchSelection()
 {
     DocumentTab* tab = activeTab();
@@ -721,20 +743,9 @@ void Shell::webSearchSelection()
     t.erase(std::find_if(t.rbegin(), t.rend(), notSpace).base(), t.end());
     if (t.empty())
         return;
-    m_aiQuery = L"\"" + util::fromUtf8(t) + L"\" means";
-    const std::string q = "\"" + t + "\" means";
-    std::string enc;
-    static const char kHex[] = "0123456789ABCDEF";
-    for (const unsigned char c : q) {
-        if (std::isalnum(c) || c == '-' || c == '_' || c == '.' || c == '~')
-            enc += static_cast<char>(c);
-        else {
-            enc += '%';
-            enc += kHex[c >> 4];
-            enc += kHex[c & 0xF];
-        }
-    }
-    m_aiUrl = L"https://www.google.com/search?udm=50&q=" + util::fromUtf8(enc);   // AI Mode
+    m_aiText = t;
+    m_aiQuery = util::fromUtf8(t);
+    m_aiUrl = aiSearchUrl(t, m_aiMode);
     // Prefer the answer inside PDFbin: an embedded Chromium (WebView2) as a CHILD overlay window
     // floating near the selection (like the mini-menu, but bigger), clamped into the page area,
     // so the rest of the view stays visible and usable.
@@ -809,6 +820,36 @@ void Shell::drawAiPopup()
         m_webViewPopup = nullptr;
         m_aiPopup = true;
     }
+    // The AI/Search toggle on the overlay's title bar: left = google.com/ai?q=...,
+    // right = google.com/search?q=... Flipping rebuilds the URL from the same selected
+    // text and navigates the embedded view (or retargets the fallback's Open button).
+    auto drawModeToggle = [&](const D2D_RECT_F& pill) {
+        const float half = Ui::width(pill) * 0.5f;
+        const D2D_RECT_F aiHalf = Ui::rect(pill.left, pill.top, half, Ui::height(pill));
+        const D2D_RECT_F webHalf = Ui::rect(pill.left + half, pill.top, half, Ui::height(pill));
+        ui.fill(pill, m_theme.panelBg, 11.0f);
+        ui.stroke(pill, m_theme.border, 1.0f, 11.0f);
+        ui.fill(m_aiMode ? aiHalf : webHalf, m_theme.accent, 11.0f);
+        ui.text(L"AI", aiHalf, 12.0f, m_aiMode ? ui::rgb(0xFFFFFF) : m_theme.textSecondary, true, DWRITE_TEXT_ALIGNMENT_CENTER);
+        ui.text(L"Search", webHalf, 12.0f, !m_aiMode ? ui::rgb(0xFFFFFF) : m_theme.textSecondary, true, DWRITE_TEXT_ALIGNMENT_CENTER);
+        bool flip = false;
+        if (ui.clicked("aimode:ai", aiHalf) && !m_aiMode) {
+            m_aiMode = true;
+            flip = true;
+        }
+        if (ui.clicked("aimode:web", webHalf) && m_aiMode) {
+            m_aiMode = false;
+            flip = true;
+        }
+        if (flip) {
+            m_aiUrl = aiSearchUrl(m_aiText, m_aiMode);
+            if (m_webViewPopup && IsWindow(m_webViewPopup)) {
+                wv::navigate(m_webViewPopup, m_aiUrl);
+                layoutWebEmbed();
+            }
+            invalidate();
+        }
+    };
     // The in-app web/AI overlay (a child WebView2 window docked at the page area's right edge):
     // its top strip belongs to the parent, so draw the title and a close button there.
     if (m_webViewPopup) {
@@ -816,8 +857,10 @@ void Shell::drawAiPopup()
                                         Ui::width(m_webEmbedRect), 30.0f);
         ui.fill(bar, m_theme.panelBg, 4.0f);
         ui.stroke(bar, m_theme.border, 1.0f, 4.0f);
-        ui.text(L"Web / AI search", Ui::rect(bar.left + 10, bar.top + 5, Ui::width(bar) - 44, 20),
+        const D2D_RECT_F toggle = Ui::rect(bar.right - 28 - 158, bar.top + 4, 150, 22);
+        ui.text(L"Web / AI search", Ui::rect(bar.left + 10, bar.top + 5, toggle.left - bar.left - 18, 20),
                 12.0f, m_theme.textSecondary);
+        drawModeToggle(toggle);
         const D2D_RECT_F cb = Ui::rect(bar.right - 28, bar.top + 3, 24, 24);
         if (ui.iconButton("webembed:close", "x", cb, m_theme.textSecondary, false, 14.0f, 4.0f)) {
             // Deferred: this runs inside WM_PAINT rendering, where destroying the child
@@ -843,15 +886,17 @@ void Shell::drawAiPopup()
     ui.shadow(r, 12.0f);
     ui.fill(r, m_theme.panelBg, 12.0f);
     ui.stroke(r, m_theme.border, 1.0f, 12.0f);
-    ui.text(L"Search the web / AI", Ui::rect(r.left + 24, r.top + 20, Ui::width(r) - 48, 26), 16.0f, m_theme.text, true);
-    ui.text(m_aiQuery.c_str(), Ui::rect(r.left + 24, r.top + 56, Ui::width(r) - 48, 60), 13.0f, m_theme.textSecondary, false,
+    ui.text(L"Search the web / AI", Ui::rect(r.left + 24, r.top + 18, Ui::width(r) - 48, 26), 16.0f, m_theme.text, true);
+    drawModeToggle(Ui::rect(r.left + 24, r.top + 50, 170, 26));
+    ui.text(m_aiQuery.c_str(), Ui::rect(r.left + 24, r.top + 86, Ui::width(r) - 48, 54), 13.0f, m_theme.textSecondary, false,
             DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, true);
-    ui.text(L"The answer opens in Google AI Mode. PDFbin shows the answer inside the app when the Microsoft Edge WebView2 runtime is installed (Windows normally ships and updates it); install that runtime to see results here.",
-            Ui::rect(r.left + 24, r.top + 124, Ui::width(r) - 48, 90), 12.0f, m_theme.textTertiary, false,
+    ui.text(util::format(L"The answer opens in %s. PDFbin shows the answer inside the app when the Microsoft Edge WebView2 runtime is installed (Windows normally ships and updates it); install that runtime to see results here.",
+                         m_aiMode ? L"Google AI Mode" : L"Google Search").c_str(),
+            Ui::rect(r.left + 24, r.top + 146, Ui::width(r) - 48, 90), 12.0f, m_theme.textTertiary, false,
             DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, true);
     const D2D_RECT_F open = Ui::rect(r.left + 24, r.bottom - 60, Ui::width(r) - 48 - 88, 36);
     ui.fill(open, m_theme.accent, 6.0f);
-    ui.text(L"Open in Google AI", open, 13.0f, ui::rgb(0xFFFFFF), true, DWRITE_TEXT_ALIGNMENT_CENTER);
+    ui.text(m_aiMode ? L"Open in Google AI" : L"Open in Google Search", open, 13.0f, ui::rgb(0xFFFFFF), true, DWRITE_TEXT_ALIGNMENT_CENTER);
     if (ui.clicked("aipopup:open", open)) {
         ShellExecuteW(m_hwnd, L"open", m_aiUrl.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
         m_aiPopup = false;

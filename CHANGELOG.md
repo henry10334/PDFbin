@@ -3,6 +3,17 @@
 All notable changes to PDFbin, newest first. Every change to the source tree bumps the build
 number in `src/version.h` and adds an entry here (see `docs/VERSIONING.md`).
 
+## 1.0.0 (build 36) - 2026-12-29
+
+### Changed - AI/Search toggle on the web overlay title bar
+The web/AI search overlay (and its no-WebView2 fallback panel) gains a title-bar toggle:
+**AI** uses `https://www.google.com/ai?q=<selected text>`, **Search** uses
+`https://www.google.com/search?q=<selected text>`. The query is now the selected text
+itself (previously `"..." means` against Google AI Mode's udm=50). Flipping the toggle
+rebuilds the URL from the same selection and navigates the embedded view in place (or
+retargets the fallback's Open button, whose label and text follow the mode). Defaults to
+the AI side, as before.
+
 ## 1.0.0 (build 35) - 2026-12-29
 
 ### Added - direct Tesseract OCR engine + OCR Verify screen
