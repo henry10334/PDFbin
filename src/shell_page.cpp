@@ -618,6 +618,150 @@ bool Shell::drawTurnPage(DocumentTab& tab, int pageIndex, const D2D_RECT_F& page
     return true;
 }
 
+void Shell::drawPagesFor(DocumentTab& tab, const D2D_RECT_F& area, bool interactive)
+{
+    Ui& ui = *m_ui;
+    if (!tab.document || !tab.document->isOpen()) return;
+    const int count = tab.document->pageCount();
+    if (count == 0) return;
+    // Pages (pdfcraft draws the row's pages that show; the rest are off the view).
+    // Preferences > Rendering: page bitmap resolution (100 / 150 / 200 %).
+    const float ppp = tab.zoom * 96.0f / 72.0f * m_scale * (static_cast<float>(m_settings.renderScale) / 100.0f);   // bitmap pixels per point
+    ui.fill(area, m_theme.canvasBg);
+    const float ox = area.left - tab.scrollX, oy = area.top - tab.scrollY;
+    const bool showShadow = tab.pageGaps;
+    ui.pushClip(area);
+    for (int p = 0; p < count; ++p) {
+        const layout::Rect& r = tab.placed.rects[static_cast<size_t>(p)];
+        const D2D_RECT_F pageRect = Ui::rect(ox + static_cast<float>(r.x0), oy + static_cast<float>(r.y0),
+                                             static_cast<float>(r.width()), static_cast<float>(r.height()));
+        if (pageRect.bottom < area.top || pageRect.top > area.bottom)
+            continue;
+        if (showShadow)
+            ui.shadow(pageRect, 1.0f);
+        ui.fill(pageRect, m_settings.nightMode ? rgb(0x1F1F1F) : m_theme.paper);
+        // Tiles when the page raster would exceed pdfcraft's 4096px threshold (build 45):
+        // only the tiles in view are rendered, so deep zoom never allocates a whole-page
+        // pixmap. Rasters at or under the threshold keep the whole-page bitmap below.
+        const geom::PageRect bounds = tab.document->pageBounds(p);
+        const double rasterMax = std::max(bounds.width() * ppp, bounds.height() * ppp);
+        // Presenter: while a /Trans turn plays on the current page, its pieces
+        // replace the page bitmap (build 46, pdfcraft's presenter::frame).
+        bool drewTurn = false;
+        if (interactive && p == tab.page) {
+            PageTransitionInfo tinfo;
+            float tprog = -1.0f;
+            if (presenterTurnInfo(tinfo, tprog))
+                drewTurn = drawTurnPage(tab, p, pageRect, tinfo, tprog, ppp);
+        }
+        if (drewTurn) {
+            // The turn's pieces are on the paper already.
+        } else if (bounds.width() > 0 && rasterMax > 4096.0) {
+            const float k = Ui::width(pageRect) / static_cast<float>(bounds.width());   // screen px per point
+            // The visible part of the slot, in page points: with the view rotated the slot
+            // stays unrotated (the content rotates in place), so inverse-rotate the visible
+            // corners about the page centre and take their box, one tile of margin over it.
+            D2D_RECT_F vis = pageRect;
+            vis.left = std::max(vis.left, area.left);
+            vis.top = std::max(vis.top, area.top);
+            vis.right = std::min(vis.right, area.right);
+            vis.bottom = std::min(vis.bottom, area.bottom);
+            float vLeft = vis.left, vTop = vis.top, vRight = vis.right, vBottom = vis.bottom;
+            if (tab.rotation != 0) {
+                const float theta = static_cast<float>(tab.rotation) * 3.14159265f / 180.0f;
+                const float cs = std::cos(theta), sn = std::sin(theta);
+                const float ccx = (pageRect.left + pageRect.right) * 0.5f, ccy = (pageRect.top + pageRect.bottom) * 0.5f;
+                vLeft = vTop = std::numeric_limits<float>::max();
+                vRight = vBottom = -std::numeric_limits<float>::max();
+                const float corners[4][2] = { { vis.left, vis.top }, { vis.right, vis.top },
+                                              { vis.right, vis.bottom }, { vis.left, vis.bottom } };
+                for (const auto& q : corners) {
+                    const float dx = q[0] - ccx, dy = q[1] - ccy;
+                    const float rx = ccx + dx * cs + dy * sn;    // inverse rotation (-theta)
+                    const float ry = ccy - dx * sn + dy * cs;
+                    vLeft = std::min(vLeft, rx);
+                    vRight = std::max(vRight, rx);
+                    vTop = std::min(vTop, ry);
+                    vBottom = std::max(vBottom, ry);
+                }
+            }
+            const double ts = PageCache::kTilePx / ppp;         // tile side in points
+            const double visX0 = bounds.x0 + (vLeft - pageRect.left) / k;
+            const double visY0 = bounds.y0 + (vTop - pageRect.top) / k;
+            const double visX1 = bounds.x0 + (vRight - pageRect.left) / k;
+            const double visY1 = bounds.y0 + (vBottom - pageRect.top) / k;
+            const int tx0 = std::max(0, static_cast<int>(std::floor((visX0 - bounds.x0) / ts)) - 1);
+            const int ty0 = std::max(0, static_cast<int>(std::floor((visY0 - bounds.y0) / ts)) - 1);
+            const int txMax = static_cast<int>(std::ceil(bounds.width() / ts)) - 1;
+            const int tyMax = static_cast<int>(std::ceil(bounds.height() / ts)) - 1;
+            const int tx1 = std::min(txMax, static_cast<int>(std::floor((visX1 - bounds.x0) / ts)) + 1);
+            const int ty1 = std::min(tyMax, static_cast<int>(std::floor((visY1 - bounds.y0) / ts)) + 1);
+            const bool rot = tab.rotation != 0;
+            D2D1_MATRIX_3X2_F prev = D2D1::IdentityMatrix();
+            if (rot) {
+                m_graphics.dc()->GetTransform(&prev);
+                const float cx = (pageRect.left + pageRect.right) * 0.5f, cy = (pageRect.top + pageRect.bottom) * 0.5f;
+                const D2D1_MATRIX_3X2_F t = D2D1::Matrix3x2F::Rotation(static_cast<FLOAT>(tab.rotation), D2D1::Point2F(cx, cy));
+                m_graphics.dc()->SetTransform(t * prev);
+            }
+            for (int ty = ty0; ty <= ty1; ++ty) {
+                for (int tx = tx0; tx <= tx1; ++tx) {
+                    geom::PageRect tr;
+                    if (ID2D1Bitmap1* tb = m_pages.tile(m_graphics.dc(), *tab.document, p, ppp, tx, ty, tr)) {
+                        const D2D_RECT_F dest = Ui::rect(pageRect.left + (tr.x0 - bounds.x0) * k,
+                                                         pageRect.top + (tr.y0 - bounds.y0) * k,
+                                                         (tr.x1 - tr.x0) * k, (tr.y1 - tr.y0) * k);
+                        m_graphics.dc()->DrawBitmap(tb, &dest, 1.0f, D2D1_INTERPOLATION_MODE_LINEAR, nullptr, nullptr);
+                    }
+                }
+            }
+            if (rot)
+                m_graphics.dc()->SetTransform(prev);
+        } else if (ID2D1Bitmap1* bmp = m_pages.get(m_graphics.dc(), *tab.document, p, ppp)) {
+            D2D_RECT_F dest = pageRect;
+            if (tab.rotation != 0) {
+                // Draw rotated: D2D's DrawBitmap takes an axis-aligned rect, so rotate the
+                // context about the page centre and swap w/h for 90/270.
+                D2D1_MATRIX_3X2_F prev = D2D1::IdentityMatrix();
+                m_graphics.dc()->GetTransform(&prev);
+                const float cx = (pageRect.left + pageRect.right) * 0.5f, cy = (pageRect.top + pageRect.bottom) * 0.5f;
+                const D2D1_MATRIX_3X2_F t = D2D1::Matrix3x2F::Rotation(static_cast<FLOAT>(tab.rotation), D2D1::Point2F(cx, cy));
+                m_graphics.dc()->SetTransform(t * prev);
+                const float bw = static_cast<float>(bmp->GetPixelSize().width) / m_scale * (96.0f / 96.0f);
+                const float bh = static_cast<float>(bmp->GetPixelSize().height) / m_scale;
+                const D2D_RECT_F unrot = Ui::rect(cx - bw * 0.5f, cy - bh * 0.5f, bw, bh);
+                m_graphics.dc()->DrawBitmap(bmp, &unrot, 1.0f, D2D1_INTERPOLATION_MODE_LINEAR, nullptr, nullptr);
+                m_graphics.dc()->SetTransform(prev);
+            } else {
+                m_graphics.dc()->DrawBitmap(bmp, &dest, 1.0f, D2D1_INTERPOLATION_MODE_LINEAR, nullptr, nullptr);
+            }
+        }
+        // Search hits on this page (page points through the page's mapping, view rotation applied).
+        if (interactive && m_findOpen && p < static_cast<int>(m_findMatches.size())) {
+            const std::vector<SearchHit>& hits = m_findMatches[static_cast<size_t>(p)];
+            if (!hits.empty()) {
+                const PageMap map = pageMapFor(tab, p, pageRect);
+                const std::optional<find::FindMatchRef> current = m_find.current();
+                for (size_t idx = 0; idx < hits.size(); ++idx) {
+                    const SearchHit& hit = hits[idx];
+                    const bool isCurrent = current && current->page == p && current->index == static_cast<int>(idx);
+                    ui.fill(viewRectToScreen(map, hit.x0, hit.y0, hit.x1, hit.y1), isCurrent ? m_theme.searchHitCurrent : m_theme.searchHit, 2.0f);
+                }
+            }
+        }
+        // The Select tool's text selection on this page (pdfcraft `paint_marks`).
+        if (interactive && tab.selection)
+            paintSelection(ui, tab, p, pageMapFor(tab, p, pageRect));
+        if (interactive && m_selImagePage == p)                       // the Edit-text tool's selected image
+            drawSelectedImage(ui, tab, p, pageMapFor(tab, p, pageRect));
+        if (interactive && annotSelectionValid(tab) && m_selAnnot.page == p)
+            drawSelectedAnnot(ui, tab, p, pageMapFor(tab, p, pageRect));
+        if (interactive && p == tab.page)
+            m_pageRect = pageRect;
+    }
+    ui.popClip();
+}
+
 void Shell::drawPageArea()
 {
     Ui& ui = *m_ui;
@@ -759,7 +903,7 @@ void Shell::drawPageArea()
         annotPress(*tab, pointerPage, pointerRect, m_input.x, m_input.y);
     } else if (panTool && m_tool == Tool::Hand && !m_spaceHeld && m_overAnnotHandle >= 0 && ui.pressedOn("pageannot", m_pageArea)) {
         annotPress(*tab, pointerPage, pointerRect, m_input.x, m_input.y);
-    } else if (m_fullScreen && m_settings.pageTransitions && !panTool && ui.pressedOn("pagepresent", m_pageArea)) {
+    } else if (m_fullScreen && m_settings.pageTransitions && !m_splitView && !panTool && ui.pressedOn("pagepresent", m_pageArea)) {
         // Presenter click (build 46): a plain click turns forward, Shift back,
         // deferred 300 ms so a double-click's second click can still cancel it
         // (pdfcraft's click_turn). Links and annotation handles above keep theirs.
@@ -932,141 +1076,39 @@ void Shell::drawPageArea()
     tab->scrollY = std::clamp(tab->scrollY, static_cast<float>(tab->range.y0), static_cast<float>(tab->range.y1));
 
     // Pages (pdfcraft draws the row's pages that show; the rest are off the view).
-    // Preferences > Rendering: page bitmap resolution (100 / 150 / 200 %).
-    const float ppp = tab->zoom * 96.0f / 72.0f * m_scale * (static_cast<float>(m_settings.renderScale) / 100.0f);   // bitmap pixels per point
-    ui.fill(m_pageArea, m_theme.canvasBg);
-    const float ox = m_pageArea.left - tab->scrollX, oy = m_pageArea.top - tab->scrollY;
-    const bool showShadow = tab->pageGaps;
-    ui.pushClip(m_pageArea);
-    for (int p = 0; p < count; ++p) {
-        const layout::Rect& r = tab->placed.rects[static_cast<size_t>(p)];
-        const D2D_RECT_F pageRect = Ui::rect(ox + static_cast<float>(r.x0), oy + static_cast<float>(r.y0),
-                                             static_cast<float>(r.width()), static_cast<float>(r.height()));
-        if (pageRect.bottom < m_pageArea.top || pageRect.top > m_pageArea.bottom)
-            continue;
-        if (showShadow)
-            ui.shadow(pageRect, 1.0f);
-        ui.fill(pageRect, m_settings.nightMode ? rgb(0x1F1F1F) : m_theme.paper);
-        // Tiles when the page raster would exceed pdfcraft's 4096px threshold (build 45):
-        // only the tiles in view are rendered, so deep zoom never allocates a whole-page
-        // pixmap. Rasters at or under the threshold keep the whole-page bitmap below.
-        const geom::PageRect bounds = tab->document->pageBounds(p);
-        const double rasterMax = std::max(bounds.width() * ppp, bounds.height() * ppp);
-        // Presenter: while a /Trans turn plays on the current page, its pieces
-        // replace the page bitmap (build 46, pdfcraft's presenter::frame).
-        bool drewTurn = false;
-        if (p == tab->page) {
-            PageTransitionInfo tinfo;
-            float tprog = -1.0f;
-            if (presenterTurnInfo(tinfo, tprog))
-                drewTurn = drawTurnPage(*tab, p, pageRect, tinfo, tprog, ppp);
-        }
-        if (drewTurn) {
-            // The turn's pieces are on the paper already.
-        } else if (bounds.width() > 0 && rasterMax > 4096.0) {
-            const float k = Ui::width(pageRect) / static_cast<float>(bounds.width());   // screen px per point
-            // The visible part of the slot, in page points: with the view rotated the slot
-            // stays unrotated (the content rotates in place), so inverse-rotate the visible
-            // corners about the page centre and take their box, one tile of margin over it.
-            D2D_RECT_F vis = pageRect;
-            vis.left = std::max(vis.left, m_pageArea.left);
-            vis.top = std::max(vis.top, m_pageArea.top);
-            vis.right = std::min(vis.right, m_pageArea.right);
-            vis.bottom = std::min(vis.bottom, m_pageArea.bottom);
-            float vLeft = vis.left, vTop = vis.top, vRight = vis.right, vBottom = vis.bottom;
-            if (tab->rotation != 0) {
-                const float theta = static_cast<float>(tab->rotation) * 3.14159265f / 180.0f;
-                const float cs = std::cos(theta), sn = std::sin(theta);
-                const float ccx = (pageRect.left + pageRect.right) * 0.5f, ccy = (pageRect.top + pageRect.bottom) * 0.5f;
-                vLeft = vTop = std::numeric_limits<float>::max();
-                vRight = vBottom = -std::numeric_limits<float>::max();
-                const float corners[4][2] = { { vis.left, vis.top }, { vis.right, vis.top },
-                                              { vis.right, vis.bottom }, { vis.left, vis.bottom } };
-                for (const auto& q : corners) {
-                    const float dx = q[0] - ccx, dy = q[1] - ccy;
-                    const float rx = ccx + dx * cs + dy * sn;    // inverse rotation (-theta)
-                    const float ry = ccy - dx * sn + dy * cs;
-                    vLeft = std::min(vLeft, rx);
-                    vRight = std::max(vRight, rx);
-                    vTop = std::min(vTop, ry);
-                    vBottom = std::max(vBottom, ry);
+    drawPagesFor(*tab, m_pageArea, true);
+
+    // Split view's second pane (build 47): another tab's pages, view-only.
+    // The wheel scrolls/zooms it; a click there swaps it into the main pane.
+    if (m_splitView) {
+        if (DocumentTab* other = splitTab()) {
+            const D2D_RECT_F savedArea = m_pageArea;
+            m_pageArea = m_splitArea;                 // rebuildLayout sizes to the pane
+            rebuildLayout(*other);
+            const float wheel2 = ui.wheelNotchesOver(m_splitArea);
+            if (wheel2 != 0.0f) {
+                if ((GetKeyState(VK_CONTROL) & 0x8000) != 0) {
+                    other->fit = layout::Fit::None;
+                    other->zoom = std::clamp(other->zoom * std::pow(1.1f, wheel2), 0.01f, 64.0f);
+                    rebuildLayout(*other);            // re-centres on the zoom (its own logic)
+                } else {
+                    other->scrollY -= wheel2 * wheelLine();
+                    other->scrollX = std::clamp(other->scrollX, static_cast<float>(other->range.x0), static_cast<float>(other->range.x1));
+                    other->scrollY = std::clamp(other->scrollY, static_cast<float>(other->range.y0), static_cast<float>(other->range.y1));
                 }
             }
-            const double ts = PageCache::kTilePx / ppp;         // tile side in points
-            const double visX0 = bounds.x0 + (vLeft - pageRect.left) / k;
-            const double visY0 = bounds.y0 + (vTop - pageRect.top) / k;
-            const double visX1 = bounds.x0 + (vRight - pageRect.left) / k;
-            const double visY1 = bounds.y0 + (vBottom - pageRect.top) / k;
-            const int tx0 = std::max(0, static_cast<int>(std::floor((visX0 - bounds.x0) / ts)) - 1);
-            const int ty0 = std::max(0, static_cast<int>(std::floor((visY0 - bounds.y0) / ts)) - 1);
-            const int txMax = static_cast<int>(std::ceil(bounds.width() / ts)) - 1;
-            const int tyMax = static_cast<int>(std::ceil(bounds.height() / ts)) - 1;
-            const int tx1 = std::min(txMax, static_cast<int>(std::floor((visX1 - bounds.x0) / ts)) + 1);
-            const int ty1 = std::min(tyMax, static_cast<int>(std::floor((visY1 - bounds.y0) / ts)) + 1);
-            const bool rot = tab->rotation != 0;
-            D2D1_MATRIX_3X2_F prev = D2D1::IdentityMatrix();
-            if (rot) {
-                m_graphics.dc()->GetTransform(&prev);
-                const float cx = (pageRect.left + pageRect.right) * 0.5f, cy = (pageRect.top + pageRect.bottom) * 0.5f;
-                const D2D1_MATRIX_3X2_F t = D2D1::Matrix3x2F::Rotation(static_cast<FLOAT>(tab->rotation), D2D1::Point2F(cx, cy));
-                m_graphics.dc()->SetTransform(t * prev);
+            m_pageArea = savedArea;
+            if (ui.pressedOn("splitpane", m_splitArea)) {
+                for (size_t k = 0; k < m_tabs.size(); ++k)
+                    if (&m_tabs[k] == other) { m_active = static_cast<int>(k); break; }
+                m_splitDoc = tab->document.get();     // the old main becomes the second pane
+                invalidate();
+                return;                               // redraw with the panes swapped
             }
-            for (int ty = ty0; ty <= ty1; ++ty) {
-                for (int tx = tx0; tx <= tx1; ++tx) {
-                    geom::PageRect tr;
-                    if (ID2D1Bitmap1* tb = m_pages.tile(m_graphics.dc(), *tab->document, p, ppp, tx, ty, tr)) {
-                        const D2D_RECT_F dest = Ui::rect(pageRect.left + (tr.x0 - bounds.x0) * k,
-                                                         pageRect.top + (tr.y0 - bounds.y0) * k,
-                                                         (tr.x1 - tr.x0) * k, (tr.y1 - tr.y0) * k);
-                        m_graphics.dc()->DrawBitmap(tb, &dest, 1.0f, D2D1_INTERPOLATION_MODE_LINEAR, nullptr, nullptr);
-                    }
-                }
-            }
-            if (rot)
-                m_graphics.dc()->SetTransform(prev);
-        } else if (ID2D1Bitmap1* bmp = m_pages.get(m_graphics.dc(), *tab->document, p, ppp)) {
-            D2D_RECT_F dest = pageRect;
-            if (tab->rotation != 0) {
-                // Draw rotated: D2D's DrawBitmap takes an axis-aligned rect, so rotate the
-                // context about the page centre and swap w/h for 90/270.
-                D2D1_MATRIX_3X2_F prev = D2D1::IdentityMatrix();
-                m_graphics.dc()->GetTransform(&prev);
-                const float cx = (pageRect.left + pageRect.right) * 0.5f, cy = (pageRect.top + pageRect.bottom) * 0.5f;
-                const D2D1_MATRIX_3X2_F t = D2D1::Matrix3x2F::Rotation(static_cast<FLOAT>(tab->rotation), D2D1::Point2F(cx, cy));
-                m_graphics.dc()->SetTransform(t * prev);
-                const float bw = static_cast<float>(bmp->GetPixelSize().width) / m_scale * (96.0f / 96.0f);
-                const float bh = static_cast<float>(bmp->GetPixelSize().height) / m_scale;
-                const D2D_RECT_F unrot = Ui::rect(cx - bw * 0.5f, cy - bh * 0.5f, bw, bh);
-                m_graphics.dc()->DrawBitmap(bmp, &unrot, 1.0f, D2D1_INTERPOLATION_MODE_LINEAR, nullptr, nullptr);
-                m_graphics.dc()->SetTransform(prev);
-            } else {
-                m_graphics.dc()->DrawBitmap(bmp, &dest, 1.0f, D2D1_INTERPOLATION_MODE_LINEAR, nullptr, nullptr);
-            }
+            drawPagesFor(*other, m_splitArea, false);
+            ui.fill(Ui::rect(m_splitArea.left - 1.0f, m_splitArea.top, 1.0f, Ui::height(m_splitArea)), m_theme.border);
         }
-        // Search hits on this page (page points through the page's mapping, view rotation applied).
-        if (m_findOpen && p < static_cast<int>(m_findMatches.size())) {
-            const std::vector<SearchHit>& hits = m_findMatches[static_cast<size_t>(p)];
-            if (!hits.empty()) {
-                const PageMap map = pageMapFor(*tab, p, pageRect);
-                const std::optional<find::FindMatchRef> current = m_find.current();
-                for (size_t idx = 0; idx < hits.size(); ++idx) {
-                    const SearchHit& hit = hits[idx];
-                    const bool isCurrent = current && current->page == p && current->index == static_cast<int>(idx);
-                    ui.fill(viewRectToScreen(map, hit.x0, hit.y0, hit.x1, hit.y1), isCurrent ? m_theme.searchHitCurrent : m_theme.searchHit, 2.0f);
-                }
-            }
-        }
-        // The Select tool's text selection on this page (pdfcraft `paint_marks`).
-        if (tab->selection)
-            paintSelection(ui, *tab, p, pageMapFor(*tab, p, pageRect));
-        if (m_selImagePage == p)                       // the Edit-text tool's selected image
-            drawSelectedImage(ui, *tab, p, pageMapFor(*tab, p, pageRect));
-        if (annotSelectionValid(*tab) && m_selAnnot.page == p)
-            drawSelectedAnnot(ui, *tab, p, pageMapFor(*tab, p, pageRect));
-        if (p == tab->page)
-            m_pageRect = pageRect;
     }
-    ui.popClip();
     drawSelectionMenu();   // the selection's floating mini-menu (icon buttons), if any
     drawTextBoxEditor();  // the inline add-text box while typing, if any
     drawAiPopup();         // the web/AI search fallback popup, when shown

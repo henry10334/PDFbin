@@ -5041,7 +5041,7 @@ void Shell::decorateMenuItem(ui::MenuItem& it)
     case CommandId::ViewReadMode:         it.checked = m_mode == Mode::Read; break;
     case CommandId::ViewRightPanel:       it.checked = m_rightPanelOpen; break;
     case CommandId::ViewToolsPane:        it.checked = m_toolsPaneOpen; break;
-    case CommandId::ViewSplit:            it.checked = false; break;      // no split view yet
+    case CommandId::ViewSplit:            it.checked = m_splitView; break;
     case CommandId::ViewThemeSystem:      it.checked = m_themeChoice == ThemeChoice::System; break;
     case CommandId::ViewThemeLight:       it.checked = m_themeChoice == ThemeChoice::Light; break;
     case CommandId::ViewThemeDark:        it.checked = m_themeChoice == ThemeChoice::Dark; break;
@@ -5332,9 +5332,22 @@ void Shell::runCommand(CommandId command)
     case CommandId::ViewToolsPane:
         m_toolsPaneOpen = !m_toolsPaneOpen;
         break;
-    case CommandId::ViewSplit:
-        m_toolsPaneOpen = true;
+    case CommandId::ViewSplit: {
+        if (m_splitView) {
+            m_splitView = false;
+            m_splitDoc = nullptr;
+        } else if (m_tabs.size() < 2) {
+            toast(L"Open a second document to split the view.");
+        } else {
+            m_splitView = true;
+            m_splitDoc = nullptr;    // ensureSplitTab picks the next tab
+            ensureSplitTab();
+            if (!m_splitView)
+                toast(L"Open a second document to split the view.");
+        }
+        invalidate();
         break;
+    }
     case CommandId::ViewCommentsList:
         showPanel(RightPanelKind::Comments);
         break;

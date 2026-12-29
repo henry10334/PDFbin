@@ -151,6 +151,38 @@ void Shell::noteClick()
     m_lastClickY = m_input.y;
 }
 
+DocumentTab* Shell::splitTab()
+{
+    if (!m_splitView || !m_splitDoc) return nullptr;
+    for (DocumentTab& t : m_tabs)
+        if (t.document.get() == m_splitDoc) return &t;
+    return nullptr;
+}
+
+void Shell::ensureSplitTab()
+{
+    if (!m_splitView) return;
+    DocumentTab* main = activeTab();
+    if (!main) {
+        m_splitView = false;
+        m_splitDoc = nullptr;
+        return;
+    }
+    if (DocumentTab* other = splitTab())
+        if (other != main) return;
+    // The next document tab after the main one, cyclically: while split lasts,
+    // the second pane stays filled whenever another document is open.
+    for (size_t k = 1; k <= m_tabs.size(); ++k) {
+        DocumentTab& cand = m_tabs[(static_cast<size_t>(m_active) + k) % m_tabs.size()];
+        if (&cand != main && cand.document && cand.document->isOpen()) {
+            m_splitDoc = cand.document.get();
+            return;
+        }
+    }
+    m_splitView = false;              // nothing second to show
+    m_splitDoc = nullptr;
+}
+
 void Shell::ensureTransitions(DocumentTab& tab)
 {
     if (tab.transitionsDoc == tab.document.get()) return;
@@ -167,7 +199,7 @@ void Shell::ensureTransitions(DocumentTab& tab)
 
 void Shell::presenterStep()
 {
-    if (!m_fullScreen || !m_settings.pageTransitions) return;
+    if (!m_fullScreen || !m_settings.pageTransitions || m_splitView) return;
     DocumentTab* tab = activeTab();
     if (!tab || !tab->document || !tab->document->isOpen()) return;
     const ULONGLONG now = GetTickCount64();
@@ -205,7 +237,7 @@ void Shell::presenterStep()
 bool Shell::presenterTurnInfo(PageTransitionInfo& info, float& progress)
 {
     progress = -1.0f;
-    if (!m_fullScreen || !m_settings.pageTransitions) return false;
+    if (!m_fullScreen || !m_settings.pageTransitions || m_splitView) return false;
     DocumentTab* tab = activeTab();
     if (!tab || !tab->document || !tab->document->isOpen()) return false;
     ensureTransitions(*tab);

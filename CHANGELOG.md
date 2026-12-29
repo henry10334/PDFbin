@@ -3,6 +3,25 @@
 All notable changes to PDFbin, newest first. Every change to the source tree bumps the build
 number in `src/version.h` and adds an entry here (see `docs/VERSIONING.md`).
 
+## 1.0.0 (build 47) - 2026-12-29
+
+### Added - Split view: a second document beside the main pane
+Third of the audit's remaining ports. View > Split (Ctrl+\) divides the page area in
+halves: the main pane keeps the active tab with full tool support, and the right pane
+shows a second open document (the next tab after the main one). This is the first step
+toward pdfcraft's pane model (`crates/ui-egui/src/panes.rs` - there, each pane has its
+own tab strip; here the second pane is view-only):
+
+- The second pane scrolls with the wheel and zooms with Ctrl+wheel, independently of
+  the main pane (each tab already carried its own view state). Clicking in the second
+  pane swaps it into the main pane; the previous main document becomes the second pane.
+- Splitting needs a second open document; with only one tab it says so. Closing the
+  second pane's tab advances it to the next document, and split ends when none remain.
+  Split does not persist across sessions (pdfcraft reopens unsplit too).
+- The page-drawing loop moved into `drawPagesFor(tab, area, interactive)` so both panes
+  share it; overlays and the presenter turn draw only in the main pane, and the
+  presenter itself stays off while split (two documents are on show).
+
 ## 1.0.0 (build 46) - 2026-12-29
 
 ### Added - Presenter: /Trans page transitions + /Dur auto-advance in full screen

@@ -74,6 +74,16 @@ void Shell::layout()
         right = right - kRailWidth - 1.0f;
     }
     m_pageArea = Ui::rect(left, y, std::max(1.0f, right - left), h - y);
+    ensureSplitTab();
+    m_splitArea = D2D_RECT_F{};
+    if (m_splitView) {
+        // Split view (build 47): the page area's right half is the second pane;
+        // the main pane (m_pageArea) keeps every input path unchanged.
+        const float fullW = Ui::width(m_pageArea);
+        const float halfW = std::max(1.0f, fullW * 0.5f);
+        m_splitArea = Ui::rect(m_pageArea.left + halfW, m_pageArea.top, std::max(1.0f, fullW - halfW), Ui::height(m_pageArea));
+        m_pageArea = Ui::rect(m_pageArea.left, m_pageArea.top, halfW, Ui::height(m_pageArea));
+    }
 
     // The floating palette sits 10 pt into the page area's left margin, 14 pt below the bar.
     const float pw = std::min(kPaletteWidth, Ui::width(m_pageArea) - 8.0f);

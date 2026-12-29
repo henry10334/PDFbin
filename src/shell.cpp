@@ -1241,7 +1241,7 @@ LRESULT Shell::handleMessage(UINT msg, WPARAM wParam, LPARAM lParam)
                 clearSelection(*t);                      // Escape clears the text selection
                 m_input.escape = false;
             }
-        } else if (m_fullScreen && m_settings.pageTransitions && (key == VK_SPACE || key == VK_RETURN || key == VK_BACK) && !m_ui->hasFocus()) {
+        } else if (m_fullScreen && m_settings.pageTransitions && (key == VK_SPACE || key == VK_RETURN || key == VK_BACK) && !m_splitView && !m_ui->hasFocus()) {
             // Presenter keys turn pages at once (pdfcraft PRESENT_KEYS + Submit):
             // Space/Enter forward, Backspace or Shift+Enter back.
             DocumentTab* tab = activeTab();

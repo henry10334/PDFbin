@@ -255,6 +255,13 @@ private:
     // bitmap, piece by piece. False = nothing drawn (caller uses the normal path).
     bool drawTurnPage(DocumentTab& tab, int pageIndex, const D2D_RECT_F& pageRect,
                       const PageTransitionInfo& info, float progress, float ppp);
+    // Split view (build 47): the second pane's tab by its Document identity, and
+    // keeping it filled (the next tab after the main one) while split lasts.
+    DocumentTab* splitTab();
+    void ensureSplitTab();
+    // The pages draw (one tab into one area): interactive adds the find and
+    // selection overlays and the presenter turn; the second pane draws plain.
+    void drawPagesFor(DocumentTab& tab, const D2D_RECT_F& area, bool interactive);
     void clearSelection(DocumentTab& tab) noexcept;
     void selectPress(DocumentTab& tab, int page, const PageMap& map, bool column, bool shift, int clicks);
     std::optional<TextSelection> unitRun(const DocumentTab& tab, const TextSelectGesture& g, int headPage, int hit,
@@ -653,6 +660,12 @@ private:
     bool m_presentPendingForward = true;
     ULONGLONG m_lastPointerMoveMs = 0;
     bool m_pointerHidden = false;
+    // Split view (build 47): the page area's right half shows a second tab
+    // (m_splitDoc identifies it across tab-vector moves). View-only there:
+    // wheel scrolls/zooms it, a click swaps it into the main pane.
+    bool m_splitView = false;
+    const Document* m_splitDoc = nullptr;
+    D2D_RECT_F m_splitArea{};
     RECT m_restoreRect{};
 
     // Tabs and modes.
