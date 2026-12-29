@@ -28,7 +28,7 @@ enum class CommandId : uint32_t {
     ViewFitWidthScrolling, ViewFitOnePage,
     ViewThemeSystem, ViewThemeLight, ViewThemeDark,
     ViewSidePanel, ViewPageThumbnails, ViewToolsPane, ViewSplit, ViewCommentsList, ViewFormFields, ViewDockReset,
-    ViewAttachments, ViewLayers, ViewSignatures,
+    ViewAttachments, ViewLayers, ViewSignatures, ViewTags,
     ViewFullScreen, ViewReadMode,
     ViewNextPage, ViewPreviousPage, ViewZoomIn, ViewZoomOut, ViewFitToggle, ViewRailLeft, ViewRailRight,
     ViewPalette,

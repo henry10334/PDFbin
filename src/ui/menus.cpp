@@ -266,7 +266,7 @@ std::vector<Menu> buildMenus()
         item(L"Split", CommandId::ViewSplit),
         menu(L"Side panels", { item(L"Bookmarks", CommandId::ViewBookmarks), item(L"Pages", CommandId::ViewPageThumbnails),
                               item(L"Comments", CommandId::ViewCommentsList), item(L"Form fields", CommandId::ViewFormFields),
-                              item(L"Layers", CommandId::ViewLayers), item(L"Attachments", CommandId::ViewAttachments),
+                              item(L"Layers", CommandId::ViewLayers), item(L"Attachments", CommandId::ViewAttachments), item(L"Tags", CommandId::ViewTags),
                               item(L"Signatures", CommandId::ViewSignatures) }),
         item(L"Comments panel", CommandId::ViewCommentsList),
         item(L"Form fields panel", CommandId::ViewFormFields),

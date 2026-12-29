@@ -2023,6 +2023,79 @@ pdf_obj* createStructElem(fz_context* ctx, pdf_document* doc, pdf_obj* parentRef
 
 } // namespace
 
+// Every StructElem dict carrying an /S, in walkStruct's order (the Tags panel's
+// rows index into this list; structureTree() walks the same way).
+void collectTaggedElems(fz_context* ctx, pdf_obj* node, std::vector<pdf_obj*>& elems)
+{
+    guarded(ctx, [&](fz_context* c) {
+        pdf_obj* resolved = node ? pdf_resolve_indirect(c, node) : nullptr;
+        if (!resolved)
+            return;
+        if (pdf_is_array(c, resolved)) {
+            const int n = pdf_array_len(c, resolved);
+            for (int i = 0; i < n; ++i)
+                collectTaggedElems(c, pdf_array_get(c, resolved, i), elems);
+            return;
+        }
+        if (!pdf_is_dict(c, resolved))
+            return;
+        if (!objText(c, pdf_dict_get(c, resolved, PDF_NAME(S))).empty())
+            elems.push_back(resolved);
+        if (pdf_obj* kids = pdf_dict_get(c, resolved, PDF_NAME(K)))
+            collectTaggedElems(c, kids, elems);
+    });
+}
+
+bool Document::setTagType(int index, const std::string& type)
+{
+    if (!isOpen() || index < 0 || type.empty())
+        return false;
+    for (char ch : type)   // a PDF name takes no delimiters or whitespace
+        if (ch <= ' ' || ch == '(' || ch == ')' || ch == '<' || ch == '>' || ch == '[' || ch == ']'
+            || ch == '{' || ch == '}' || ch == '/' || ch == '%')
+            return false;
+    fz_context* ctx = ctxOf(*m_impl);
+    pdf_document* doc = docOf(*m_impl);
+    pdf_obj* root = structRoot(ctx, doc, false);
+    if (!root)
+        return false;
+    pdf_obj* kids = nullptr;
+    guarded(ctx, [&](fz_context* c) { kids = pdf_dict_get(c, root, PDF_NAME(K)); });
+    std::vector<pdf_obj*> elems;
+    collectTaggedElems(ctx, kids, elems);
+    if (index >= static_cast<int>(elems.size()))
+        return false;
+    guarded(ctx, [&](fz_context* c) {
+        pdf_dict_put_name(c, elems[static_cast<size_t>(index)], PDF_NAME(S), type.c_str());
+    });
+    return true;
+}
+
+bool Document::setTagTitle(int index, const std::string& title)
+{
+    if (!isOpen() || index < 0)
+        return false;
+    fz_context* ctx = ctxOf(*m_impl);
+    pdf_document* doc = docOf(*m_impl);
+    pdf_obj* root = structRoot(ctx, doc, false);
+    if (!root)
+        return false;
+    pdf_obj* kids = nullptr;
+    guarded(ctx, [&](fz_context* c) { kids = pdf_dict_get(c, root, PDF_NAME(K)); });
+    std::vector<pdf_obj*> elems;
+    collectTaggedElems(ctx, kids, elems);
+    if (index >= static_cast<int>(elems.size()))
+        return false;
+    pdf_obj* elem = elems[static_cast<size_t>(index)];
+    guarded(ctx, [&](fz_context* c) {
+        if (title.empty())
+            pdf_dict_del(c, elem, PDF_NAME(T));
+        else
+            pdf_dict_puts_drop(c, elem, "T", pdf_new_text_string(c, title.c_str()));
+    });
+    return true;
+}
+
 std::vector<Document::TagEntry> Document::structureTree() const
 {
     std::vector<TagEntry> out;

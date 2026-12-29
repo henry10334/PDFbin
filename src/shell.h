@@ -24,7 +24,7 @@ namespace pdfbin {
 
 enum class Mode { AllTools, Read, Edit, Convert, Sign };
 enum class ThemeChoice : uint8_t { System, Light, Dark, Black };
-enum class RightPanelKind : uint8_t { None, Comments, Bookmarks, Pages, Fields, Layers, Attachments, Signatures };
+enum class RightPanelKind : uint8_t { None, Comments, Bookmarks, Pages, Fields, Layers, Attachments, Signatures, Tags };
 enum class Tool : uint8_t { Select, Hand, Comment, Draw, Highlight, EditText,
                              DrawRect, DrawOval, DrawLine, DrawArrow, DrawInk, FreeText, RedactMark,
                              Cloud, Stamp, Measure, AddField, Marquee };
@@ -128,6 +128,10 @@ struct DocumentTab {
     // /Trans + /Dur per page (the presenter, build 46), loaded on demand.
     std::vector<PageTransitionInfo> transitions;
     const void* transitionsDoc = nullptr;          // the document `transitions` was loaded for
+    // The Tags panel (build 48): structure-tree rows and the filter/selection.
+    std::vector<Document::TagEntry> tags;
+    int tagSel = -1;
+    std::wstring tagFilter;
 };
 
 class Shell {
@@ -280,6 +284,7 @@ private:
     void printPages(const std::vector<int>& pages, int layout, int scalePct);
     void drawPrintDialog();                              // File > Print (range + layout)
     void drawLayerEditDialog();                          // Layers panel: new/rename layer
+    void drawTagEditDialog();                            // Tags panel: a tag's type/title
     void drawPageLabelsDialog();                         // Pages menu: logical page labels (build 44)
     void loadLabelEditorFields();                        // Page labels: editor fields <- selected row
     void openLink(const LinkInfo& link);
@@ -558,7 +563,7 @@ private:
 
     // ---- dialogs ------------------------------------------------------------------
     enum class DialogKind : uint8_t { None, About, Preferences, Properties, Password, Shortcuts, UnsavedChanges, RevertConfirm, EditTextLine, AddText, HeaderFooter, Watermark, Background, Bates, WordCount, PageNumber, BookmarkTitle, AnnotNote, Ocr,
-                                      Optimize, Protect, UnlockOwner, RecentFiles, ExtractPages, SplitPages, PagesMove, RotatePages, PageBoxes, PageProperties, FieldAdd, FieldProps, CalcOrder, FormData, Sign, SignStamp, SignClear, JavaScript, DocScripts, ActionWizard, InitialView, Report, MeasureScale, ReadingOptions, SetAltText, AddLink, StampName, AnnotProps, AttachmentDesc, NewTextDoc, FillText, PrinterMarksD, RedactOptionsD, RecolorText, FromImagesOpt, OcrVerify, Print, LayerEdit, PageLabels };
+                                      Optimize, Protect, UnlockOwner, RecentFiles, ExtractPages, SplitPages, PagesMove, RotatePages, PageBoxes, PageProperties, FieldAdd, FieldProps, CalcOrder, FormData, Sign, SignStamp, SignClear, JavaScript, DocScripts, ActionWizard, InitialView, Report, MeasureScale, ReadingOptions, SetAltText, AddLink, StampName, AnnotProps, AttachmentDesc, NewTextDoc, FillText, PrinterMarksD, RedactOptionsD, RecolorText, FromImagesOpt, OcrVerify, Print, LayerEdit, PageLabels, TagEdit };
     struct Dialog {
         DialogKind kind = DialogKind::None;
         D2D_RECT_F rect{};
@@ -666,6 +671,7 @@ private:
     bool m_splitView = false;
     const Document* m_splitDoc = nullptr;
     D2D_RECT_F m_splitArea{};
+    int m_tagEditIndex = -1;               // Tags panel: the row TagEdit edits
     RECT m_restoreRect{};
 
     // Tabs and modes.

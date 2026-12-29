@@ -3,6 +3,24 @@
 All notable changes to PDFbin, newest first. Every change to the source tree bumps the build
 number in `src/version.h` and adds an entry here (see `docs/VERSIONING.md`).
 
+## 1.0.0 (build 48) - 2026-12-29
+
+### Added - Tags panel: browse and edit the structure tree
+Fourth of the audit's remaining ports. View > Tags opens a right panel listing the
+document's structure tree (the same walk behind Tools > Accessibility > Tags report),
+ported from pdfcraft's `tags_ui` panel:
+
+- Indented rows (type, with the element's /T or /Alt title), the page label at the
+  right, and a find box that keeps matches together with their ancestors. Clicking a
+  row selects it and jumps to its page.
+- The pencil on the selected row opens an Edit tag dialog for the element's type (/S)
+  and title (/T) - one undo step, refused on documents that do not allow assembly, like
+  other edits. The engine gained `setTagType` / `setTagTitle` by walk index.
+- Documents over the walk's 1000-tag cap say so in the panel instead of silently
+  truncating; untagged documents get a plain note. Known v1 limits vs pdfcraft:
+  no collapse/expand, no marked-content preview under the selection, and /Alt text
+  and language are read (as the title fallback) but not yet editable.
+
 ## 1.0.0 (build 47) - 2026-12-29
 
 ### Added - Split view: a second document beside the main pane

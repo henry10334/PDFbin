@@ -1070,6 +1070,10 @@ public:
     std::string imageAltText(int page, int imageIndex) const;
     struct TagEntry { std::string type; int page = -1; std::string title; int depth = 0; };
     std::vector<TagEntry> structureTree() const;
+    // The Tags panel's edits (build 48): set one tag's /S type or /T title by its
+    // index in structureTree()'s walk. False when the index or type is invalid.
+    bool setTagType(int index, const std::string& type);
+    bool setTagTitle(int index, const std::string& title);
     void setReadingOptions(const std::string& language, bool documentTitleShown);
 
     // =====================================================================================

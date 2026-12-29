@@ -229,6 +229,7 @@ void Shell::openDialog(DialogKind kind)
     case DialogKind::Print:          m_dialog.rect = Ui::rect((m_width - 520) * 0.5f, (m_height - 500) * 0.5f, 520, 500); break;
     case DialogKind::LayerEdit:      m_dialog.rect = Ui::rect((m_width - 440) * 0.5f, (m_height - 250) * 0.5f, 440, 250); break;
     case DialogKind::PageLabels:     m_dialog.rect = Ui::rect((m_width - 520) * 0.5f, (m_height - 540) * 0.5f, 520, 540); break;
+    case DialogKind::TagEdit:        m_dialog.rect = Ui::rect((m_width - 440) * 0.5f, (m_height - 250) * 0.5f, 440, 250); break;
     case DialogKind::Optimize:       m_dialog.rect = Ui::rect((m_width - 420) * 0.5f, (m_height - 240) * 0.5f, 420, 240); break;
     case DialogKind::Protect: {
         const float w = std::min(560.0f, m_width - 40.0f), h = std::min(540.0f, m_height - 40.0f);
@@ -326,6 +327,7 @@ void Shell::drawDialogs()
     case DialogKind::Print:          drawPrintDialog(); break;
     case DialogKind::LayerEdit:      drawLayerEditDialog(); break;
     case DialogKind::PageLabels:     drawPageLabelsDialog(); break;
+    case DialogKind::TagEdit:        drawTagEditDialog(); break;
     case DialogKind::Optimize:       drawOptimizeDialog(); break;
     case DialogKind::Protect:        drawProtectDialog(); break;
     case DialogKind::UnlockOwner:    drawUnlockOwnerDialog(); break;
@@ -1842,6 +1844,42 @@ void Shell::drawPageNumberDialog()
             rebuildTabModel(*tab);
         }
         closeDialog();
+    }
+}
+
+// A tag's type (/S) and title (/T): the Tags panel's edit (build 48; pdfcraft's
+// draft). m_tagEditIndex is the row's index in structureTree()'s walk.
+void Shell::drawTagEditDialog()
+{
+    Ui& ui = *m_ui;
+    const D2D_RECT_F& r = m_dialog.rect;
+    bool closed = false;
+    const float y0 = dialogHeader(ui, m_theme, r, L"Edit tag", closed);
+    if (closed) { closeDialog(); return; }
+    DocumentTab* tab = activeTab();
+    ui.text(L"Type", Ui::rect(r.left + 24, y0 + 2, Ui::width(r) - 48, 20), 12.5f, m_theme.textSecondary);
+    const D2D_RECT_F typeField = Ui::rect(r.left + 24, y0 + 24, Ui::width(r) - 48, 32);
+    if (!m_ui->isFocused("prompt"))
+        m_ui->focus("prompt");
+    const bool enter = ui.textField("prompt", typeField, m_dialog.field1, L"e.g. P, H1, Figure");
+    ui.text(L"Title", Ui::rect(r.left + 24, typeField.bottom + 14, Ui::width(r) - 48, 20), 12.5f, m_theme.textSecondary);
+    const D2D_RECT_F titleField = Ui::rect(r.left + 24, typeField.bottom + 36, Ui::width(r) - 48, 32);
+    const bool enter2 = ui.textField("tagtitle", titleField, m_dialog.field2, L"Optional");
+    const D2D_RECT_F cancelBtn = Ui::rect(r.right - 24 - 110 - 8, r.bottom - 52, 110, 34);
+    const D2D_RECT_F saveBtn = Ui::rect(r.right - 24 - 110, r.bottom - 52, 110, 34);
+    const bool save = enter || enter2 || ui.textButton("tagsave", L"Save", saveBtn, 13.0f, true);
+    if (ui.textButton("tagcancel", L"Cancel", cancelBtn, 13.0f, false))
+        closeDialog();
+    if (save && tab && tab->document) {
+        const int idx = m_tagEditIndex;
+        const std::string type = util::toUtf8(m_dialog.field1);
+        const std::string title = util::toUtf8(m_dialog.field2);
+        applyPageEdit(*tab, "Edit tag", Document::Right::Assemble, [idx, type, title](Document& doc) {
+            doc.setTagType(idx, type);
+            doc.setTagTitle(idx, title);
+        });
+        closeDialog();
+        rebuildTabModel(*tab);
     }
 }
 
@@ -4976,7 +5014,7 @@ bool Shell::commandNeedsDocument(CommandId id) const noexcept
     case CommandId::ToolSelect: case CommandId::ToolHand: case CommandId::ToolEditText:
     case CommandId::EditHeaderFooter: case CommandId::EditWatermark: case CommandId::EditBackground:
     case CommandId::EditBates: case CommandId::ViewAttachments: case CommandId::ViewLayers:
-    case CommandId::ViewSignatures: case CommandId::EditCreateLinks: case CommandId::EditRemoveLinks:
+    case CommandId::ViewSignatures: case CommandId::ViewTags: case CommandId::EditCreateLinks: case CommandId::EditRemoveLinks:
     case CommandId::ToolComment: case CommandId::ToolHighlightMark: case CommandId::ToolDrawRect:
     case CommandId::ToolDrawOval: case CommandId::ToolDrawLine: case CommandId::ToolDrawArrow:
     case CommandId::ToolDrawInk: case CommandId::ToolFreeText: case CommandId::AnnotFlatten:
@@ -5050,6 +5088,7 @@ void Shell::decorateMenuItem(ui::MenuItem& it)
     case CommandId::ViewPageThumbnails:   it.checked = m_rightPanelOpen && m_rightPanel == RightPanelKind::Pages; break;
     case CommandId::ViewCommentsList:     it.checked = m_rightPanelOpen && m_rightPanel == RightPanelKind::Comments; break;
     case CommandId::ViewFormFields:       it.checked = m_rightPanelOpen && m_rightPanel == RightPanelKind::Fields; break;
+    case CommandId::ViewTags:             it.checked = m_rightPanelOpen && m_rightPanel == RightPanelKind::Tags; break;
     case CommandId::MeasureSnap:          it.checked = m_measureSnapOn; break;
     default: break;
     }
@@ -5752,6 +5791,9 @@ void Shell::runCommand(CommandId command)
         break;
     case CommandId::ViewSignatures:
         showPanel(RightPanelKind::Signatures);
+        break;
+    case CommandId::ViewTags:
+        showPanel(RightPanelKind::Tags);
         break;
     case CommandId::EditAttach:
         attachFileFromDisk();

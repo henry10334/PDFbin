@@ -538,6 +538,9 @@ void Shell::rebuildTabModel(DocumentTab& tab)
     tab.outline = tab.document->outline();
     tab.fields = tab.document->fields();
     tab.layers = tab.document->layers();
+    tab.tags = tab.document->structureTree();   // the Tags panel (build 48)
+    if (tab.tagSel >= static_cast<int>(tab.tags.size()))
+        tab.tagSel = -1;
     tab.sizes.clear();
     tab.sizesRotation = -1;
     // pdfcraft's notice banner, per tab: "This document contains N interactive form fields." …
@@ -1689,7 +1692,8 @@ void Shell::drawRightPanel()
     const int count = m_rightPanel == RightPanelKind::Comments ? static_cast<int>(tab->annotations.size())
                    : m_rightPanel == RightPanelKind::Bookmarks ? static_cast<int>(tab->outline.size())
                    : m_rightPanel == RightPanelKind::Fields ? static_cast<int>(tab->fields.size())
-                   : m_rightPanel == RightPanelKind::Layers ? static_cast<int>(tab->layers.size()) : 0;
+                   : m_rightPanel == RightPanelKind::Layers ? static_cast<int>(tab->layers.size())
+                   : m_rightPanel == RightPanelKind::Tags ? static_cast<int>(tab->tags.size()) : 0;
     const D2D_RECT_F title = Ui::rect(m_rightPanelRect.left + 16, m_rightPanelRect.top + 12, w - 64, 26);
     ui.text(panelTitle(m_rightPanel), title, 13.0f, m_theme.text, true);
     if (count > 0) {
@@ -2155,6 +2159,89 @@ void Shell::drawRightPanel()
             ui.text(L"No attachments. Use + to attach a file.", Ui::rect(m_rightPanelRect.left + 16, body.top, w - 32, 24), 12.0f, m_theme.textTertiary);
         ui.popClip();
         ui.endScroll(body, contentH, m_rightPanelScroll);
+        break;
+    }
+    case RightPanelKind::Tags: {
+        // The structure tree (build 48): the tab's tag cache as indented rows;
+        // the filter keeps matches and their ancestors; a click selects the tag
+        // and jumps to its page. The pencil on the selected row edits /S + /T.
+        const D2D_RECT_F filterRect = Ui::rect(m_rightPanelRect.left + 12, body.top + 4, w - 24, 28);
+        ui.textField("tagfilter", filterRect, tab->tagFilter, L"Find a tag");
+        const std::vector<Document::TagEntry>& tags = tab->tags;
+        const D2D_RECT_F listBody = Ui::rect(body.left, filterRect.bottom + 8, Ui::width(body), body.bottom - filterRect.bottom - 8);
+        if (tags.empty()) {
+            ui.text(L"This document has no tag structure.", Ui::rect(filterRect.left, filterRect.bottom + 16, w - 24, 44), 12.5f, m_theme.textSecondary);
+            break;
+        }
+        // Visible rows: all, or the filter matches plus their ancestors.
+        std::vector<int> visible;
+        if (tab->tagFilter.empty()) {
+            for (int i = 0; i < static_cast<int>(tags.size()); ++i)
+                visible.push_back(i);
+        } else {
+            const std::wstring needle = util::lower(tab->tagFilter);
+            std::vector<int> parent(tags.size(), -1);
+            std::vector<int> stack;
+            for (int i = 0; i < static_cast<int>(tags.size()); ++i) {
+                while (!stack.empty() && tags[static_cast<size_t>(stack.back())].depth >= tags[static_cast<size_t>(i)].depth)
+                    stack.pop_back();
+                parent[static_cast<size_t>(i)] = stack.empty() ? -1 : stack.back();
+                stack.push_back(i);
+            }
+            std::vector<char> keep(tags.size(), 0);
+            for (int i = 0; i < static_cast<int>(tags.size()); ++i) {
+                const std::wstring hay = util::lower(util::fromUtf8(tags[static_cast<size_t>(i)].type + " " + tags[static_cast<size_t>(i)].title));
+                if (hay.find(needle) != std::wstring::npos)
+                    for (int j = i; j >= 0 && !keep[static_cast<size_t>(j)]; j = parent[static_cast<size_t>(j)])
+                        keep[static_cast<size_t>(j)] = 1;
+            }
+            for (int i = 0; i < static_cast<int>(tags.size()); ++i)
+                if (keep[static_cast<size_t>(i)])
+                    visible.push_back(i);
+        }
+        if (visible.empty()) {
+            ui.text(L"No tags match.", Ui::rect(filterRect.left, filterRect.bottom + 16, w - 24, 24), 12.5f, m_theme.textSecondary);
+            break;
+        }
+        const bool truncated = tags.size() >= 1000;   // walkStruct's cap
+        const float contentH = 32.0f * static_cast<float>(visible.size()) + (truncated ? 24.0f : 0.0f);
+        m_rightPanelScroll = std::clamp(m_rightPanelScroll, 0.0f, std::max(0.0f, contentH - Ui::height(listBody)));
+        m_rightPanelScroll -= ui.wheelOver(body);
+        m_rightPanelScroll = std::clamp(m_rightPanelScroll, 0.0f, std::max(0.0f, contentH - Ui::height(listBody)));
+        ui.pushClip(listBody);
+        float y = listBody.top - m_rightPanelScroll;
+        for (int idx : visible) {
+            const Document::TagEntry& e = tags[static_cast<size_t>(idx)];
+            const bool selected = tab->tagSel == idx;
+            const D2D_RECT_F row = Ui::rect(m_rightPanelRect.left + 8 + static_cast<float>(e.depth) * 16.0f, y, w - 16 - static_cast<float>(e.depth) * 16.0f, 32);
+            const std::string id = "tag:" + std::to_string(idx);
+            if (ui.listRow(id.c_str(), row, selected)) {
+                tab->tagSel = idx;
+                if (e.page >= 0)
+                    goToPage(e.page);
+            }
+            std::string label = e.type;
+            if (!e.title.empty())
+                label += " - " + e.title;
+            const float rightPad = selected ? 36.0f : 8.0f;
+            ui.text(util::fromUtf8(label).c_str(), Ui::rect(row.left + 6, row.top, Ui::width(row) - rightPad - 58, 32), 13.0f, m_theme.text);
+            if (e.page >= 0 && e.page < static_cast<int>(tab->labels.size()))
+                ui.text(util::fromUtf8(tab->labels[static_cast<size_t>(e.page)]).c_str(),
+                        Ui::rect(row.right - rightPad - 52, row.top, 52, 32), 11.5f, m_theme.textSecondary, false, DWRITE_TEXT_ALIGNMENT_TRAILING);
+            if (selected) {
+                const D2D_RECT_F ren = Ui::rect(row.right - 30, row.top + 3, 24, 26);
+                if (ui.iconButton(("tagren" + std::to_string(idx)).c_str(), "pencil", ren, m_theme.textSecondary, false, 13.0f, 3.0f)) {
+                    m_tagEditIndex = idx;
+                    m_dialog.field1 = util::fromUtf8(e.type);
+                    m_dialog.field2 = util::fromUtf8(e.title);
+                    openDialog(DialogKind::TagEdit);
+                }
+            }
+            y += 32.0f;
+        }
+        if (truncated)
+            ui.text(L"\u2026and more (first 1000 shown)", Ui::rect(m_rightPanelRect.left + 12, y + 4, w - 24, 20), 11.5f, m_theme.textSecondary);
+        ui.popClip();
         break;
     }
     case RightPanelKind::Signatures: {

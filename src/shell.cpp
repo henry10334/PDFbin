@@ -49,6 +49,7 @@ const wchar_t* panelTitle(RightPanelKind kind) noexcept
     case RightPanelKind::Layers:      return L"Layers";
     case RightPanelKind::Attachments: return L"Attachments";
     case RightPanelKind::Signatures:  return L"Signatures";
+    case RightPanelKind::Tags:        return L"Tags";
     case RightPanelKind::None:        break;
     }
     return L"";
@@ -64,6 +65,7 @@ const char* panelIcon(RightPanelKind kind) noexcept
     case RightPanelKind::Layers:      return "layers";
     case RightPanelKind::Attachments: return "paperclip";
     case RightPanelKind::Signatures:  return "signature";
+    case RightPanelKind::Tags:        return "tag";
     case RightPanelKind::None:        break;
     }
     return "file-text";
