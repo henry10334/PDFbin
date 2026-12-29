@@ -3,6 +3,25 @@
 All notable changes to PDFbin, newest first. Every change to the source tree bumps the build
 number in `src/version.h` and adds an entry here (see `docs/VERSIONING.md`).
 
+## 1.0.0 (build 49) - 2026-12-29
+
+### Added - Print production: parameter dialogs for hairlines and colour conversion
+Fifth of the audit's remaining ports. The Print production commands now open parameter
+dialogs (pdfcraft's model) instead of running with hardcoded values:
+
+- **Fix hairlines** gets pdfcraft's parameters: a narrower-than threshold and a
+  replacement width (zero-width strokes are always raised), plus Type 3 glyphs and
+  pattern strokes switches. A live count ("N strokes on M pages") previews exactly what
+  Fix will change - the engine's new `countHairlines` shares the fix pass, so preview
+  and result agree. Shared Type 3/pattern streams are rewritten in place, once.
+- **Convert colours** (menu label updated) chooses Gray, RGB or CMYK; the engine's
+  pass generalised from CMYK-only to MuPDF's recolor target. No ICC profiles are
+  applied (the dialog says so), and MuPDF's pass has no preserve-black knob, so blacks
+  convert with everything else - pdfcraft's preserve-black remains a known gap.
+- **Print readiness** gains two checks: spot colourants named in the page resources
+  (Separation/DeviceN), listed by name; and total ink coverage over the usual 300%
+  limit, measured from a small CMYK render of each page.
+
 ## 1.0.0 (build 48) - 2026-12-29
 
 ### Added - Tags panel: browse and edit the structure tree

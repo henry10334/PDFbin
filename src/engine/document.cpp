@@ -419,6 +419,45 @@ PageBitmap Document::renderRegion(int pageIndex, const PageRect& rect, double pi
     return bitmap;
 }
 
+PageBitmap Document::renderPageCmyk(int pageIndex, double pixelsPerPoint) const
+{
+    // The renderRegion recipe in a CMYK pixmap (the print-readiness ink check,
+    // build 49): samples are C, M, Y, K ink amounts at the pixmap's stride
+    // (no alpha plane), unlike the BGR renders elsewhere.
+    if (!isOpen() || pixelsPerPoint <= 0)
+        return {};
+    fz_context* ctx = m_impl->ctx->get();
+    fz_document* doc = m_impl->doc.get();
+    fz_page* pageRaw = nullptr;
+    guarded(ctx, [&](fz_context* c) { pageRaw = fz_load_page(c, doc, pageIndex); });
+    PageRef page(ctx, pageRaw);
+    const PageRect bounds = pageBounds(pageIndex);
+    if (bounds.width() <= 0 || bounds.height() <= 0)
+        return {};
+    const fz_matrix ctm = fz_scale(static_cast<float>(pixelsPerPoint), static_cast<float>(pixelsPerPoint));
+    const fz_irect bbox = fz_round_rect(fz_transform_rect(fz_rect{ bounds.x0, bounds.y0, bounds.x1, bounds.y1 }, ctm));
+    const int pixW = bbox.x1 - bbox.x0, pixH = bbox.y1 - bbox.y0;
+    if (pixW <= 0 || pixH <= 0 || pixW > 65536 || pixH > 65536)
+        return {};
+    fz_pixmap* pixRaw = nullptr;
+    guarded(ctx, [&](fz_context* c) {
+        pixRaw = fz_new_pixmap_with_bbox(c, fz_device_cmyk(c), bbox, nullptr, 0);
+    });
+    PixmapRef pix(ctx, pixRaw);
+    guarded(ctx, [&](fz_context* c) {
+        DeviceRef dev(c, fz_new_draw_device(c, ctm, pix.get()));
+        fz_clear_pixmap(c, pix.get());
+        fz_run_page(c, page.get(), dev.get(), fz_identity, nullptr);
+        fz_close_device(c, dev.get());
+    });
+    PageBitmap bitmap;
+    bitmap.width = pix->w;
+    bitmap.height = pix->h;
+    bitmap.stride = static_cast<int>(pix->stride);
+    bitmap.pixels.assign(pix->samples, pix->samples + static_cast<size_t>(pix->stride) * pix->h);
+    return bitmap;
+}
+
 // Encodes a PageBitmap (premultiplied B,G,R,A - see renderPage) as PNG bytes. The pixmap
 // borrows the bitmap's samples, which outlive the call.
 std::vector<uint8_t> Document::encodePng(const PageBitmap& bitmap)

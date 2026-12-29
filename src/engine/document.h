@@ -233,6 +233,9 @@ public:
     // pageBounds reports) at `pixelsPerPoint` — the tile renderer's region draw (build 45).
     // Same bitmap format as renderPage. An empty/out-of-range rect yields an empty bitmap.
     PageBitmap renderRegion(int pageIndex, const PageRect& rect, double pixelsPerPoint, bool nightMode = false) const;
+    // The page in a CMYK pixmap (samples are C,M,Y,K ink amounts, row-strided):
+    // only the print-readiness ink-coverage check reads it (build 49).
+    PageBitmap renderPageCmyk(int pageIndex, double pixelsPerPoint) const;
 
     // The bounds of what is drawn on page `pageIndex` - anything not near white - as fractions
     // [u0, v0, u1, v1] of the page as displayed, from a rendering at `pixelsPerPoint` (pdfcraft
@@ -1053,7 +1056,20 @@ public:
     int removePrinterMarkAnnots();
     // Converts a page's colours to CMYK (MuPDF's recolor pass). Returns pages converted.
     int convertColoursToCmyk(const std::vector<int>& pages = {});
-    int fixHairlines(double minimumPt = 0.25, const std::vector<int>& pages = {});
+    // The same recolor pass to Gray (numComp 1) or RGB (3); 4 is CMYK.
+    int convertColours(int numComp, const std::vector<int>& pages = {});
+    // Fix-hairlines parameters (build 49; pdfcraft's Hairlines): strokes narrower
+    // than `narrowerThan` points (zero-width always) become `width` points.
+    struct HairlinesSpec {
+        double narrowerThan = 0.216;
+        double width = 0.72;
+        bool type3 = false;
+        bool patterns = false;
+    };
+    // Strokes the spec would change (pagesHit: target pages among them); -1 invalid.
+    int countHairlines(const HairlinesSpec& spec, const std::vector<int>& pages = {}, int* pagesHit = nullptr);
+    int fixHairlines(const HairlinesSpec& spec, const std::vector<int>& pages = {});
+    int fixHairlines(double minimumPt, const std::vector<int>& pages = {});
     struct PrintReadinessIssue { std::string detail; };
     std::vector<PrintReadinessIssue> printReadiness() const;
 

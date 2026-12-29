@@ -285,6 +285,8 @@ private:
     void drawPrintDialog();                              // File > Print (range + layout)
     void drawLayerEditDialog();                          // Layers panel: new/rename layer
     void drawTagEditDialog();                            // Tags panel: a tag's type/title
+    void drawHairlinesDialog();                          // Print production: fix hairlines
+    void drawConvertColoursDialog();                     // Print production: convert colours
     void drawPageLabelsDialog();                         // Pages menu: logical page labels (build 44)
     void loadLabelEditorFields();                        // Page labels: editor fields <- selected row
     void openLink(const LinkInfo& link);
@@ -563,7 +565,7 @@ private:
 
     // ---- dialogs ------------------------------------------------------------------
     enum class DialogKind : uint8_t { None, About, Preferences, Properties, Password, Shortcuts, UnsavedChanges, RevertConfirm, EditTextLine, AddText, HeaderFooter, Watermark, Background, Bates, WordCount, PageNumber, BookmarkTitle, AnnotNote, Ocr,
-                                      Optimize, Protect, UnlockOwner, RecentFiles, ExtractPages, SplitPages, PagesMove, RotatePages, PageBoxes, PageProperties, FieldAdd, FieldProps, CalcOrder, FormData, Sign, SignStamp, SignClear, JavaScript, DocScripts, ActionWizard, InitialView, Report, MeasureScale, ReadingOptions, SetAltText, AddLink, StampName, AnnotProps, AttachmentDesc, NewTextDoc, FillText, PrinterMarksD, RedactOptionsD, RecolorText, FromImagesOpt, OcrVerify, Print, LayerEdit, PageLabels, TagEdit };
+                                      Optimize, Protect, UnlockOwner, RecentFiles, ExtractPages, SplitPages, PagesMove, RotatePages, PageBoxes, PageProperties, FieldAdd, FieldProps, CalcOrder, FormData, Sign, SignStamp, SignClear, JavaScript, DocScripts, ActionWizard, InitialView, Report, MeasureScale, ReadingOptions, SetAltText, AddLink, StampName, AnnotProps, AttachmentDesc, NewTextDoc, FillText, PrinterMarksD, RedactOptionsD, RecolorText, FromImagesOpt, OcrVerify, Print, LayerEdit, PageLabels, TagEdit, HairlinesD, ConvertColoursD };
     struct Dialog {
         DialogKind kind = DialogKind::None;
         D2D_RECT_F rect{};
@@ -672,6 +674,12 @@ private:
     const Document* m_splitDoc = nullptr;
     D2D_RECT_F m_splitArea{};
     int m_tagEditIndex = -1;               // Tags panel: the row TagEdit edits
+    // Print production dialogs (build 49): convert-colours target (0 gray,
+    // 1 RGB, 2 CMYK) and the hairlines draft's cached preview count.
+    int m_convTarget = 2;
+    bool m_hlType3 = false, m_hlPatterns = false;
+    std::string m_hlCountKey;
+    std::wstring m_hlCountText;
     RECT m_restoreRect{};
 
     // Tabs and modes.

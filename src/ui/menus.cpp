@@ -333,7 +333,7 @@ std::vector<Menu> buildMenus()
                                      item(L"Printer marks\u2026", CommandId::PrinterMarksAdd),
                                      item(L"Remove printer marks", CommandId::PrinterMarksRemove),
                                      item(L"Print readiness", CommandId::PrintReadiness),
-                                     item(L"Convert colours to CMYK", CommandId::ConvertCmyk),
+                                     item(L"Convert colours\u2026", CommandId::ConvertCmyk),
                                      item(L"Fix hairlines", CommandId::FixHairlines) }),
         menu(L"Automation", { item(L"Action Wizard\u2026", CommandId::WizardRun),
                               item(L"JavaScript console\u2026", CommandId::JavaScriptConsole),

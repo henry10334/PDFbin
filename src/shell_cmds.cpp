@@ -230,6 +230,8 @@ void Shell::openDialog(DialogKind kind)
     case DialogKind::LayerEdit:      m_dialog.rect = Ui::rect((m_width - 440) * 0.5f, (m_height - 250) * 0.5f, 440, 250); break;
     case DialogKind::PageLabels:     m_dialog.rect = Ui::rect((m_width - 520) * 0.5f, (m_height - 540) * 0.5f, 520, 540); break;
     case DialogKind::TagEdit:        m_dialog.rect = Ui::rect((m_width - 440) * 0.5f, (m_height - 250) * 0.5f, 440, 250); break;
+    case DialogKind::HairlinesD:     m_dialog.rect = Ui::rect((m_width - 440) * 0.5f, (m_height - 380) * 0.5f, 440, 380); break;
+    case DialogKind::ConvertColoursD: m_dialog.rect = Ui::rect((m_width - 440) * 0.5f, (m_height - 240) * 0.5f, 440, 240); break;
     case DialogKind::Optimize:       m_dialog.rect = Ui::rect((m_width - 420) * 0.5f, (m_height - 240) * 0.5f, 420, 240); break;
     case DialogKind::Protect: {
         const float w = std::min(560.0f, m_width - 40.0f), h = std::min(540.0f, m_height - 40.0f);
@@ -328,6 +330,8 @@ void Shell::drawDialogs()
     case DialogKind::LayerEdit:      drawLayerEditDialog(); break;
     case DialogKind::PageLabels:     drawPageLabelsDialog(); break;
     case DialogKind::TagEdit:        drawTagEditDialog(); break;
+    case DialogKind::HairlinesD:     drawHairlinesDialog(); break;
+    case DialogKind::ConvertColoursD: drawConvertColoursDialog(); break;
     case DialogKind::Optimize:       drawOptimizeDialog(); break;
     case DialogKind::Protect:        drawProtectDialog(); break;
     case DialogKind::UnlockOwner:    drawUnlockOwnerDialog(); break;
@@ -1843,6 +1847,117 @@ void Shell::drawPageNumberDialog()
                           [from, to, style, prefix, first](Document& doc) { doc.numberPages(from, to, style, prefix, first); });
             rebuildTabModel(*tab);
         }
+        closeDialog();
+    }
+}
+
+// Fix hairlines (build 49; pdfcraft's Print production dialog): strokes narrower
+// than the threshold (zero-width always) become the chosen width, with a live
+// count of what Fix will change. Type 3 glyphs and tiling patterns on request.
+void Shell::drawHairlinesDialog()
+{
+    Ui& ui = *m_ui;
+    const D2D_RECT_F& r = m_dialog.rect;
+    bool closed = false;
+    const float y0 = dialogHeader(ui, m_theme, r, L"Fix hairlines", closed);
+    if (closed) { closeDialog(); return; }
+    DocumentTab* tab = activeTab();
+    auto fieldRow = [&](const wchar_t* label, const char* id, std::wstring& value, float y, const wchar_t* hint) {
+        ui.text(label, Ui::rect(r.left + 24, y, Ui::width(r) - 48, 20), 12.5f, m_theme.textSecondary);
+        return ui.textField(id, Ui::rect(r.left + 24, y + 22, Ui::width(r) - 48, 32), value, hint);
+    };
+    if (!m_ui->isFocused("prompt"))
+        m_ui->focus("prompt");
+    fieldRow(L"Narrower than (points)", "prompt", m_dialog.field1, y0 + 2, L"0.216");
+    fieldRow(L"Replacement width (points)", "hlwidth", m_dialog.field2, y0 + 68, L"0.72");
+    float y = y0 + 138;
+    m_hlType3 = prefSwitch(ui, m_theme, "hl-type3", r.left + 24, y, Ui::width(r) - 48, L"Type 3 glyphs",
+                           L"Strokes inside Type 3 font glyphs.", m_hlType3);
+    y += 54.0f;
+    m_hlPatterns = prefSwitch(ui, m_theme, "hl-patterns", r.left + 24, y, Ui::width(r) - 48, L"Pattern strokes",
+                              L"Strokes inside tiling patterns.", m_hlPatterns);
+    y += 58.0f;
+    const D2D_RECT_F countRect = Ui::rect(r.left + 24, y, Ui::width(r) - 48, 22);
+    Document::HairlinesSpec spec;
+    spec.type3 = m_hlType3;
+    spec.patterns = m_hlPatterns;
+    auto parsePt = [](const std::wstring& s, double& v) {
+        const std::string narrow = util::toUtf8(s);
+        if (narrow.empty())
+            return false;
+        char* end = nullptr;
+        v = std::strtod(narrow.c_str(), &end);
+        return end != narrow.c_str() && *end == '\0';
+    };
+    const bool valid = parsePt(m_dialog.field1, spec.narrowerThan) && parsePt(m_dialog.field2, spec.width)
+                       && spec.narrowerThan >= 0.0 && spec.width > 0.0 && spec.narrowerThan <= 72.0 && spec.width <= 72.0;
+    if (!valid) {
+        ui.text(L"Enter a threshold of 0 or more and a width above 0 (at most 72 pt).", countRect, 12.5f, m_theme.textSecondary);
+    } else if (tab && tab->document) {
+        const std::string key = util::toUtf8(m_dialog.field1) + "|" + util::toUtf8(m_dialog.field2)
+                                + (m_hlType3 ? "|t" : "") + (m_hlPatterns ? "|p" : "");
+        if (key != m_hlCountKey) {
+            m_hlCountKey = key;
+            int pagesHit = 0;
+            const int lines = tab->document->countHairlines(spec, {}, &pagesHit);
+            m_hlCountText = lines < 0 ? L""
+                : util::format(L"%d stroke%s on %d page%s.", lines, lines == 1 ? L"" : L"s", pagesHit, pagesHit == 1 ? L"" : L"s");
+        }
+        ui.text(m_hlCountText.c_str(), countRect, 12.5f, m_theme.textSecondary);
+    }
+    const D2D_RECT_F cancelBtn = Ui::rect(r.right - 24 - 110 - 8, r.bottom - 52, 110, 34);
+    const D2D_RECT_F fixBtn = Ui::rect(r.right - 24 - 110, r.bottom - 52, 110, 34);
+    const bool save = ui.textButton("hlfix", L"Fix hairlines", fixBtn, 13.0f, true);
+    if (ui.textButton("hlcancel", L"Cancel", cancelBtn, 13.0f, false))
+        closeDialog();
+    if (save && tab && tab->document) {
+        if (!valid) {
+            toast(L"Check the hairline widths first.");
+            return;
+        }
+        int fixed = 0;
+        if (applyPageEdit(*tab, "Fix hairlines", Document::Right::Modify,
+                          [&fixed, spec](Document& doc) { fixed = doc.fixHairlines(spec); }))
+            toast(util::format(L"Fixed %d hairline%s.", fixed, fixed == 1 ? L"" : L"s"));
+        closeDialog();
+    }
+}
+
+// Convert colours (build 49; pdfcraft's Print production dialog): every page's
+// colours become the target space through MuPDF's recolor pass (device formulas,
+// no ICC profiles). Preserve-black is pdfcraft's own engine option; MuPDF's
+// recolor pass has no such knob, so blacks convert with everything else.
+void Shell::drawConvertColoursDialog()
+{
+    Ui& ui = *m_ui;
+    const D2D_RECT_F& r = m_dialog.rect;
+    bool closed = false;
+    const float y0 = dialogHeader(ui, m_theme, r, L"Convert colours", closed);
+    if (closed) { closeDialog(); return; }
+    DocumentTab* tab = activeTab();
+    ui.text(L"Convert to", Ui::rect(r.left + 24, y0 + 2, Ui::width(r) - 48, 20), 12.5f, m_theme.textSecondary);
+    const float bw = (Ui::width(r) - 48 - 16) / 3.0f;
+    const char* ids[] = { "cvgray", "cvrgb", "cvcmyk" };
+    const wchar_t* labels[] = { L"Gray", L"RGB", L"CMYK" };
+    for (int i = 0; i < 3; ++i) {
+        const D2D_RECT_F b = Ui::rect(r.left + 24 + i * (bw + 8), y0 + 26, bw, 34);
+        if (ui.textButton(ids[i], labels[i], b, 13.0f, m_convTarget == i))
+            m_convTarget = i;
+    }
+    ui.text(L"By the standard device formulas; ICC profiles are not applied.", Ui::rect(r.left + 24, y0 + 74, Ui::width(r) - 48, 20), 12.0f, m_theme.textSecondary);
+    ui.text(L"Spot colours become process values of the target space.", Ui::rect(r.left + 24, y0 + 96, Ui::width(r) - 48, 20), 12.0f, m_theme.textSecondary);
+    const D2D_RECT_F cancelBtn = Ui::rect(r.right - 24 - 110 - 8, r.bottom - 52, 110, 34);
+    const D2D_RECT_F convBtn = Ui::rect(r.right - 24 - 110, r.bottom - 52, 110, 34);
+    const bool go = ui.textButton("cvgo", L"Convert", convBtn, 13.0f, true);
+    if (ui.textButton("cvcancel", L"Cancel", cancelBtn, 13.0f, false))
+        closeDialog();
+    if (go && tab && tab->document) {
+        const int numComp = m_convTarget == 0 ? 1 : m_convTarget == 1 ? 3 : 4;
+        const wchar_t* name = m_convTarget == 0 ? L"Gray" : m_convTarget == 1 ? L"RGB" : L"CMYK";
+        int converted = 0;
+        if (applyPageEdit(*tab, "Convert colours", Document::Right::Modify,
+                          [&converted, numComp](Document& doc) { converted = doc.convertColours(numComp); }))
+            toast(util::format(L"Converted %d page%s to %s.", converted, converted == 1 ? L"" : L"s", name));
         closeDialog();
     }
 }
@@ -6833,22 +6948,23 @@ void Shell::runCommand(CommandId command)
     }
     case CommandId::ConvertCmyk: {
         DocumentTab* tab = activeTab();
-        if (!tab || !tab->document)
-            break;
-        int converted = 0;
-        if (applyPageEdit(*tab, "Convert colours to CMYK", Document::Right::Modify,
-                          [&converted](Document& doc) { converted = doc.convertColoursToCmyk(); }))
-            toast(util::format(L"Converted %d page%s to CMYK.", converted, converted == 1 ? L"" : L"s"));
+        if (tab && tab->document) {
+            m_convTarget = 2;   // CMYK, the old one-click target
+            openDialog(DialogKind::ConvertColoursD);
+        }
         break;
     }
     case CommandId::FixHairlines: {
         DocumentTab* tab = activeTab();
-        if (!tab || !tab->document)
-            break;
-        int fixed = 0;
-        if (applyPageEdit(*tab, "Fix hairlines", Document::Right::Modify,
-                          [&fixed](Document& doc) { fixed = doc.fixHairlines(0.25); }))
-            toast(util::format(L"Fixed %d hairline%s in the document.", fixed, fixed == 1 ? L"" : L"s"));
+        if (tab && tab->document) {
+            m_dialog.field1 = L"0.216";   // pdfcraft's defaults (0.003in / 0.01in)
+            m_dialog.field2 = L"0.72";
+            m_hlType3 = false;
+            m_hlPatterns = false;
+            m_hlCountKey.clear();
+            m_hlCountText.clear();
+            openDialog(DialogKind::HairlinesD);
+        }
         break;
     }
     case CommandId::ImposeBooklet:
