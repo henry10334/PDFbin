@@ -1754,25 +1754,158 @@ void Shell::drawRightPanel()
         break;
     }
     case RightPanelKind::Layers: {
-        float y = body.top;
-        for (size_t i = 0; i < tab->layers.size() && y < body.bottom - 32; ++i) {
-            const D2D_RECT_F row = Ui::rect(m_rightPanelRect.left + 8, y, w - 16, 32);
+        // Layer authoring (build 43): the /Order tree with eye toggles (view state, as
+        // before), lock toggles, and structural edits addressed by OCG object number.
+        // A selected comment can be put on a layer from its row (annot /OC).
+        if (tab->selLayerUi >= static_cast<int>(tab->layers.size()))
+            tab->selLayerUi = -1;
+        const bool hasAnnotSel = tab->document && m_selAnnot.page >= 0 && m_selAnnotTab >= 0 &&
+                                 m_selAnnotTab < static_cast<int>(m_tabs.size()) &&
+                                 &m_tabs[static_cast<size_t>(m_selAnnotTab)] == tab;
+        const std::pair<int, int> annotLayer = hasAnnotSel ? tab->document->annotationLayer(m_selAnnot)
+                                                           : std::pair<int, int>{ 0, 0 };
+        auto selectedLayer = [&]() -> const LayerInfo* {
+            if (tab->selLayerUi < 0 || tab->selLayerUi >= static_cast<int>(tab->layers.size()))
+                return nullptr;
+            const LayerInfo& l = tab->layers[static_cast<size_t>(tab->selLayerUi)];
+            return l.header || l.ocgNum < 0 ? nullptr : &l;
+        };
+
+        float top = body.top;
+        // Toolbar: new / rename / delete the selected layer, then save-as-default.
+        const D2D_RECT_F newB = Ui::rect(m_rightPanelRect.left + 10, top, 26, 26);
+        if (ui.iconButton("layernew", "plus", newB, m_theme.textSecondary, false, 15.0f, 4.0f)) {
+            m_layerEditIsNew = true;
+            m_layerEditVisible = true;
+            m_layerEditNum = -1;
+            m_layerEditGen = 0;
+            m_dialog.field1.clear();
+            openDialog(DialogKind::LayerEdit);
+        }
+        const D2D_RECT_F renB = Ui::rect(newB.right + 4, top, 26, 26);
+        if (ui.iconButton("layerren", "pencil", renB, m_theme.textSecondary, false, 14.0f, 4.0f)) {
+            if (const LayerInfo* l = selectedLayer()) {
+                m_layerEditIsNew = false;
+                m_layerEditNum = l->ocgNum;
+                m_layerEditGen = l->ocgGen;
+                m_dialog.field1 = util::fromUtf8(l->name);
+                openDialog(DialogKind::LayerEdit);
+            } else {
+                toast(L"Select a layer first.");
+            }
+        }
+        const D2D_RECT_F delB = Ui::rect(renB.right + 4, top, 26, 26);
+        if (ui.iconButton("layerdel", "trash-2", delB, m_theme.textSecondary, false, 14.0f, 4.0f)) {
+            if (const LayerInfo* l = selectedLayer()) {
+                const std::string name = l->name;
+                const int num = l->ocgNum, gen = l->ocgGen;
+                tab->selLayerUi = -1;
+                if (applyPageEdit(*tab, "Delete layer", Document::Right::Modify,
+                                  [num, gen](Document& doc) { doc.deleteLayer(num, gen); }))
+                    toast(util::format(L"Layer \u201C%s\u201D deleted (Ctrl+Z to undo).",
+                                       util::fromUtf8(name).c_str()).c_str());
+            } else {
+                toast(L"Select a layer first.");
+            }
+        }
+        if (ui.textButton("layerdefault", L"Save visibility as default",
+                          Ui::rect(m_rightPanelRect.right - 196, top, 186, 26), 11.5f, true)) {
+            if (applyPageEdit(*tab, "Change layer defaults", Document::Right::Modify,
+                              [](Document& doc) { doc.setLayerDefaultState(); }))
+                toast(L"Current visibility is now the document default.");
+        }
+        top += 32.0f;
+        if (hasAnnotSel) {
+            ui.text(annotLayer.first > 0 ? L"Selected comment: click another layer to move it there."
+                                         : L"Selected comment: click a layer to put it there.",
+                    Ui::rect(m_rightPanelRect.left + 10, top + 2, m_rightPanelRect.right - 20, 20),
+                    11.0f, m_theme.textSecondary);
+            top += 24.0f;
+        }
+
+        const D2D_RECT_F listArea = Ui::rect(body.left, top, w, body.bottom - top);
+        float contentH = 0.0f;
+        for (const LayerInfo& l : tab->layers)
+            contentH += l.header ? 24.0f : 32.0f;
+        m_rightPanelScroll = std::clamp(m_rightPanelScroll, 0.0f, std::max(0.0f, contentH - Ui::height(listArea)));
+        m_rightPanelScroll -= ui.wheelOver(listArea);
+        m_rightPanelScroll = std::clamp(m_rightPanelScroll, 0.0f, std::max(0.0f, contentH - Ui::height(listArea)));
+        ui.pushClip(listArea);
+        float ly = listArea.top - m_rightPanelScroll;
+        for (size_t i = 0; i < tab->layers.size(); ++i) {
+            const LayerInfo& l = tab->layers[i];
+            const float indent = std::min(6, std::max(0, l.depth)) * 14.0f;
+            if (l.header) {
+                ui.text(util::fromUtf8(l.uiName.empty() ? l.name : l.uiName).c_str(),
+                        Ui::rect(m_rightPanelRect.left + 12 + indent, ly, w - 24 - indent, 24),
+                        11.5f, m_theme.textSecondary, true);
+                ly += 24.0f;
+                continue;
+            }
+            const D2D_RECT_F row = Ui::rect(m_rightPanelRect.left + 6, ly, w - 12, 32);
             const std::string id = "layer:" + std::to_string(i);
-            const bool checked = tab->layers[i].visible;
-            const D2D_RECT_F box = Ui::rect(row.left + 8, row.top + 8, 16, 16);
+            const bool isSel = static_cast<int>(i) == tab->selLayerUi;
+            const bool onThis = annotLayer.first > 0 && annotLayer.first == l.ocgNum;
+            if (ui.listRow(id.c_str(), row, isSel)) {
+                tab->selLayerUi = static_cast<int>(i);
+                if (l.ocgNum >= 0 && !l.locked) {
+                    tab->layers[i].visible = !tab->layers[i].visible;
+                    // A view choice, not an edit (pdfcraft layers.rs): no unsaved mark.
+                    if (tab->document)
+                        tab->document->setLayerVisible(static_cast<int>(i), tab->layers[i].visible);
+                    invalidate();
+                } else if (l.locked) {
+                    toast(L"This layer is locked (unlock it with the lock button).");
+                }
+            }
+            const D2D_RECT_F box = Ui::rect(row.left + 8 + indent, row.top + 8, 16, 16);
+            const bool checked = l.visible;
             ui.stroke(box, checked ? m_theme.accent : m_theme.textSecondary, 1.5f, 4.0f);
             if (checked)
                 ui.icon("check", box, m_theme.accent, 12.0f);
-            ui.text(util::fromUtf8(tab->layers[i].uiName.empty() ? tab->layers[i].name : tab->layers[i].uiName).c_str(), Ui::rect(row.left + 32, row.top, Ui::width(row) - 36, 32), 13.0f, m_theme.text);
-            if (ui.clicked(id.c_str(), row)) {
-                tab->layers[i].visible = !tab->layers[i].visible;
-                // A view choice, not an edit (pdfcraft layers.rs): no unsaved mark.
-                if (tab->document)
-                    tab->document->setLayerVisible(static_cast<int>(i), tab->layers[i].visible);
-                invalidate();
+            const float textX = row.left + 32 + indent;
+            float textW = row.right - textX - 34.0f;
+            if (hasAnnotSel && l.ocgNum >= 0)
+                textW -= 28.0f;
+            ui.text(util::fromUtf8(l.uiName.empty() ? l.name : l.uiName).c_str(),
+                    Ui::rect(textX, row.top, textW, 32), 13.0f,
+                    onThis ? m_theme.accent : m_theme.text, onThis);
+            if (l.ocgNum >= 0) {
+                const D2D_RECT_F lockB = Ui::rect(row.right - 30, row.top + 3, 24, 26);
+                if (ui.iconButton(("layerlock" + std::to_string(i)).c_str(), l.locked ? "lock" : "lock-open",
+                                  lockB, l.locked ? m_theme.accent : m_theme.textSecondary, false, 13.0f, 3.0f)) {
+                    const int num = l.ocgNum, gen = l.ocgGen;
+                    const bool nowLocked = !l.locked;
+                    applyPageEdit(*tab, nowLocked ? "Lock layer" : "Unlock layer", Document::Right::Modify,
+                                  [num, gen, nowLocked](Document& doc) { doc.setLayerLocked(num, gen, nowLocked); });
+                }
             }
-            y += 32.0f;
+            if (hasAnnotSel && l.ocgNum >= 0) {
+                const D2D_RECT_F putB = Ui::rect(row.right - 58, row.top + 3, 24, 26);
+                if (ui.iconButton(("layerput" + std::to_string(i)).c_str(), onThis ? "check" : "move-right",
+                                  putB, onThis ? m_theme.accent : m_theme.textSecondary, false, 13.0f, 3.0f)) {
+                    const Document::AnnotRef ref = m_selAnnot;
+                    const int num = l.ocgNum, gen = l.ocgGen;
+                    const std::string layerName = l.name;   // applyPageEdit rebuilds tab->layers
+                    if (onThis) {
+                        applyPageEdit(*tab, "Remove comment from layer", Document::Right::Annotate,
+                                      [ref](Document& doc) { doc.setAnnotationLayer(ref, -1, 0); });
+                    } else if (applyPageEdit(*tab, "Put comment on layer", Document::Right::Annotate,
+                                             [ref, num, gen](Document& doc) { doc.setAnnotationLayer(ref, num, gen); })) {
+                        toast(util::format(L"Comment put on layer \u201C%s\u201D.",
+                                           util::fromUtf8(layerName).c_str()).c_str());
+                    }
+                }
+            }
+            ly += 32.0f;
         }
+        if (tab->layers.empty())
+            ui.text(L"No layers in this document yet \u2014 use + to add one.",
+                    Ui::rect(m_rightPanelRect.left + 12, listArea.top + 6, w - 24, 40),
+                    12.0f, m_theme.textSecondary, false, DWRITE_TEXT_ALIGNMENT_LEADING,
+                    DWRITE_PARAGRAPH_ALIGNMENT_NEAR, true);
+        ui.popClip();
+        ui.endScroll(listArea, contentH, m_rightPanelScroll);
         break;
     }
     case RightPanelKind::Attachments: {

@@ -123,6 +123,7 @@ struct DocumentTab {
     bool selectAll = false;                        // Select All over the whole document (no highlight)
     TextSelectGesture gesture;                     // the drag in progress
     std::vector<LayerInfo> layers;
+    int selLayerUi = -1;                                 // Layers panel: selected row (index into layers)
     std::vector<std::string> labels;
 };
 
@@ -257,6 +258,7 @@ private:
     // or imposed sheets (2-up, 4-up, booklet via the engine's impose()).
     void printPages(const std::vector<int>& pages, int layout, int scalePct);
     void drawPrintDialog();                              // File > Print (range + layout)
+    void drawLayerEditDialog();                          // Layers panel: new/rename layer
     void openLink(const LinkInfo& link);
     // The floating mini-menu over a text selection (highlight / underline / strikethrough /
     // copy / web+AI search / dictionary / edit text) and its actions.
@@ -533,7 +535,7 @@ private:
 
     // ---- dialogs ------------------------------------------------------------------
     enum class DialogKind : uint8_t { None, About, Preferences, Properties, Password, Shortcuts, UnsavedChanges, RevertConfirm, EditTextLine, AddText, HeaderFooter, Watermark, Background, Bates, WordCount, PageNumber, BookmarkTitle, AnnotNote, Ocr,
-                                      Optimize, Protect, UnlockOwner, RecentFiles, ExtractPages, SplitPages, PagesMove, RotatePages, PageBoxes, PageProperties, FieldAdd, FieldProps, CalcOrder, FormData, Sign, SignStamp, SignClear, JavaScript, DocScripts, ActionWizard, InitialView, Report, MeasureScale, ReadingOptions, SetAltText, AddLink, StampName, AnnotProps, AttachmentDesc, NewTextDoc, FillText, PrinterMarksD, RedactOptionsD, RecolorText, FromImagesOpt, OcrVerify, Print };
+                                      Optimize, Protect, UnlockOwner, RecentFiles, ExtractPages, SplitPages, PagesMove, RotatePages, PageBoxes, PageProperties, FieldAdd, FieldProps, CalcOrder, FormData, Sign, SignStamp, SignClear, JavaScript, DocScripts, ActionWizard, InitialView, Report, MeasureScale, ReadingOptions, SetAltText, AddLink, StampName, AnnotProps, AttachmentDesc, NewTextDoc, FillText, PrinterMarksD, RedactOptionsD, RecolorText, FromImagesOpt, OcrVerify, Print, LayerEdit };
     struct Dialog {
         DialogKind kind = DialogKind::None;
         D2D_RECT_F rect{};
@@ -671,6 +673,9 @@ private:
     int m_printLayout = 0;                               // Print: 0 fit, 1 actual, 2 shrink, 3 custom %, 4 = 2-up, 5 = 4-up, 6 booklet
     int m_printSubset = 0;                               // Print: 0 all, 1 odd, 2 even (by page number)
     bool m_printReverse = false;                         // Print: reverse page order
+    int m_layerEditNum = -1, m_layerEditGen = 0;         // Layer dialog: OCG being renamed
+    bool m_layerEditIsNew = false;                       // Layer dialog: creating vs renaming
+    bool m_layerEditVisible = true;                      // Layer dialog (new): default visibility
     std::map<std::wstring, int> m_printLabelIndex;       // Print: page label -> first page index (cached)
     size_t m_printLabelLongest = 0;                      // Print: longest label (lookup guard)
     const Document* m_printLabelsDoc = nullptr;          // Print: labels cached for this document...

@@ -219,6 +219,7 @@ void Shell::openDialog(DialogKind kind)
     case DialogKind::Ocr:            m_dialog.rect = Ui::rect((m_width - 520) * 0.5f, (m_height - 460) * 0.5f, 520, 460); break;
     case DialogKind::OcrVerify:      m_dialog.rect = Ui::rect((m_width - 1020) * 0.5f, (m_height - 660) * 0.5f, 1020, 660); break;
     case DialogKind::Print:          m_dialog.rect = Ui::rect((m_width - 520) * 0.5f, (m_height - 500) * 0.5f, 520, 500); break;
+    case DialogKind::LayerEdit:      m_dialog.rect = Ui::rect((m_width - 440) * 0.5f, (m_height - 250) * 0.5f, 440, 250); break;
     case DialogKind::Optimize:       m_dialog.rect = Ui::rect((m_width - 420) * 0.5f, (m_height - 240) * 0.5f, 420, 240); break;
     case DialogKind::Protect: {
         const float w = std::min(560.0f, m_width - 40.0f), h = std::min(540.0f, m_height - 40.0f);
@@ -314,6 +315,7 @@ void Shell::drawDialogs()
     case DialogKind::Ocr:            drawOcrDialog(); break;
     case DialogKind::OcrVerify:      drawOcrVerifyDialog(); break;
     case DialogKind::Print:          drawPrintDialog(); break;
+    case DialogKind::LayerEdit:      drawLayerEditDialog(); break;
     case DialogKind::Optimize:       drawOptimizeDialog(); break;
     case DialogKind::Protect:        drawProtectDialog(); break;
     case DialogKind::UnlockOwner:    drawUnlockOwnerDialog(); break;
@@ -7024,6 +7026,69 @@ void Shell::drawPrintDialog()
         const int layout = m_printLayout;
         closeDialog();
         printPages(pages, layout, scalePct);
+    }
+}
+
+void Shell::drawLayerEditDialog()
+{
+    // New layer / rename layer (build 43): structural authoring of /OCProperties. The
+    // name goes on the OCG dict; visibility-at-creation only applies to a new layer.
+    Ui& ui = *m_ui;
+    const D2D_RECT_F& r = m_dialog.rect;
+    bool closed = false;
+    const float y0 = dialogHeader(ui, m_theme, r, m_layerEditIsNew ? L"New layer" : L"Rename layer", closed);
+    if (closed) { closeDialog(); return; }
+    const float x = r.left + 24, w = Ui::width(r) - 48;
+    float y = y0 + 4.0f;
+    ui.text(L"Layer name:", Ui::rect(x, y, w, 20), 12.5f, m_theme.text);
+    y += 22.0f;
+    if (!m_ui->isFocused("layername"))
+        m_ui->focus("layername");
+    const bool enter = ui.textField("layername", Ui::rect(x, y, w, 30), m_dialog.field1, L"Layer name");
+    y += 38.0f;
+    if (m_layerEditIsNew) {
+        m_layerEditVisible = prefSwitch(ui, m_theme, "layervis", x, y, w, L"Visible by default",
+                                        L"Written to the /ON or /OFF list of the default configuration", m_layerEditVisible);
+        y += 54.0f;
+    }
+    ui.text(m_layerEditIsNew
+                ? L"Content is put on a layer by marking it: select a comment, then use its row in the Layers panel."
+                : L"Every viewer shows the new name immediately; content keeps its layer.",
+            Ui::rect(x, y, w, 36), 11.0f, m_theme.textSecondary, false,
+            DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, true);
+
+    const int button = dialogButtons(ui, m_theme, r, m_layerEditIsNew ? L"Add layer" : L"Rename", L"Cancel");
+    if (button == 2) { closeDialog(); return; }
+    if (enter || button == 1) {
+        const std::wstring nameW = [&] {
+            const std::wstring& t = m_dialog.field1;
+            const size_t b = t.find_first_not_of(L" \t\r\n");
+            if (b == std::wstring::npos)
+                return std::wstring();
+            const size_t e = t.find_last_not_of(L" \t\r\n");
+            return t.substr(b, e - b + 1);
+        }();
+        if (nameW.empty()) {
+            toast(L"Give the layer a name first.");
+            return;
+        }
+        DocumentTab* tab = activeTab();
+        if (!tab || !tab->document) { closeDialog(); return; }
+        const std::string name = util::wideToUtf8(nameW);
+        bool ok = false;
+        if (m_layerEditIsNew) {
+            const bool visible = m_layerEditVisible;
+            ok = applyPageEdit(*tab, "Add layer", Document::Right::Modify,
+                               [name, visible](Document& doc) { doc.createLayer(name, visible); });
+        } else {
+            const int num = m_layerEditNum, gen = m_layerEditGen;
+            ok = applyPageEdit(*tab, "Rename layer", Document::Right::Modify,
+                               [num, gen, name](Document& doc) { doc.renameLayer(num, gen, name); });
+        }
+        if (ok)
+            toast(util::format(L"Layer \u201C%s\u201D %s.", nameW.c_str(),
+                               m_layerEditIsNew ? L"created" : L"renamed").c_str());
+        closeDialog();
     }
 }
 

@@ -3,6 +3,27 @@
 All notable changes to PDFbin, newest first. Every change to the source tree bumps the build
 number in `src/version.h` and adds an entry here (see `docs/VERSIONING.md`).
 
+## 1.0.0 (build 43) - 2026-12-29
+
+### Added - Layer authoring (OCG dictionaries)
+- **Create, rename, delete and lock layers** from the Layers panel toolbar. New layers are
+  real OCGs (`/Type /OCG`) registered in the catalog's `/OCProperties`: `/OCGs`, the default
+  configuration's `/ON` or `/OFF` list (plus `/BaseState`), and the end of `/Order` - created
+  on the spot for documents that have no optional content yet. Deleting removes the OCG from
+  `/OCGs`, every configuration's `/ON`/`/OFF`/`/Locked`/`/Order` (nested trees included) and
+  `/RBGroups`. All steps are single undo steps, and MuPDF's cached layer descriptor is rebuilt
+  after each structural edit (and after undo/redo) so panel and renderer agree with the file.
+- **Panel now shows the real tree**: `/Order` header rows render as section labels, layers
+  indent by depth, locked layers show a lock (clicking one no longer toggles it), and the
+  list scrolls. Rows are addressed by OCG object number internally, so duplicate names
+  (common in CAD exports) still rename/delete the right layer.
+- **Save visibility as default** button wires up the existing engine support
+  (`pdf_set_layer_config_as_default`): the eye states become the file's /D defaults.
+- **Put a comment on a layer**: with a comment selected (Select tool), its Layers-panel row
+  gains a put/remove button that sets or clears the annotation's `/OC`. The comment's layer
+  highlights in the panel. (Content already drawn on a page is not moved - it keeps whatever
+  marked content it had; deleting a layer leaves such references dangling but harmless.)
+
 ## 1.0.0 (build 42) - 2026-12-28
 
 ### Added - Print dialog v2: ranges, layouts, imposition

@@ -146,6 +146,11 @@ struct LayerInfo {
     std::string name;
     std::string uiName;
     bool visible = true;
+    int ocgNum = -1;        // the OCG's object number (authoring identity; -1 on header rows)
+    int ocgGen = 0;
+    bool locked = false;    // in the default configuration's /Locked (headers report locked)
+    bool header = false;    // an /Order label row, not a layer
+    int depth = 0;          // nesting depth within /Order
 };
 
 class Document {
@@ -456,6 +461,14 @@ public:
     void setLayerVisible(int index, bool visible);
     // Makes the layers' current visibility the document's default (an edit).
     void setLayerDefaultState();
+    // Layer authoring (build 43): structural edits to the /OCProperties dictionaries.
+    // Layers are addressed by OCG object number (LayerInfo::ocgNum/ocgGen) because /Order
+    // rows can repeat names or hide groups altogether. Each edit rebuilds MuPDF's cached
+    // layer descriptor afterwards so the panel and renderer see the new structure.
+    int createLayer(const std::string& name, bool visible);            // returns the new OCG number
+    void renameLayer(int ocgNum, int ocgGen, const std::string& name);
+    void setLayerLocked(int ocgNum, int ocgGen, bool locked);
+    void deleteLayer(int ocgNum, int ocgGen);
 
     // ---- the initial view (pdfcraft organize view.rs) -------------------------------------
     enum class Navigation : uint8_t { PageOnly, Bookmarks, Pages, Attachments, Layers };
@@ -668,6 +681,11 @@ public:
     void setAnnotationColor(AnnotRef ref, bool has, const float rgb[3]);
     void setAnnotationOpacity(AnnotRef ref, float opacity);
     void setAnnotationHidden(AnnotRef ref, bool hidden);
+    // Puts a comment on a layer by setting its /OC to the OCG (clears it when ocgNum < 0);
+    // annotationLayer reports the comment's current layer as (num, gen), (0, 0) when none
+    // (including an inline /OC dictionary that is not a registered OCG).
+    void setAnnotationLayer(AnnotRef ref, int ocgNum, int ocgGen);
+    std::pair<int, int> annotationLayer(AnnotRef ref) const;
     // Move and/or resize an annotation to a new rectangle (page points as displayed). Geometry
     // held outside /Rect (quad points, line ends, vertices, ink strokes) is mapped from the old
     // rectangle to the new one; stamps and shapes keep their appearance (scaled into /Rect).

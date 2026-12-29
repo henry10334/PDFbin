@@ -752,6 +752,59 @@ void Document::setAnnotationOpacity(AnnotRef ref, float opacity)
     });
 }
 
+void Document::setAnnotationLayer(AnnotRef ref, int ocgNum, int ocgGen)
+{
+    runEdit(ocgNum >= 0 ? "Put comment on layer" : "Remove comment from layer", Right::Annotate, [&] {
+        fz_context* ctx = ctxOf(*m_impl);
+        pdf_document* doc = docOf(*m_impl);
+        pdf_page* pg = loadPageRaw(ctx, doc, ref.page);
+        mupdf::PageRef keep(ctx, &pg->super);
+        pdf_annot* annot = annotAt(ctx, pg, ref.index);
+        if (!annot)
+            fail("the comment was not found");
+        guarded(ctx, [&](fz_context* c) {
+            pdf_obj* dict = pdf_annot_obj(c, annot);
+            if (dict && pdf_is_indirect(c, dict))
+                dict = pdf_resolve_indirect(c, dict);
+            if (!dict || !pdf_is_dict(c, dict))
+                fail("the comment was not found");
+            if (ocgNum >= 0)
+                pdf_dict_put_drop(c, dict, PDF_NAME(OC), pdf_new_indirect(c, doc, ocgNum, ocgGen));
+            else
+                pdf_dict_del(c, dict, PDF_NAME(OC));
+        });
+    });
+}
+
+std::pair<int, int> Document::annotationLayer(AnnotRef ref) const
+{
+    if (!isOpen() || ref.page < 0 || ref.page >= pageCount() || ref.index < 0)
+        return { 0, 0 };
+    fz_context* ctx = ctxOf(*m_impl);
+    pdf_document* doc = docOf(*m_impl);
+    std::pair<int, int> out{ 0, 0 };
+    try {
+        pdf_page* pg = loadPageRaw(ctx, doc, ref.page);
+        mupdf::PageRef keep(ctx, &pg->super);
+        pdf_annot* annot = annotAt(ctx, pg, ref.index);
+        if (!annot)
+            return out;
+        guarded(ctx, [&](fz_context* c) {
+            pdf_obj* dict = pdf_annot_obj(c, annot);
+            if (dict && pdf_is_indirect(c, dict))
+                dict = pdf_resolve_indirect(c, dict);
+            if (!dict || !pdf_is_dict(c, dict))
+                return;
+            pdf_obj* oc = pdf_dict_get(c, dict, PDF_NAME(OC));
+            if (oc && pdf_is_indirect(c, oc))
+                out = { pdf_to_num(c, oc), pdf_to_gen(c, oc) };
+        });
+    } catch (...) {
+        return { 0, 0 };
+    }
+    return out;
+}
+
 void Document::setAnnotationHidden(AnnotRef ref, bool hidden)
 {
     runEdit(hidden ? "Hide comment" : "Show comment", Right::Annotate, [&] {

@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstring>
 #include <functional>
+#include <set>
 
 namespace pdfbin {
 
@@ -590,6 +591,40 @@ std::vector<FieldInfo> Document::fields() const
     return out;
 }
 
+namespace {
+
+// Mirrors MuPDF's populate_ui (pdf-layer.c): strings in /Order become header rows,
+// references to OCGs listed in /OCGs become layer rows (unknown refs are skipped), arrays
+// recurse. The result pairs 1:1 with pdf_count_layer_config_ui entries of the default
+// configuration, giving each panel row its OCG identity for authoring edits.
+void layerUiWalk(fz_context* c, pdf_obj* order, const std::set<int>& ocgNums,
+                 std::set<int>& path, std::vector<std::pair<int, int>>& out)
+{
+    if (!order || !pdf_is_array(c, order))
+        return;
+    const int len = pdf_array_len(c, order);
+    for (int i = 0; i < len; ++i) {
+        pdf_obj* item = pdf_array_get(c, order, i);
+        if (pdf_is_array(c, item)) {
+            const int num = pdf_is_indirect(c, item) ? pdf_to_num(c, item) : 0;
+            if (num > 0 && !path.insert(num).second)
+                continue;                       // cyclic /Order: MuPDF stops here too
+            layerUiWalk(c, pdf_is_indirect(c, item) ? pdf_resolve_indirect(c, item) : item,
+                        ocgNums, path, out);
+            if (num > 0)
+                path.erase(num);
+        } else if (pdf_is_string(c, item)) {
+            out.push_back({ -1, 0 });
+        } else if (pdf_is_indirect(c, item)) {
+            const int num = pdf_to_num(c, item);
+            if (num > 0 && ocgNums.count(num))
+                out.push_back({ num, pdf_to_gen(c, item) });
+        }
+    }
+}
+
+} // namespace
+
 std::vector<LayerInfo> Document::layers() const
 {
     std::vector<LayerInfo> out;
@@ -606,8 +641,48 @@ std::vector<LayerInfo> Document::layers() const
                 l.uiName = info.text;
             l.name = l.uiName;
             l.visible = info.selected != 0;
+            l.locked = info.locked != 0;
+            l.header = info.type == PDF_LAYER_UI_LABEL;
+            l.depth = info.depth;
         });
         out.push_back(std::move(l));
+    }
+    // Authoring identity per row (see layerUiWalk). Only trusted when the walk and MuPDF's
+    // UI agree in length; otherwise rows stay unaddressed (ocgNum -1) and authoring skips them.
+    std::vector<std::pair<int, int>> uiOcg;
+    guarded(m_impl->ctx->get(), [&](fz_context* c) {
+        pdf_document* doc = pdfOf(m_impl->doc.get());
+        pdf_obj* props = pdf_dict_get(c, pdf_dict_get(c, pdf_trailer(c, doc), PDF_NAME(Root)), PDF_NAME(OCProperties));
+        if (!props)
+            return;
+        if (pdf_is_indirect(c, props))
+            props = pdf_resolve_indirect(c, props);
+        if (!pdf_is_dict(c, props))
+            return;
+        std::set<int> ocgNums;
+        pdf_obj* ocgs = pdf_dict_get(c, props, PDF_NAME(OCGs));
+        if (ocgs && pdf_is_indirect(c, ocgs))
+            ocgs = pdf_resolve_indirect(c, ocgs);
+        if (ocgs && pdf_is_array(c, ocgs)) {
+            for (int i = 0; i < pdf_array_len(c, ocgs); ++i) {
+                pdf_obj* ref = pdf_array_get(c, ocgs, i);
+                if (pdf_is_indirect(c, ref))
+                    ocgNums.insert(pdf_to_num(c, ref));
+            }
+        }
+        pdf_obj* config = pdf_dict_get(c, props, PDF_NAME(D));
+        if (config && pdf_is_indirect(c, config))
+            config = pdf_resolve_indirect(c, config);
+        if (!config || !pdf_is_dict(c, config))
+            return;
+        std::set<int> path;
+        layerUiWalk(c, pdf_dict_get(c, config, PDF_NAME(Order)), ocgNums, path, uiOcg);
+    });
+    if (uiOcg.size() == out.size()) {
+        for (size_t i = 0; i < out.size(); ++i) {
+            out[i].ocgNum = uiOcg[i].first;
+            out[i].ocgGen = uiOcg[i].second;
+        }
     }
     return out;
 }
