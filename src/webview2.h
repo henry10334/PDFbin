@@ -41,4 +41,8 @@ void closeDeferred(HWND view);
 // still being created, the URL is picked up when it arrives. No-op when the view is gone.
 void navigate(HWND view, const std::wstring& url);
 
+// True once the view completed a successful navigation (build 52): until then
+// the shell shows "loading" and runs a startup watchdog instead of a blank panel.
+bool ready(HWND view);
+
 } // namespace pdfbin::wv

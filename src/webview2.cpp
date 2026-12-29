@@ -26,6 +26,8 @@ const GUID kIUnknown = { 0x00000000, 0x0000, 0x0000, { 0xC0, 0x00, 0x00, 0x00, 0
 // its interface and gets E_NOINTERFACE can fail the creation outright.)
 const GUID kIidEnvHandler = { 0x4e8a3389, 0xc9d8, 0x4bd2, { 0xb6, 0xb5, 0x12, 0x4f, 0xee, 0x6c, 0xc1, 0x4d } };
 const GUID kIidControllerHandler = { 0x6c4819f3, 0xc9b7, 0x4260, { 0x81, 0x27, 0xc9, 0xf5, 0xbd, 0xe7, 0xf6, 0x8c } };
+// ICoreWebView2NavigationCompletedEventHandler (build 52): d33a35bf-1c49-4f98-93ab-006e0533fe1c
+const GUID kIidNavCompletedHandler = { 0xd33a35bf, 0x1c49, 0x4f98, { 0x93, 0xab, 0x00, 0x6e, 0x05, 0x33, 0xfe, 0x1c } };
 
 // Posted to a view window to destroy it *later*, from the message loop. WebView2 completion
 // callbacks and paint-time button handling must never DestroyWindow synchronously: destroying
@@ -147,6 +149,9 @@ struct Popup {
     ICoreWebView2* web = nullptr;
     std::wstring url;
     bool dead = false;   // set by WM_DESTROY before anything is released
+    bool ready = false;  // a navigation completed successfully (build 52)
+    EventRegistrationToken navToken{};   // NavigationCompleted registration (build 52)
+    bool navTokenSet = false;
 };
 
 // The Popup for a live view window, or nullptr when the window is gone (closed while a
@@ -164,6 +169,52 @@ Popup* popupFor(HWND hwnd)
 // refcount transfer in the loader's async callbacks is not relied upon (freeing here risks
 // a use-after-free if the runtime Releases again after Invoke returns), and one small leaked
 // handler per view attempt is harmless - the shell reuses a live view via navigate().
+// Navigation completion (build 52): marks the view ready on success; on failure
+// destroys it (deferred) so the shell shows its "open in browser" panel instead
+// of a permanently blank white view. Same never-delete handler idiom as below.
+class NavCompletedHandler : public ICoreWebView2NavigationCompletedEventHandler {
+public:
+    explicit NavCompletedHandler(HWND hwnd) : m_hwnd(hwnd) {}
+    ULONG STDMETHODCALLTYPE AddRef() override { return ++m_ref; }
+    ULONG STDMETHODCALLTYPE Release() override { return m_ref > 0 ? --m_ref : 0; }   // never deletes (see below)
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override
+    {
+        if (!ppv)
+            return E_POINTER;
+        *ppv = nullptr;
+        if (IsEqualGUID(riid, kIUnknown) || IsEqualGUID(riid, kIidNavCompletedHandler)) {
+            *ppv = static_cast<ICoreWebView2NavigationCompletedEventHandler*>(this);
+            AddRef();
+            return S_OK;
+        }
+        return E_NOINTERFACE;
+    }
+    HRESULT STDMETHODCALLTYPE Invoke(ICoreWebView2* sender, ICoreWebView2NavigationCompletedEventArgs* args) override
+    {
+        (void)sender;
+        Popup* p = popupFor(m_hwnd);
+        if (!p || p->dead || !args)
+            return S_OK;
+        BOOL ok = FALSE;
+        args->get_IsSuccess(&ok);
+        if (ok) {
+            p->ready = true;
+            debugLog(L"WebView2 navigation completed");
+        } else {
+            COREWEBVIEW2_WEB_ERROR_STATUS status = COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN;
+            args->get_WebErrorStatus(&status);
+            wchar_t buf[128] = {};
+            swprintf_s(buf, L"WebView2 navigation failed: status %d", static_cast<int>(status));
+            debugLog(buf);
+            postDestroyView(m_hwnd);   // the shell falls back to its browser panel
+        }
+        return S_OK;
+    }
+private:
+    HWND m_hwnd;
+    ULONG m_ref = 1;
+};
+
 class ControllerHandler : public ICoreWebView2CreateCoreWebView2ControllerCompletedHandler {
 public:
     explicit ControllerHandler(HWND hwnd) : m_hwnd(hwnd) {}
@@ -207,6 +258,12 @@ public:
             postDestroyView(m_hwnd);   // WM_DESTROY (later, from the message loop) releases controller/web
             return S_OK;
         }
+        debugLog(L"WebView2 controller ready");
+        EventRegistrationToken token{};
+        if (SUCCEEDED(p->web->add_NavigationCompleted(new NavCompletedHandler(m_hwnd), &token))) {
+            p->navToken = token;
+            p->navTokenSet = true;
+        }
         if (!p->url.empty())
             p->web->Navigate(p->url.c_str());
         return S_OK;
@@ -246,6 +303,7 @@ public:
         }
         // The view may have been closed while the environment was starting up: never call
         // CreateCoreWebView2Controller for a dead HWND (that used to crash the whole app).
+        debugLog(L"WebView2 environment ready");
         if (!popupFor(m_hwnd))
             return S_OK;
         if (FAILED(env->CreateCoreWebView2Controller(m_hwnd, new ControllerHandler(m_hwnd))))
@@ -283,6 +341,8 @@ LRESULT CALLBACK popupProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
             // of dereferencing a deleted one.
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
             p->dead = true;
+            if (p->navTokenSet && p->web)
+                p->web->remove_NavigationCompleted(p->navToken);
             // Documented order (build 51): Close the controller first, then
             // release both interfaces - not the web view out from under it.
             if (p->controller) {
@@ -339,6 +399,18 @@ bool startEnvironment(HWND hwnd)
     PFNCreateEnvWithOptions createEnv = loaderCreateEnv();
     if (!createEnv)
         return false;
+    // A hung GPU process is a classic cause of a forever-blank WebView2 (certain
+    // drivers/virtual machines); software rendering sidesteps that whole class.
+    // The runtime reads this variable when the browser process launches, so set
+    // it once - only when the user has not set their own - and leave it in place
+    // for the process (it only affects this app's WebView2 launches).
+    static bool s_argsSet = false;
+    if (!s_argsSet) {
+        s_argsSet = true;
+        wchar_t existing[512] = {};
+        if (GetEnvironmentVariableW(L"WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", existing, 512) == 0)
+            SetEnvironmentVariableW(L"WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", L"--disable-gpu");
+    }
     const std::wstring userData = webViewUserDataFolder();
     return SUCCEEDED(createEnv(g_browserDir.empty() ? nullptr : g_browserDir.c_str(),
                                userData.empty() ? nullptr : userData.c_str(),
@@ -395,6 +467,12 @@ void navigate(HWND view, const std::wstring& url)
     p->url = url;   // picked up by ControllerHandler::Invoke if the controller is still being created
     if (p->web)
         p->web->Navigate(url.c_str());
+}
+
+bool ready(HWND view)
+{
+    Popup* p = popupFor(view);
+    return p && !p->dead && p->ready;
 }
 
 } // namespace pdfbin::wv

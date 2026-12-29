@@ -1,4 +1,4 @@
-# PDFbin smoke checklist (builds 34–51)
+# PDFbin smoke checklist (builds 34–52)
 
 Everything here landed with green CI but has **never run on Windows** — the sandbox
 has no display, so rendering, dialogs and OS integration are unverified until run by
@@ -102,3 +102,8 @@ by the build that introduced them; the PR comments carry the same notes per buil
 - [ ] Colour after: select an annotation, click a swatch — it recolours in place (Ctrl+Z undoes); double-click the selected annotation opens Comment properties prefilled (author/subject/opacity/colour intact), change colour there and Apply.
 - [ ] Add text (Edit text tool): type in the box, press Enter — the text becomes a movable text box, already selected; drag to move it, Ctrl+Z removes it in one step. Save + reopen: still a box, not page text.
 - [ ] AI/search overlay: open it on a text selection, close with the X — the app stays responsive (note: first-ever launch can sit blank for many seconds while the WebView2 profile is created).
+
+## Build 52 — web overlay blank-white
+- [ ] AI/search overlay: title shows "loading..." then either the results render, or (blocked/slow network, first-run profile creation) it falls back to the "open in your browser" panel within ~30 s instead of staying blank.
+- [ ] Close (X) still works at every stage (loading, loaded, failed) with no freeze.
+- [ ] If it still stays blank past 30 s or falls back unexpectedly: run Sysinternals DebugView, filter "[PDFbin]", and note the last stage logged (environment ready / controller ready / navigation failed: status N) — that status names the cause.

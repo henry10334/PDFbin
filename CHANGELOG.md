@@ -3,6 +3,31 @@
 All notable changes to PDFbin, newest first. Every change to the source tree bumps the build
 number in `src/version.h` and adds an entry here (see `docs/VERSIONING.md`).
 
+## 1.0.0 (build 52) - 2026-12-29
+
+### Fixed - web/AI overlay blank white: make the view self-diagnosing
+The overlay could sit blank forever with no feedback. Checked first: the search
+URL is correctly percent-encoded, the window/controller choreography is sound,
+and creation failures already fell back to the browser panel. A forever-blank
+view therefore means startup or navigation never completes - a hung GPU
+process and a failed page load were both invisible. Now:
+
+- **--disable-gpu** is passed to the WebView2 browser process (via the
+  documented WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS variable, only when the user
+  has not set their own): a hung GPU process is the classic cause of a
+  permanently white WebView2, and software rendering sidesteps it.
+- **NavigationCompleted** is now observed: success marks the view ready; failure
+  (blocked network, DNS, certificate...) tears the embed down so the shell's
+  "open in your browser" panel shows instead of a blank panel. The handler is
+  unregistered on destroy. Each stage logs through the existing [PDFbin]
+  OutputDebugString channel (environment ready / controller ready / navigation
+  outcome), so a remaining failure can be pinpointed with DebugView.
+- **Loading state + watchdog**: the overlay title reads "loading..." until the
+  first successful navigation, and a view that never becomes ready within 30 s
+  drops to the browser panel rather than sitting blank.
+- The fallback panel's copy now describes load failure generally, not only a
+  missing runtime.
+
 ## 1.0.0 (build 51) - 2026-12-29
 
 ### Fixed - user-reported annotation issues (checked in code first, then fixed)

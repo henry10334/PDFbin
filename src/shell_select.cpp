@@ -937,6 +937,7 @@ void Shell::webSearchSelection()
                                         static_cast<int>(px * m_scale), static_cast<int>((py + kEmbedBar) * m_scale),
                                         static_cast<int>(w * m_scale), static_cast<int>((h - kEmbedBar) * m_scale), m_aiUrl)) {
             m_webViewPopup = view;
+            m_webOpenedAt = GetTickCount64();
             m_aiPopup = false;
             invalidate();
             return;
@@ -1009,13 +1010,23 @@ void Shell::drawAiPopup()
     };
     // The in-app web/AI overlay (a child WebView2 window docked at the page area's right edge):
     // its top strip belongs to the parent, so draw the title and a close button there.
+    // Startup watchdog (build 52): a view that never becomes ready (environment
+    // or first navigation hung) drops to the browser panel after 30 s instead
+    // of sitting blank white forever. closeDeferred is paint-safe by design.
+    if (m_webViewPopup && !wv::ready(m_webViewPopup) && m_webOpenedAt != 0
+        && GetTickCount64() - m_webOpenedAt > 30000) {
+        wv::closeDeferred(m_webViewPopup);
+        m_webViewPopup = nullptr;
+        m_aiPopup = true;
+    }
     if (m_webViewPopup) {
         const D2D_RECT_F bar = Ui::rect(m_webEmbedRect.left, m_webEmbedRect.top,
                                         Ui::width(m_webEmbedRect), 30.0f);
         ui.fill(bar, m_theme.panelBg, 4.0f);
         ui.stroke(bar, m_theme.border, 1.0f, 4.0f);
         const D2D_RECT_F toggle = Ui::rect(bar.right - 28 - 158, bar.top + 4, 150, 22);
-        ui.text(L"Web / AI search", Ui::rect(bar.left + 10, bar.top + 5, toggle.left - bar.left - 18, 20),
+        ui.text(wv::ready(m_webViewPopup) ? L"Web / AI search" : L"Web / AI search \u2014 loading\u2026",
+                Ui::rect(bar.left + 10, bar.top + 5, toggle.left - bar.left - 18, 20),
                 12.0f, m_theme.textSecondary);
         drawModeToggle(toggle);
         const D2D_RECT_F cb = Ui::rect(bar.right - 28, bar.top + 3, 24, 24);
@@ -1047,7 +1058,7 @@ void Shell::drawAiPopup()
     drawModeToggle(Ui::rect(r.left + 24, r.top + 50, 170, 26));
     ui.text(m_aiQuery.c_str(), Ui::rect(r.left + 24, r.top + 86, Ui::width(r) - 48, 54), 13.0f, m_theme.textSecondary, false,
             DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, true);
-    ui.text(util::format(L"The answer opens in %s. PDFbin shows the answer inside the app when the Microsoft Edge WebView2 runtime is installed (Windows normally ships and updates it); install that runtime to see results here.",
+    ui.text(util::format(L"The answer opens in %s. PDFbin normally shows it right here through the Microsoft Edge WebView2 runtime; if the in-app view stayed blank, that page could not load in the app (missing runtime, or your network blocked it) \u2014 the button below opens it in your browser instead.",
                          m_aiMode ? L"Google AI Mode" : L"Google Search").c_str(),
             Ui::rect(r.left + 24, r.top + 146, Ui::width(r) - 48, 90), 12.0f, m_theme.textTertiary, false,
             DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, true);

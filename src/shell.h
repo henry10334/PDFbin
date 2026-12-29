@@ -399,6 +399,7 @@ private:
     bool m_aiPopup = false;                            // the web/AI search popup is showing
     D2D_RECT_F m_aiPopupRect{};
     HWND m_webViewPopup = nullptr;                     // the in-app WebView2 (Chromium) overlay, if shown
+    ULONGLONG m_webOpenedAt = 0;                       // when that view was created (build 52 watchdog)
     D2D_RECT_F m_webEmbedRect{};                       // its rect in client coords (close button, re-dock)
     void layoutWebEmbed();                             // re-dock the overlay at the page area's right edge
     std::wstring m_aiQuery;                            // the selected text, as searched
