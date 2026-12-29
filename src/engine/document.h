@@ -211,6 +211,10 @@ public:
     // transparent background (draw it over a white "paper" rectangle). Throws mupdf::Error.
     // `nightMode` maps the page to light text on a dark background (luminance-based, keeps alpha).
     PageBitmap renderPage(int pageIndex, double pixelsPerPoint, bool nightMode = false) const;
+    // Rasterises the part of page `pageIndex` inside `rect` (display page points, the space
+    // pageBounds reports) at `pixelsPerPoint` — the tile renderer's region draw (build 45).
+    // Same bitmap format as renderPage. An empty/out-of-range rect yields an empty bitmap.
+    PageBitmap renderRegion(int pageIndex, const PageRect& rect, double pixelsPerPoint, bool nightMode = false) const;
 
     // The bounds of what is drawn on page `pageIndex` - anything not near white - as fractions
     // [u0, v0, u1, v1] of the page as displayed, from a rendering at `pixelsPerPoint` (pdfcraft

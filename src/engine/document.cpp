@@ -319,6 +319,46 @@ PageBitmap Document::renderPage(int pageIndex, double pixelsPerPoint, bool night
     return bitmap;
 }
 
+PageBitmap Document::renderRegion(int pageIndex, const PageRect& rect, double pixelsPerPoint, bool nightMode) const
+{
+    if (!isOpen() || pixelsPerPoint <= 0 || rect.width() <= 0 || rect.height() <= 0)
+        return {};
+    fz_context* ctx = m_impl->ctx->get();
+    fz_document* doc = m_impl->doc.get();
+    fz_page* pageRaw = nullptr;
+    guarded(ctx, [&](fz_context* c) { pageRaw = fz_load_page(c, doc, pageIndex); });
+    PageRef page(ctx, pageRaw);
+
+    // The same recipe as MuPDF's fz_new_pixmap_from_page, clipped to the region: the pixmap
+    // bbox is the region in device pixels, the draw device carries the page scale, and
+    // fz_run_page (contents + annotations + widgets, exactly like renderPage) rasterises
+    // into it — the device clips, so only this region is drawn.
+    const fz_matrix ctm = fz_scale(static_cast<float>(pixelsPerPoint), static_cast<float>(pixelsPerPoint));
+    const fz_irect bbox = fz_round_rect(fz_transform_rect(fz_rect{ rect.x0, rect.y0, rect.x1, rect.y1 }, ctm));
+    const int pixW = bbox.x1 - bbox.x0, pixH = bbox.y1 - bbox.y0;
+    if (pixW <= 0 || pixH <= 0 || pixW > 65536 || pixH > 65536)
+        return {};
+    fz_pixmap* pixRaw = nullptr;
+    guarded(ctx, [&](fz_context* c) {
+        pixRaw = fz_new_pixmap_with_bbox(c, fz_device_bgr(c), bbox, nullptr, 1);
+    });
+    PixmapRef pix(ctx, pixRaw);
+    guarded(ctx, [&](fz_context* c) {
+        DeviceRef dev(c, fz_new_draw_device(c, ctm, pix.get()));
+        fz_clear_pixmap(c, pix.get());
+        fz_run_page(c, page.get(), dev.get(), fz_identity, nullptr);
+        fz_close_device(c, dev.get());
+    });
+    PageBitmap bitmap;
+    bitmap.width = pix->w;
+    bitmap.height = pix->h;
+    bitmap.stride = static_cast<int>(pix->stride);   // ptrdiff_t in MuPDF >= 1.24
+    bitmap.pixels.assign(pix->samples, pix->samples + static_cast<size_t>(pix->stride) * pix->h);
+    if (nightMode)
+        tintForNight(bitmap);
+    return bitmap;
+}
+
 // Encodes a PageBitmap (premultiplied B,G,R,A - see renderPage) as PNG bytes. The pixmap
 // borrows the bitmap's samples, which outlive the call.
 std::vector<uint8_t> Document::encodePng(const PageBitmap& bitmap)

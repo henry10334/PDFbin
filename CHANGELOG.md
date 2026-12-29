@@ -3,6 +3,33 @@
 All notable changes to PDFbin, newest first. Every change to the source tree bumps the build
 number in `src/version.h` and adds an entry here (see `docs/VERSIONING.md`).
 
+## 1.0.0 (build 45) - 2026-12-29
+
+### Added - Tiled page rendering (pdfcraft canvas model)
+First of the audit's remaining ports. Pages whose raster would exceed 4096 device pixels
+(pdfcraft's `TILE_THRESHOLD`) are now drawn in 512px tiles: only the tiles intersecting the
+viewport are rendered, cached, and composited, so deep zoom (up to the existing 6400%
+maximum) never allocates a whole-page pixmap. Smaller rasters keep the whole-page bitmap
+path unchanged.
+
+- **Engine**: new `Document::renderRegion(page, rect, ppp)` rasterises just the requested
+  region (display page points) using MuPDF's own pixmap-from-page recipe clipped to the
+  region's device-pixel box — contents, annotations and widgets included, exactly like
+  `renderPage`. (pdfcraft renders tiles from its Rust engine; the semantics port, the
+  rasteriser stays MuPDF.)
+- **Cache**: `PageCache` gains a tile API (`tile(tx, ty)`) sharing the one LRU with
+  whole-page entries, and the size bound changes from a page count to a **byte budget**
+  (512 MiB main cache, 64 MiB thumbnails) — the old count cap could worst-case hold
+  ~1.5 GB of 4096px pages.
+- **View**: `drawPageArea` picks tiles vs whole-page per page and frame, requests only
+  intersecting tiles (inverse-rotating the visible box when the view is rotated, plus one
+  tile of margin), and draws them under the same rotation transform as before. Thumbnails,
+  print and export full-page renders are untouched.
+
+Notes: tiles are rendered synchronously on first request (pdfcraft streams them behind a
+low-res backdrop; ours appear in the same frame). MuPDF interprets the page content per
+tile, so first paint of a huge page at high zoom can hitch briefly — tiles cache afterwards.
+
 ## 1.0.0 (build 44) - 2026-12-29
 
 ### Added - UI/engine wiring audit: four engine features reach the UI at last

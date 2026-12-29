@@ -142,6 +142,7 @@ private:
 using DocumentRef = Owner<fz_document, fz_drop_document>;
 using PageRef      = Owner<fz_page, fz_drop_page>;
 using PixmapRef    = Owner<fz_pixmap, fz_drop_pixmap>;
+using DeviceRef    = Owner<fz_device, fz_drop_device>;
 using StreamRef    = Owner<fz_stream, fz_drop_stream>;
 using STextRef     = Owner<fz_stext_page, fz_drop_stext_page>;
 using LinkRef      = Owner<fz_link, fz_drop_link>;

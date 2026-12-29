@@ -893,7 +893,73 @@ void Shell::drawPageArea()
         if (showShadow)
             ui.shadow(pageRect, 1.0f);
         ui.fill(pageRect, m_settings.nightMode ? rgb(0x1F1F1F) : m_theme.paper);
-        if (ID2D1Bitmap1* bmp = m_pages.get(m_graphics.dc(), *tab->document, p, ppp)) {
+        // Tiles when the page raster would exceed pdfcraft's 4096px threshold (build 45):
+        // only the tiles in view are rendered, so deep zoom never allocates a whole-page
+        // pixmap. Rasters at or under the threshold keep the whole-page bitmap below.
+        const geom::PageRect bounds = tab->document->pageBounds(p);
+        const double rasterMax = std::max(bounds.width() * ppp, bounds.height() * ppp);
+        if (bounds.width() > 0 && rasterMax > 4096.0) {
+            const float k = Ui::width(pageRect) / static_cast<float>(bounds.width());   // screen px per point
+            // The visible part of the slot, in page points: with the view rotated the slot
+            // stays unrotated (the content rotates in place), so inverse-rotate the visible
+            // corners about the page centre and take their box, one tile of margin over it.
+            D2D_RECT_F vis = pageRect;
+            vis.left = std::max(vis.left, m_pageArea.left);
+            vis.top = std::max(vis.top, m_pageArea.top);
+            vis.right = std::min(vis.right, m_pageArea.right);
+            vis.bottom = std::min(vis.bottom, m_pageArea.bottom);
+            float vLeft = vis.left, vTop = vis.top, vRight = vis.right, vBottom = vis.bottom;
+            if (tab->rotation != 0) {
+                const float theta = static_cast<float>(tab->rotation) * 3.14159265f / 180.0f;
+                const float cs = std::cos(theta), sn = std::sin(theta);
+                const float ccx = (pageRect.left + pageRect.right) * 0.5f, ccy = (pageRect.top + pageRect.bottom) * 0.5f;
+                vLeft = vTop = std::numeric_limits<float>::max();
+                vRight = vBottom = -std::numeric_limits<float>::max();
+                const float corners[4][2] = { { vis.left, vis.top }, { vis.right, vis.top },
+                                              { vis.right, vis.bottom }, { vis.left, vis.bottom } };
+                for (const auto& q : corners) {
+                    const float dx = q[0] - ccx, dy = q[1] - ccy;
+                    const float rx = ccx + dx * cs + dy * sn;    // inverse rotation (-theta)
+                    const float ry = ccy - dx * sn + dy * cs;
+                    vLeft = std::min(vLeft, rx);
+                    vRight = std::max(vRight, rx);
+                    vTop = std::min(vTop, ry);
+                    vBottom = std::max(vBottom, ry);
+                }
+            }
+            const double ts = PageCache::kTilePx / ppp;         // tile side in points
+            const double visX0 = bounds.x0 + (vLeft - pageRect.left) / k;
+            const double visY0 = bounds.y0 + (vTop - pageRect.top) / k;
+            const double visX1 = bounds.x0 + (vRight - pageRect.left) / k;
+            const double visY1 = bounds.y0 + (vBottom - pageRect.top) / k;
+            const int tx0 = std::max(0, static_cast<int>(std::floor((visX0 - bounds.x0) / ts)) - 1);
+            const int ty0 = std::max(0, static_cast<int>(std::floor((visY0 - bounds.y0) / ts)) - 1);
+            const int txMax = static_cast<int>(std::ceil(bounds.width() / ts)) - 1;
+            const int tyMax = static_cast<int>(std::ceil(bounds.height() / ts)) - 1;
+            const int tx1 = std::min(txMax, static_cast<int>(std::floor((visX1 - bounds.x0) / ts)) + 1);
+            const int ty1 = std::min(tyMax, static_cast<int>(std::floor((visY1 - bounds.y0) / ts)) + 1);
+            const bool rot = tab->rotation != 0;
+            D2D1_MATRIX_3X2_F prev = D2D1::IdentityMatrix();
+            if (rot) {
+                m_graphics.dc()->GetTransform(&prev);
+                const float cx = (pageRect.left + pageRect.right) * 0.5f, cy = (pageRect.top + pageRect.bottom) * 0.5f;
+                const D2D1_MATRIX_3X2_F t = D2D1::Matrix3x2F::Rotation(static_cast<FLOAT>(tab->rotation), D2D1::Point2F(cx, cy));
+                m_graphics.dc()->SetTransform(t * prev);
+            }
+            for (int ty = ty0; ty <= ty1; ++ty) {
+                for (int tx = tx0; tx <= tx1; ++tx) {
+                    geom::PageRect tr;
+                    if (ID2D1Bitmap1* tb = m_pages.tile(m_graphics.dc(), *tab->document, p, ppp, tx, ty, tr)) {
+                        const D2D_RECT_F dest = Ui::rect(pageRect.left + (tr.x0 - bounds.x0) * k,
+                                                         pageRect.top + (tr.y0 - bounds.y0) * k,
+                                                         (tr.x1 - tr.x0) * k, (tr.y1 - tr.y0) * k);
+                        m_graphics.dc()->DrawBitmap(tb, &dest, 1.0f, D2D1_INTERPOLATION_MODE_LINEAR, nullptr, nullptr);
+                    }
+                }
+            }
+            if (rot)
+                m_graphics.dc()->SetTransform(prev);
+        } else if (ID2D1Bitmap1* bmp = m_pages.get(m_graphics.dc(), *tab->document, p, ppp)) {
             D2D_RECT_F dest = pageRect;
             if (tab->rotation != 0) {
                 // Draw rotated: D2D's DrawBitmap takes an axis-aligned rect, so rotate the

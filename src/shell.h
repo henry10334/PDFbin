@@ -642,7 +642,7 @@ private:
 
     // Page rendering.
     PageCache m_pages;
-    PageCache m_thumbs{ 64 };        // page thumbnails (Pages panel)
+    PageCache m_thumbs{ size_t{64} << 20 };   // page thumbnails (Pages panel), 64 MiB of bitmaps
     int m_clickCount = 0;            // presses in quick succession at one spot (double/triple click)
     ULONGLONG m_lastClickTick = 0;
     float m_lastClickX = -1.0e9f, m_lastClickY = -1.0e9f;
