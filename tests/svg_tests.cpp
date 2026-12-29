@@ -19,7 +19,7 @@ void check(bool ok, const char* what)
 bool near(float a, float b) { return std::fabs(a - b) < 1e-3f; }
 } // namespace
 
-int main()
+int runSvgTests()
 {
     // Every embedded icon parses and yields geometry.
     int parsed = 0, shapes = 0;
@@ -79,5 +79,5 @@ int main()
 
     if (failures == 0)
         std::printf("svg_tests: all checks passed\n");
-    return failures == 0 ? 0 : 1;
+    return failures;
 }

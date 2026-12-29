@@ -116,6 +116,16 @@ jobs:
             exit $code
           }
 
+      - name: Run core tests
+        shell: pwsh
+        run: |
+          # The solution build already compiles tests\geom_tests.vcxproj (core + SVG icon
+          # suites); run it so regressions there fail the build instead of shipping quietly.
+          $exe = "build\tests\x64\$env:CONFIGURATION\geom_tests.exe"
+          if (-not (Test-Path $exe)) { throw "Test executable not found: $exe" }
+          & $exe
+          if ($LASTEXITCODE -ne 0) { throw "Core tests failed with exit code $LASTEXITCODE" }
+
       - name: Fetch the WebView2 loader + Evergreen bootstrapper (loader required)
         shell: pwsh
         run: |
