@@ -176,9 +176,9 @@ jobs:
         shell: pwsh
         run: |
           # Bootstrapper (~2 MB): the installer runs it only on machines with no WebView2
-          # runtime yet. Build 56+: the loader is statically linked from the vendored
-          # Microsoft.Web.WebView2 1.0.4443.33 package (third_party\webview2), so no
-          # WebView2Loader.dll is fetched or shipped any more.
+          # runtime yet. Build 57: the loader is compiled into PDFbin.exe from source
+          # (src\webview2_loader.cpp, the SumatraPDF/wry technique; only the SDK headers
+          # are vendored), so no WebView2Loader.dll is fetched or shipped any more.
           pwsh -NoProfile -File tools/fetch_webview2_evergreen.ps1 -OutDir build/webview2 2>&1 | Tee-Object -FilePath wv2-fetch.log
           # OCR language data (tessdata_best eng.traineddata): hard-fails if unusable.
           pwsh -NoProfile -File tools/fetch_tessdata.ps1 -OutDir build\tessdata 2>&1 | Tee-Object -FilePath tessdata-fetch.log

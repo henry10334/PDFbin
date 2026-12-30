@@ -97,7 +97,7 @@
            MuPDF's solution pins its libresources project (embedded fonts/ICC) to Release|x64,
            so libresources.lib is only ever produced there. -->
       <AdditionalLibraryDirectories>$(MuPdfLibDir);$(MuPdfRoot)platform\win32\$(Platform)\Release\;$(MuPdfRoot)thirdparty\openssl\lib\;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
-      <AdditionalDependencies>$(MuPdfLibs);$(ProjectDir)..\third_party\webview2\x64\WebView2LoaderStatic.lib;d2d1.lib;dwrite.lib;d3d11.lib;dxgi.lib;dxguid.lib;dwmapi.lib;comctl32.lib;shell32.lib;ole32.lib;oleaut32.lib;uuid.lib;user32.lib;gdi32.lib;advapi32.lib;shlwapi.lib;windowscodecs.lib;wininet.lib;ws2_32.lib;crypt32.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>$(MuPdfLibs);d2d1.lib;dwrite.lib;d3d11.lib;dxgi.lib;dxguid.lib;dwmapi.lib;comctl32.lib;shell32.lib;ole32.lib;oleaut32.lib;uuid.lib;user32.lib;gdi32.lib;advapi32.lib;shlwapi.lib;windowscodecs.lib;wininet.lib;ws2_32.lib;crypt32.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
     <ResourceCompile>
       <AdditionalIncludeDirectories>$(ProjectDir);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
@@ -183,6 +183,7 @@
     <ClCompile Include="shell_cmds.cpp" />
     <ClCompile Include="shell_select.cpp" />
     <ClCompile Include="webview2.cpp" />
+    <ClCompile Include="webview2_loader.cpp" />
     <ClCompile Include="page_cache.cpp" />
     <ClCompile Include="engine\document.cpp" />
     <ClCompile Include="engine\save.cpp" />

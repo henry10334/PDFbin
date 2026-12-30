@@ -20,7 +20,7 @@
 #define MyName      "PDFbin"
 #define MyPublisher "PDFbin contributors"
 #define MyVersion   "1.0.0"
-#define MyBuild   "56"
+#define MyBuild   "57"
 #define MyExe       "..\build\x64\Release\PDFbin.exe"
 
 [Setup]
@@ -81,13 +81,12 @@ Source: "..\NOTICE.md"; DestDir: "{app}"; DestName: "NOTICE.txt"; Flags: ignorev
 Source: "..\CHANGELOG.md"; DestDir: "{app}"; DestName: "CHANGELOG.txt"; Flags: ignoreversion skipifsourcedoesntexist
 ; MuPDF's own licence text (AGPL-3.0), shipped with the program as the AGPL requires.
 Source: "..\third_party\mupdf\COPYING"; DestDir: "{app}"; DestName: "MuPDF-LICENSE.txt"; Flags: ignoreversion skipifsourcedoesntexist
-; WebView2 in Evergreen mode (build 56+): Microsoft's official static loader
-; (WebView2LoaderStatic.lib from the Microsoft.Web.WebView2 1.0.4443.33 package,
-; vendored in third_party\webview2) is linked into PDFbin.exe, so the installer ships
+; WebView2 in Evergreen mode (build 57+): PDFbin's own loader (src\webview2_loader.cpp,
+; the SumatraPDF/wry technique) is compiled into PDFbin.exe, so the installer ships
 ; NO WebView2Loader.dll any more (builds <= 55 did; [UninstallDelete] below removes a
-; leftover copy on upgrade). The static loader finds the machine's shared Evergreen
-; runtime itself - Windows 11 ships it and Microsoft updates it in place - so the
-; in-app AI/search overlay needs no bundled runtime.
+; leftover copy on upgrade). The loader finds the machine's shared Evergreen runtime
+; itself - Windows 11 ships it and Microsoft updates it in place - so the in-app
+; AI/search overlay needs no bundled runtime.
 ; Microsoft's ~2 MB Evergreen Bootstrapper, run post-install ONLY on machines with no
 ; WebView2 runtime (see [Code] below). It downloads the runtime from Microsoft, so those
 ; installs need internet access; run from this elevated setup it installs per-machine.

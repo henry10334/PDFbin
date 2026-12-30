@@ -1,4 +1,4 @@
-# PDFbin smoke checklist (builds 34–56)
+# PDFbin smoke checklist (builds 34–57)
 
 Everything here landed with green CI but has **never run on Windows** — the sandbox
 has no display, so rendering, dialogs and OS integration are unverified until run by
@@ -132,3 +132,11 @@ by the build that introduced them; the PR comments carry the same notes per buil
 - [ ] Portable zip: NO WebView2Loader.dll beside the exe (statically linked now); tessdata\eng.traineddata present.
 - [ ] Installer: no WebView2Loader.dll installed; on a runtime-less machine the Evergreen bootstrapper still runs; upgrading from build <=55 removes a leftover WebView2Loader.dll.
 - [ ] OCR (Edit > Scan & OCR): eng.traineddata is found automatically in both editions; recognize a scanned page and sanity-check quality.
+
+## Build 57 — WebView2 source loader + folder rescue + file log
+- [ ] AI + web search overlays render results in-app; %TEMP%\PDFbin\webview2.log shows: runtime detected (loader: runtime X at ...), environment ready, controller ready (bounds WxH), navigation completed.
+- [ ] Close (✕) while loading and after loaded: no freeze, no crash; reopening works.
+- [ ] If creation fails on the primary profile folder, the log shows "rotating user-data folder to ..." and the overlay still opens from the fresh folder.
+- [ ] The fallback panel (no runtime) mentions %TEMP%\PDFbin\webview2.log.
+- [ ] Still no WebView2Loader.dll anywhere (portable/installer); the loader is compiled in from src/webview2_loader.cpp.
+- [ ] OCR still finds tessdata\eng.traineddata automatically in both editions.

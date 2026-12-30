@@ -72,9 +72,9 @@ project (the full-size best-accuracy LSTM model, ~15 MB; build 56+, was tessdata
 folder. Without data, OCR says where to put it instead of failing.
 
 **WebView2 (in-app web/AI search):** the overlay uses the machine's Evergreen WebView2
-runtime (Windows ships and updates it). Since build 56 the loader is Microsoft's official
-static loader (`WebView2LoaderStatic.lib` from the Microsoft.Web.WebView2 1.0.4443.33 SDK,
-vendored in `third_party\webview2\`) linked straight into `PDFbin.exe` - no
+runtime (Windows ships and updates it). Since build 57 the loader is compiled straight
+into `PDFbin.exe` from source (`src\webview2_loader.cpp`, the SumatraPDF/wry technique;
+only the SDK headers are vendored, from the Microsoft.Web.WebView2 1.0.4443.33 package) - no
 `WebView2Loader.dll` beside the exe any more (builds <= 55 shipped the ~160 KB dynamic
 loader). The installer still ships Microsoft's ~2 MB Evergreen bootstrapper (run at install
 time only on PCs that have no runtime yet); run `tools\fetch_webview2_evergreen.ps1` once

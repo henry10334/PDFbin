@@ -69,4 +69,4 @@ if (Test-Bootstrapper $bootDest) {
         Write-Warning "No usable bootstrapper at $bootDest (missing, wrong size, or not an exe). The installer will skip it; machines without a WebView2 runtime then fall back to the external browser. Re-run this script with internet access to bundle it."
     }
 }
-Write-Host "WebView2 Evergreen bootstrapper ready in $OutDir (the loader is statically linked from third_party\webview2 - nothing else to fetch)."
+Write-Host "WebView2 Evergreen bootstrapper ready in $OutDir (the loader is compiled into PDFbin.exe from src\webview2_loader.cpp - nothing else to fetch)."

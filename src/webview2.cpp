@@ -17,9 +17,129 @@ namespace pdfbin::wv {
 
 namespace {
 
+std::string toUtf8(const std::wstring& w)
+{
+    std::string out;
+    for (size_t i = 0; i < w.size(); ++i) {
+        unsigned cp = static_cast<unsigned short>(w[i]);
+        if (cp >= 0xD800 && cp <= 0xDBFF && i + 1 < w.size()) {
+            const unsigned lo = static_cast<unsigned short>(w[i + 1]);
+            if (lo >= 0xDC00 && lo <= 0xDFFF) {
+                cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
+                ++i;
+            }
+        }
+        if (cp < 0x80)
+            out += static_cast<char>(cp);
+        else if (cp < 0x800) {
+            out += static_cast<char>(0xC0 | (cp >> 6));
+            out += static_cast<char>(0x80 | (cp & 0x3F));
+        } else if (cp < 0x10000) {
+            out += static_cast<char>(0xE0 | (cp >> 12));
+            out += static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
+            out += static_cast<char>(0x80 | (cp & 0x3F));
+        } else {
+            out += static_cast<char>(0xF0 | (cp >> 18));
+            out += static_cast<char>(0x80 | ((cp >> 12) & 0x3F));
+            out += static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
+            out += static_cast<char>(0x80 | (cp & 0x3F));
+        }
+    }
+    return out;
+}
+
+// Build 57 diagnostics: besides OutputDebugString (DebugView), every line is also
+// appended to %TEMP%\PDFbin\webview2.log so the user can simply send that file when
+// the overlay misbehaves on their machine. Best-effort (logging must never break
+// the app) and capped at ~1 MB (truncated on open past the cap).
+const std::wstring& webViewLogPath()
+{
+    static const std::wstring path = [] {
+        wchar_t buf[MAX_PATH] = {};
+        if (!GetTempPathW(MAX_PATH, buf) || !buf[0])
+            return std::wstring();
+        const std::wstring dir = std::wstring(buf) + L"PDFbin";
+        CreateDirectoryW(dir.c_str(), nullptr);
+        return dir + L"\\webview2.log";
+    }();
+    return path;
+}
+
 void debugLog(const std::wstring& msg)
 {
-    OutputDebugStringW((L"[PDFbin] " + msg + L"\r\n").c_str());
+    const std::wstring line = L"[PDFbin] " + msg;
+    OutputDebugStringW((line + L"\r\n").c_str());
+    const std::wstring& path = webViewLogPath();
+    if (path.empty())
+        return;
+    SYSTEMTIME st{};
+    GetLocalTime(&st);
+    wchar_t stamp[32] = {};
+    swprintf_s(stamp, L"[%02d:%02d:%02d.%03d] ", st.wHour, st.wMinute, st.wSecond, st.wMilliseconds);
+    const std::string bytes = toUtf8(stamp + line) + "\r\n";
+    HANDLE h = CreateFileW(path.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                           nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (!h)
+        return;
+    LARGE_INTEGER size{};
+    if (GetFileSizeEx(h, &size) && size.QuadPart > (1 << 20)) {
+        CloseHandle(h);
+        h = CreateFileW(path.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                        nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (!h)
+            return;
+    }
+    DWORD written = 0;
+    WriteFile(h, bytes.data(), static_cast<DWORD>(bytes.size()), &written, nullptr);
+    CloseHandle(h);
+}
+
+// Error-status names for the log (enumerators verified against the SDK header).
+const wchar_t* webErrorStatusName(COREWEBVIEW2_WEB_ERROR_STATUS s)
+{
+    switch (s) {
+    case COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN: return L"UNKNOWN";
+    case COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_COMMON_NAME_IS_INCORRECT: return L"CERTIFICATE_COMMON_NAME_IS_INCORRECT";
+    case COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_EXPIRED: return L"CERTIFICATE_EXPIRED";
+    case COREWEBVIEW2_WEB_ERROR_STATUS_CERTIFICATE_IS_INVALID: return L"CERTIFICATE_IS_INVALID";
+    case COREWEBVIEW2_WEB_ERROR_STATUS_SERVER_UNREACHABLE: return L"SERVER_UNREACHABLE";
+    case COREWEBVIEW2_WEB_ERROR_STATUS_TIMEOUT: return L"TIMEOUT";
+    case COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_ABORTED: return L"CONNECTION_ABORTED";
+    case COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_RESET: return L"CONNECTION_RESET";
+    case COREWEBVIEW2_WEB_ERROR_STATUS_DISCONNECTED: return L"DISCONNECTED";
+    case COREWEBVIEW2_WEB_ERROR_STATUS_CANNOT_CONNECT: return L"CANNOT_CONNECT";
+    case COREWEBVIEW2_WEB_ERROR_STATUS_HOST_NAME_NOT_RESOLVED: return L"HOST_NAME_NOT_RESOLVED";
+    case COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED: return L"OPERATION_CANCELED";
+    case COREWEBVIEW2_WEB_ERROR_STATUS_REDIRECT_FAILED: return L"REDIRECT_FAILED";
+    case COREWEBVIEW2_WEB_ERROR_STATUS_UNEXPECTED_ERROR: return L"UNEXPECTED_ERROR";
+    case COREWEBVIEW2_WEB_ERROR_STATUS_VALID_PROXY_AUTHENTICATION_REQUIRED: return L"VALID_PROXY_AUTHENTICATION_REQUIRED";
+    default: return L"(other)";
+    }
+}
+
+const wchar_t* processFailedKindName(COREWEBVIEW2_PROCESS_FAILED_KIND k)
+{
+    switch (k) {
+    case COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED: return L"BROWSER_PROCESS_EXITED";
+    case COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED: return L"RENDER_PROCESS_EXITED";
+    case COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE: return L"RENDER_PROCESS_UNRESPONSIVE";
+    case COREWEBVIEW2_PROCESS_FAILED_KIND_FRAME_RENDER_PROCESS_EXITED: return L"FRAME_RENDER_PROCESS_EXITED";
+    case COREWEBVIEW2_PROCESS_FAILED_KIND_UTILITY_PROCESS_EXITED: return L"UTILITY_PROCESS_EXITED";
+    case COREWEBVIEW2_PROCESS_FAILED_KIND_SANDBOX_HELPER_PROCESS_EXITED: return L"SANDBOX_HELPER_PROCESS_EXITED";
+    case COREWEBVIEW2_PROCESS_FAILED_KIND_GPU_PROCESS_EXITED: return L"GPU_PROCESS_EXITED";
+    case COREWEBVIEW2_PROCESS_FAILED_KIND_PPAPI_PLUGIN_PROCESS_EXITED: return L"PPAPI_PLUGIN_PROCESS_EXITED";
+    case COREWEBVIEW2_PROCESS_FAILED_KIND_PPAPI_BROKER_PROCESS_EXITED: return L"PPAPI_BROKER_PROCESS_EXITED";
+    case COREWEBVIEW2_PROCESS_FAILED_KIND_UNKNOWN_PROCESS_EXITED: return L"UNKNOWN_PROCESS_EXITED";
+    default: return L"(other)";
+    }
+}
+
+// The URL with its query/fragment stripped - enough to see where navigation went
+// in the log without writing the user's selected text into it (build 57).
+std::wstring urlTargetForLog(const std::wstring& url)
+{
+    const size_t q = url.find_first_of(L"?#");
+    return q == std::wstring::npos ? url : url.substr(0, q);
 }
 
 void logHr(const wchar_t* what, HRESULT hr)
@@ -76,25 +196,50 @@ Popup* popupFor(HWND hwnd)
 
 // The one shared user-data folder for the process-wide environment (a signed-in
 // Google session is kept between runs). APPDATA normally; temp when APPDATA is
-// missing (so a Program Files install stays writable).
+// missing (so a Program Files install stays writable). Mutable since build 57:
+// if environment creation keeps failing on this folder (the classic cause is the
+// folder being locked by orphaned browser processes from an earlier crash, or
+// otherwise wedged), GiveUpEnvironment rotates once to a fresh per-process temp
+// folder instead of failing the feature for the rest of the run.
+std::wstring g_userDataDir;
+bool g_userDataRotated = false;
+
+std::wstring primaryUserDataFolder()
+{
+    wchar_t buf[MAX_PATH] = {};
+    std::wstring base;
+    if (GetEnvironmentVariableW(L"APPDATA", buf, MAX_PATH) && buf[0])
+        base = buf;
+    else if (GetTempPathW(MAX_PATH, buf) && buf[0])
+        base = buf;
+    if (base.empty())
+        return {};
+    const std::wstring appDir = base + L"\\PDFbin";
+    CreateDirectoryW(appDir.c_str(), nullptr);
+    const std::wstring dir = appDir + L"\\WebView2";
+    CreateDirectoryW(dir.c_str(), nullptr);
+    return dir;
+}
+
 const std::wstring& userDataFolder()
 {
-    static const std::wstring folder = [] {
-        wchar_t buf[MAX_PATH] = {};
-        std::wstring base;
-        if (GetEnvironmentVariableW(L"APPDATA", buf, MAX_PATH) && buf[0])
-            base = buf;
-        else if (GetTempPathW(MAX_PATH, buf) && buf[0])
-            base = buf;
-        if (base.empty())
-            return std::wstring();
-        const std::wstring appDir = base + L"\\PDFbin";
-        CreateDirectoryW(appDir.c_str(), nullptr);
-        const std::wstring dir = appDir + L"\\WebView2";
-        CreateDirectoryW(dir.c_str(), nullptr);
-        return dir;
-    }();
-    return folder;
+    if (g_userDataDir.empty())
+        g_userDataDir = primaryUserDataFolder();
+    return g_userDataDir;
+}
+
+std::wstring rotatedUserDataFolder()
+{
+    wchar_t buf[MAX_PATH] = {};
+    if (!GetTempPathW(MAX_PATH, buf) || !buf[0])
+        return {};
+    const std::wstring appDir = std::wstring(buf) + L"PDFbin";
+    CreateDirectoryW(appDir.c_str(), nullptr);
+    wchar_t pid[24] = {};
+    swprintf_s(pid, L"-%lu", GetCurrentProcessId());
+    const std::wstring dir = appDir + L"\\WebView2" + pid;
+    CreateDirectoryW(dir.c_str(), nullptr);
+    return dir;
 }
 
 // ── Shared environment state machine (SumatraPDF's pattern) ──────────────────
@@ -466,7 +611,7 @@ public:
                 FailView(m_hwnd);
                 return S_OK;
             }
-            debugLog(L"WebView2 navigation request accepted");
+            debugLog(L"WebView2 navigation request accepted: " + urlTargetForLog(p->url));
         }
         MaybeShow(p, m_hwnd);
         return S_OK;
@@ -558,8 +703,16 @@ LRESULT CALLBACK popupProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
             // instance running against the dead window and hangs exit).
             // Destroy reaches here only via the message loop (deferred), never
             // from inside WM_PAINT or a WebView2 callback frame.
-            if (p->controller)
-                p->controller->Close();
+            if (p->controller) {
+                // SEH-guarded (build 57): a wedged or already-dead browser
+                // process must not take the whole app down during teardown -
+                // log and continue with the releases below.
+                __try {
+                    p->controller->Close();
+                } __except (EXCEPTION_EXECUTE_HANDLER) {
+                    debugLog(L"WebView2 controller Close() raised during teardown (ignored)");
+                }
+            }
             if (p->web) { p->web->Release(); p->web = nullptr; }
             if (p->controller) { p->controller->Release(); p->controller = nullptr; }
             delete p;

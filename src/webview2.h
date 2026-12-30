@@ -6,12 +6,13 @@
 // (per-view environment creation, a LoadLibrary-searched loader DLL, dead-window
 // guards everywhere). The pieces that matter:
 //
-//  * No loader DLL is shipped any more. Microsoft's official static loader
-//    (WebView2LoaderStatic.lib from the Microsoft.Web.WebView2 1.0.4443.33 NuGet
-//    package, vendored under third_party/webview2/x64 with the SDK headers) is
-//    linked into PDFbin.exe. It finds the machine's Evergreen runtime itself
-//    (EdgeUpdate registry / fixed-folder env override), so there is no DLL search
-//    order to get wrong and nothing to place beside the exe.
+//  * No loader DLL is shipped any more - exactly like SumatraPDF, the loader is
+//    SOURCE compiled into PDFbin.exe (src/webview2_loader.cpp, the wry technique
+//    SumatraPDF adopted: find the runtime via EdgeUpdate registry/MSIX, then call
+//    CreateWebViewEnvironmentWithOptionsInternal in EmbeddedBrowserWebView.dll).
+//    Build 56 linked Microsoft's static lib instead; build 57 removes even that
+//    binary dependency, so the only vendored SDK pieces left are the headers.
+//    There is no DLL search order to get wrong and nothing to place beside the exe.
 //  * ONE shared ICoreWebView2Environment per process, created lazily on first use
 //    and reused by every later view (the old code created a fresh environment per
 //    popup, racing the same user-data folder). Creation failures retry on a timer
@@ -35,7 +36,7 @@
 namespace pdfbin::wv {
 
 // True when a usable Evergreen WebView2 runtime is installed (checked once and
-// cached; the answer does not change while the app runs). The statically linked
+// cached; the answer does not change while the app runs). The compiled-in
 // loader itself always exists - a loader proves nothing without a runtime.
 bool available();
 

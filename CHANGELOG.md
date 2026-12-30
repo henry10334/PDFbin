@@ -3,6 +3,38 @@
 All notable changes to PDFbin, newest first. Every change to the source tree bumps the build
 number in `src/version.h` and adds an entry here (see `docs/VERSIONING.md`).
 
+## 1.0.0 (build 57) - 2026-12-29
+
+### Rebuilt again - WebView2 loader is now SumatraPDF's exact mechanism (source loader); profile-folder rescue; file diagnostics
+Build 56 (Microsoft's static loader lib) still showed a blank overlay on the
+reporter's machine, then the fallback panel, then a crash on click. Build 57
+removes the remaining variables and matches SumatraPDF exactly:
+
+- **Loader from source.** src/webview2_loader.cpp replaces the vendored
+  WebView2LoaderStatic.lib: the wry/SumatraPDF technique - locate the Evergreen
+  runtime via EdgeUpdate registry (ClientState EBWebView, then pv+location) or an
+  MSIX package dependency, honoring the same WEBVIEW2_* env vars and group-policy
+  overrides as Microsoft's loader, then call
+  CreateWebViewEnvironmentWithOptionsInternal in EmbeddedBrowserWebView.dll
+  (with a one-shot retry handler). Only the SDK headers remain vendored. (For the
+  record, nothing from the NuGet zip was missing in build 56: the zip's
+  WebView2Loader.dll + .dll.lib are the dynamic-linking pair - an alternative to
+  static linking, not a requirement alongside it - the runtimes/ copies are the
+  same DLL for packaging, and lib/net462 + the winmd are the managed .NET pieces
+  a native exe never uses.)
+- **User-data folder rescue.** If environment creation exhausts its retries on
+  the profile folder (the classic cause: that folder locked by orphaned browser
+  processes from an earlier crash, or otherwise wedged), creation rotates once
+  to a fresh per-process temp folder and tries again before any view is failed.
+- **File diagnostics.** Every [PDFbin] WebView2 line is now also appended to
+  %TEMP%\PDFbin\webview2.log (DebugView still works): runtime version + client
+  DLL, folder used, HRESULT per stage, navigation WebErrorStatus by name,
+  ProcessFailed kind by name, target URL (query stripped). The fallback panel
+  mentions the file. Please send it if the overlay still misbehaves.
+- **Teardown hardening.** ICoreWebView2Controller::Close() during window
+  teardown is SEH-guarded and logged, so a wedged browser process can no
+  longer take the app down with it while the overlay closes.
+
 ## 1.0.0 (build 56) - 2026-12-29
 
 ### Rebuilt - WebView2 overlay mechanism (SumatraPDF pattern, static loader) + best OCR data
