@@ -563,7 +563,8 @@ public:
             FailView(m_hwnd);
             return S_OK;
         }
-        debugLog(L"WebView2 controller ready");
+        debugLog(L"WebView2 controller ready (bounds " + std::to_wstring(p->lastW) + L"x"
+                 + std::to_wstring(p->lastH) + L")");
 
         if (ICoreWebView2Settings* settings = nullptr;
             SUCCEEDED(p->web->get_Settings(&settings)) && settings) {
@@ -671,7 +672,7 @@ void SafeControllerClose(ICoreWebView2Controller* controller)
     __try {
         controller->Close();
     } __except (EXCEPTION_EXECUTE_HANDLER) {
-        debugLog(L"WebView2 controller Close() raised during teardown (ignored)");
+        logLiteral(L"WebView2 controller Close() raised during teardown (ignored)");
     }
 }
 
@@ -752,9 +753,29 @@ bool registerClass(HINSTANCE inst)
 
 void GiveUpEnvironment()
 {
+    CancelEnvRetryTimer();
+    // Folder rescue (build 57): creation exhausted its retries on the current
+    // user-data folder. Before failing the waiting views, rotate once to a fresh
+    // per-process temp folder and run the whole creation again on it - a wedged
+    // or locked profile folder (e.g. held by orphaned browser processes from an
+    // earlier crash) is the classic cause of exactly this failure, and it would
+    // otherwise poison every later attempt in this and future runs. Losing the
+    // persisted Google sign-in is the acceptable price.
+    if (!g_userDataRotated && !g_pending.empty()) {
+        const std::wstring fresh = rotatedUserDataFolder();
+        if (!fresh.empty() && fresh != g_userDataDir) {
+            g_userDataRotated = true;
+            g_userDataDir = fresh;
+            g_envState = EnvState::Creating;
+            g_envAttempts = 0;
+            debugLog(L"WebView2: rotating user-data folder to " + fresh + L" and retrying");
+            if (StartEnvironmentCreation())
+                return;   // in flight (or timer-retrying) on the fresh folder
+            debugLog(L"WebView2: retry on rotated folder rejected synchronously");
+        }
+    }
     g_envState = EnvState::Failed;
     g_envFailedAt = GetTickCount64();
-    CancelEnvRetryTimer();
     debugLog(L"WebView2 environment creation gave up; falling back to external browser");
     std::vector<HWND> pending;
     pending.swap(g_pending);
@@ -774,6 +795,8 @@ bool StartEnvironmentCreation()
         options->put_AdditionalBrowserArguments(kBrowserArguments);
 
     const std::wstring& folder = userDataFolder();
+    if (g_envAttempts == 1)
+        debugLog(L"WebView2 user-data folder: " + folder);
     auto* handler = new EnvHandler();
     const HRESULT hr = ::CreateCoreWebView2EnvironmentWithOptions(
         nullptr, folder.empty() ? nullptr : folder.c_str(), options.Get(), handler);
@@ -883,9 +906,12 @@ HWND showEmbedded(HINSTANCE inst, HWND parent, int x, int y, int w, int h, const
         g_envState = EnvState::Creating;
         g_envAttempts = 0;
         if (!StartEnvironmentCreation()) {
-            // Synchronous give-up: fail the other waiters (deferred), destroy
-            // this fresh window now (command context: safe), caller falls back.
+            // Synchronous give-up: GiveUpEnvironment fails the other waiters
+            // (deferred) - unless its folder rescue (build 57) restarted creation
+            // on a fresh folder, in which case this view is still pending/alive.
             GiveUpEnvironment();
+            if (g_envState == EnvState::Creating && IsWindow(hwnd))
+                return hwnd;   // rescued: creation in flight on the rotated folder
             if (IsWindow(hwnd))
                 DestroyWindow(hwnd);
             return nullptr;
@@ -915,9 +941,13 @@ void navigate(HWND view, const std::wstring& url)
         return;
     p->url = url;   // picked up by ControllerHandler::Invoke if still being created
     p->ready = false;
-    if (p->web && FAILED(p->web->Navigate(url.c_str()))) {
-        debugLog(L"WebView2 Navigate() rejected the request");
-        FailView(view);
+    if (p->web) {
+        if (FAILED(p->web->Navigate(url.c_str()))) {
+            debugLog(L"WebView2 Navigate() rejected the request: " + urlTargetForLog(url));
+            FailView(view);
+        } else {
+            debugLog(L"WebView2 navigation request accepted: " + urlTargetForLog(url));
+        }
     }
 }
 
