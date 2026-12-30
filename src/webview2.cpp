@@ -333,12 +333,13 @@ public:
         }
         return E_NOINTERFACE;
     }
-    HRESULT STDMETHODCALLTYPE Invoke(ICoreWebView2ProcessFailedEventArgs* args) override
+    HRESULT STDMETHODCALLTYPE Invoke(ICoreWebView2* sender, ICoreWebView2ProcessFailedEventArgs* args) override
     {
+        (void)sender;
         Popup* p = popupFor(m_hwnd);
         if (!p || p->dead || !args)
             return S_OK;
-        COREWEBVIEW2_PROCESS_FAILED_KIND kind = COREWEBVIEW2_PROCESS_FAILED_KIND_UNKNOWN;
+        COREWEBVIEW2_PROCESS_FAILED_KIND kind = COREWEBVIEW2_PROCESS_FAILED_KIND_UNKNOWN_PROCESS_EXITED;
         args->get_ProcessFailedKind(&kind);
         wchar_t buf[128] = {};
         swprintf_s(buf, L"WebView2 process failed: kind %d", static_cast<int>(kind));
