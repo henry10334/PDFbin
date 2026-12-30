@@ -3,6 +3,17 @@
 All notable changes to PDFbin, newest first. Every change to the source tree bumps the build
 number in `src/version.h` and adds an entry here (see `docs/VERSIONING.md`).
 
+## 1.0.0 (build 58) - 2026-12-29
+
+### Diagnostics log moved next to the WebView2 profile folder
+The build-57 log went to %TEMP%\PDFbin\webview2.log, where the reporter (reasonably)
+did not look - they checked the PDFbin app-data folder. webview2.log now lives in
+%APPDATA%\PDFbin\, right beside the WebView2 profile folder (%TEMP% remains the
+fallback when APPDATA is unavailable), and the fallback panel names the new path.
+Evidence from the profile folder itself: its Default profile was modified
+2026-12-30 04:54, i.e. environment creation does reach a running browser process
+on that machine - the failure happens at a later stage, which the log names.
+
 ## 1.0.0 (build 57) - 2026-12-29
 
 ### Rebuilt again - WebView2 loader is now SumatraPDF's exact mechanism (source loader); profile-folder rescue; file diagnostics

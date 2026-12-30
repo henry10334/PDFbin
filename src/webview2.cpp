@@ -49,18 +49,26 @@ std::string toUtf8(const std::wstring& w)
 }
 
 // Build 57 diagnostics: besides OutputDebugString (DebugView), every line is also
-// appended to %TEMP%\PDFbin\webview2.log so the user can simply send that file when
-// the overlay misbehaves on their machine. Best-effort (logging must never break
-// the app) and capped at ~1 MB (truncated on open past the cap).
+// appended to webview2.log so the user can simply send that file when the overlay
+// misbehaves on their machine. Build 58: the log lives in %APPDATA%\PDFbin\ -
+// right beside the WebView2 profile folder, where users naturally look (build 57
+// put it in %TEMP%\PDFbin\, which is why it was "missing"). Best-effort (logging
+// must never break the app) and capped at ~1 MB (truncated on open past the cap).
 const std::wstring& webViewLogPath()
 {
     static const std::wstring path = [] {
         wchar_t buf[MAX_PATH] = {};
-        if (!GetTempPathW(MAX_PATH, buf) || !buf[0])
-            return std::wstring();
-        const std::wstring dir = std::wstring(buf) + L"PDFbin";
-        CreateDirectoryW(dir.c_str(), nullptr);
-        return dir + L"\\webview2.log";
+        if (GetEnvironmentVariableW(L"APPDATA", buf, MAX_PATH) && buf[0]) {
+            const std::wstring dir = std::wstring(buf) + L"\\PDFbin";
+            CreateDirectoryW(dir.c_str(), nullptr);
+            return dir + L"\\webview2.log";
+        }
+        if (GetTempPathW(MAX_PATH, buf) && buf[0]) {
+            const std::wstring dir = std::wstring(buf) + L"PDFbin";
+            CreateDirectoryW(dir.c_str(), nullptr);
+            return dir + L"\\webview2.log";
+        }
+        return std::wstring();
     }();
     return path;
 }

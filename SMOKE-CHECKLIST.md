@@ -1,4 +1,4 @@
-# PDFbin smoke checklist (builds 34–57)
+# PDFbin smoke checklist (builds 34–58)
 
 Everything here landed with green CI but has **never run on Windows** — the sandbox
 has no display, so rendering, dialogs and OS integration are unverified until run by
@@ -140,3 +140,7 @@ by the build that introduced them; the PR comments carry the same notes per buil
 - [ ] The fallback panel (no runtime) mentions %TEMP%\PDFbin\webview2.log.
 - [ ] Still no WebView2Loader.dll anywhere (portable/installer); the loader is compiled in from src/webview2_loader.cpp.
 - [ ] OCR still finds tessdata\eng.traineddata automatically in both editions.
+
+## Build 58 — diagnostics log location
+- [ ] After any web/AI search attempt, %APPDATA%\PDFbin\webview2.log exists (beside the WebView2 folder) with timestamped [PDFbin] stage lines.
+- [ ] The fallback panel names %APPDATA%\PDFbin\webview2.log.
