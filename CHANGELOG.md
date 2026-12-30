@@ -3,6 +3,36 @@
 All notable changes to PDFbin, newest first. Every change to the source tree bumps the build
 number in `src/version.h` and adds an entry here (see `docs/VERSIONING.md`).
 
+## 1.0.0 (build 59) - 2026-12-29
+
+### Fixed - navigation hang diagnosed from the reporter's log: rotate profile on failure/timeout, defer toggle-during-load
+The build-57/58 log from the reporter's machine finally names the stages:
+runtime detected (158.0.4370.61), environment ready in ~4 ms (i.e. attached
+instantly to an already-running browser process for the profile folder),
+controller ready (840x1067), navigation accepted - then silence: no completion
+and no failure event. A toggle click ~8 s later had its Navigate() rejected
+synchronously, and controller Close() raised an access violation during
+teardown (the build-56 crash; build 57's SEH guard caught and survived it).
+The consistent explanation is a wedged shared browser process holding the
+%APPDATA%\PDFbin\WebView2 profile (orphaned by an earlier crash): it accepts
+environment/controller creation but never progresses a navigation.
+
+- **Profile rotation on navigation failure/timeout/rejection:** the next open
+  uses a fresh per-process temp folder (new browser process) instead of
+  re-attaching to the wedged one; rotation paths are unique per attempt.
+- **15 s internal navigation timeout** (the shell's 45 s watchdog remains as
+  backstop): a load that never completes logs, rotates, and falls back fast.
+- **Toggle during load no longer destroys the view:** navigate() while a load
+  is pending queues the target; NavCompletedHandler navigates to it when the
+  current load settles. Navigate() failures now log their HRESULT.
+- Stage logging completed (navigation WebErrorStatus by name in the handler;
+  an earlier edit applying it had been lost to a parallel-edit race, as had
+  the folder rescue - both are now in and verified in the file).
+
+If the overlay still fails on build 59, the new log lines (timeout vs
+WebErrorStatus name vs Navigate HRESULT, plus whether rotation happened) will
+say exactly which of the remaining causes it is.
+
 ## 1.0.0 (build 58) - 2026-12-29
 
 ### Diagnostics log moved next to the WebView2 profile folder

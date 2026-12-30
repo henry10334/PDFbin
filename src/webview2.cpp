@@ -190,6 +190,9 @@ struct Popup {
     EventRegistrationToken failToken{};
     bool failTokenSet = false;
     int lastW = -1, lastH = -1;                      // last bounds given to the controller
+    bool navPending = false;                         // a navigation is in flight (build 59)
+    std::wstring navUrl;                             // target of the in-flight navigation
+    std::wstring queuedUrl;                          // target queued by navigate() during load
 };
 
 // The Popup for a live view window, or nullptr when the window is gone (closed
@@ -243,8 +246,10 @@ std::wstring rotatedUserDataFolder()
         return {};
     const std::wstring appDir = std::wstring(buf) + L"PDFbin";
     CreateDirectoryW(appDir.c_str(), nullptr);
-    wchar_t pid[24] = {};
-    swprintf_s(pid, L"-%lu", GetCurrentProcessId());
+    static volatile LONG s_rotation = 0;
+    const LONG rotation = InterlockedIncrement(&s_rotation);
+    wchar_t pid[40] = {};
+    swprintf_s(pid, L"-%lu-%ld", GetCurrentProcessId(), rotation);
     const std::wstring dir = appDir + L"\\WebView2" + pid;
     CreateDirectoryW(dir.c_str(), nullptr);
     return dir;
@@ -263,6 +268,11 @@ constexpr int    kMaxEnvAttempts   = 10;
 constexpr DWORD  kEnvRetryDelayMs  = 300;
 constexpr ULONGLONG kEnvFailedCooldownMs = 10 * 1000;
 constexpr UINT_PTR kEnvRetryTimerId = 0x5EB1;
+constexpr UINT_PTR kNavTimerId = 0x5EB2;
+// A navigation that has not completed within this is treated as failed (build 59;
+// the shell's 45 s watchdog remains as backstop). 15 s is far beyond a healthy
+// Google search load, short enough to not feel like a hang.
+constexpr DWORD kNavTimeoutMs = 15000;
 
 // Appended browser arguments for the environment (the documented
 // ICoreWebView2EnvironmentOptions channel, replacing the old env-var hack):
@@ -362,7 +372,7 @@ void RemovePendingView(HWND hwnd)
     }
 }
 
-void ResetEnvironment()
+void ResetEnvironment(const wchar_t* why)
 {
     if (g_env) {
         g_env->Release();
@@ -370,7 +380,49 @@ void ResetEnvironment()
     }
     g_envState = EnvState::NotStarted;
     g_envAttempts = 0;
-    debugLog(L"WebView2 shared environment reset (browser process exited)");
+    debugLog(L"WebView2 shared environment reset (" + std::wstring(why) + L")");
+}
+
+// Build 59: abandon the current profile folder (and the shared environment
+// attached to it) so the NEXT open builds a brand-new environment on a fresh
+// folder. The field evidence: environment creation completed in ~4 ms - i.e. it
+// attached instantly to an already-running browser process for the profile -
+// navigation was accepted but never completed, a second Navigate() was rejected
+// synchronously, and controller Close() AV'd. That is a wedged shared browser
+// process (orphaned by an earlier crash) holding the profile folder; rotating
+// to a fresh folder spawns a healthy browser instead of re-attaching to the wedge.
+void RotateUserDataFolder(const wchar_t* reason)
+{
+    const std::wstring fresh = rotatedUserDataFolder();
+    if (!fresh.empty() && fresh != g_userDataDir) {
+        g_userDataRotated = true;
+        g_userDataDir = fresh;
+        debugLog(L"WebView2: rotating user-data folder (" + std::wstring(reason) + L") -> " + fresh);
+    }
+    ResetEnvironment(reason);
+}
+
+// Starts a navigation now (the controller is ready): arms the timeout timer and
+// logs the outcome. On synchronous rejection the view is failed (deferred
+// destroy) after rotating the profile folder - same treatment as a failed load.
+void StartNavigation(Popup* p, HWND hwnd, const std::wstring& url)
+{
+    KillTimer(hwnd, kNavTimerId);
+    p->navUrl = url;
+    p->queuedUrl.clear();
+    p->navPending = true;
+    p->ready = false;
+    const HRESULT hr = p->web->Navigate(url.c_str());
+    if (FAILED(hr)) {
+        p->navPending = false;
+        logHr(L"WebView2 Navigate() rejected", hr);
+        debugLog(L"WebView2 navigation target: " + urlTargetForLog(url));
+        RotateUserDataFolder(L"navigate rejected");
+        FailView(hwnd);
+        return;
+    }
+    debugLog(L"WebView2 navigation request accepted: " + urlTargetForLog(url));
+    SetTimer(hwnd, kNavTimerId, kNavTimeoutMs, nullptr);
 }
 
 // ── COM completion/event handlers ────────────────────────────────────────────
@@ -442,17 +494,25 @@ public:
         Popup* p = popupFor(m_hwnd);
         if (!p || p->dead || !args)
             return S_OK;
+        KillTimer(m_hwnd, kNavTimerId);
+        p->navPending = false;
         BOOL ok = FALSE;
         args->get_IsSuccess(&ok);
         if (ok) {
             p->ready = true;
-            debugLog(L"WebView2 navigation completed");
+            debugLog(L"WebView2 navigation completed: " + urlTargetForLog(p->navUrl));
+            // A toggle during load queued a different URL (build 59): go there
+            // now instead of rejecting a second Navigate() against a busy load.
+            if (!p->queuedUrl.empty() && p->queuedUrl != p->navUrl) {
+                const std::wstring next = p->queuedUrl;
+                StartNavigation(p, m_hwnd, next);
+            }
         } else {
             COREWEBVIEW2_WEB_ERROR_STATUS status = COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN;
             args->get_WebErrorStatus(&status);
-            wchar_t buf[128] = {};
-            swprintf_s(buf, L"WebView2 navigation failed: status %d", static_cast<int>(status));
-            debugLog(buf);
+            debugLog(L"WebView2 navigation failed: " + std::wstring(webErrorStatusName(status))
+                     + L" (" + std::to_wstring(static_cast<int>(status)) + L"): " + urlTargetForLog(p->navUrl));
+            RotateUserDataFolder(L"navigation failed");
             FailView(m_hwnd);   // the shell falls back to its browser panel
         }
         return S_OK;
@@ -500,7 +560,7 @@ public:
         if (kind == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED) {
             // The whole browser process is gone: every controller from this
             // environment is dead too, so the next open must build a new one.
-            ResetEnvironment();
+            ResetEnvironment(L"browser process exited");
             FailView(m_hwnd);
         }
         // Renderer failures: log only - the navigation state machine (and the
@@ -614,14 +674,8 @@ public:
             handler->Release();
         }
 
-        if (!p->url.empty()) {
-            if (FAILED(p->web->Navigate(p->url.c_str()))) {
-                debugLog(L"WebView2 Navigate() rejected the request");
-                FailView(m_hwnd);
-                return S_OK;
-            }
-            debugLog(L"WebView2 navigation request accepted: " + urlTargetForLog(p->url));
-        }
+        if (!p->url.empty())
+            StartNavigation(p, m_hwnd, p->url);
         MaybeShow(p, m_hwnd);
         return S_OK;
     }
@@ -699,6 +753,17 @@ LRESULT CALLBACK popupProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
         OnEnvRetryTimer();
         return 0;
     }
+    if (msg == WM_TIMER && wParam == kNavTimerId) {
+        // Navigation never completed (build 59): treat like a failed load -
+        // rotate the profile folder for the next attempt and fail this view.
+        if (Popup* pp = popupFor(hwnd); pp && !pp->dead && pp->navPending) {
+            debugLog(L"WebView2 navigation timed out after 15s: " + urlTargetForLog(pp->navUrl));
+            pp->navPending = false;
+            RotateUserDataFolder(L"navigation timed out");
+            FailView(hwnd);
+        }
+        return 0;
+    }
     Popup* p = reinterpret_cast<Popup*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
     switch (msg) {
     case WM_ERASEBKGND:
@@ -724,6 +789,7 @@ LRESULT CALLBACK popupProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
             p->dead = true;
             RemovePendingView(hwnd);
+            KillTimer(hwnd, kNavTimerId);
             if (p->web && p->navTokenSet)
                 p->web->remove_NavigationCompleted(p->navToken);
             if (p->web && p->failTokenSet)
@@ -795,7 +861,7 @@ bool StartEnvironmentCreation()
 {
     if (g_envState == EnvState::Ready && g_env)
         return true;
-    ++g_envAttempts;
+    const int attempt = ++g_envAttempts;
 
     Microsoft::WRL::ComPtr<CoreWebView2EnvironmentOptions> options =
         Microsoft::WRL::Make<CoreWebView2EnvironmentOptions>();
@@ -811,7 +877,7 @@ bool StartEnvironmentCreation()
     handler->Release();   // the loader AddRef'd during the call
     if (SUCCEEDED(hr)) {
         wchar_t buf[96] = {};
-        swprintf_s(buf, L"WebView2 environment creation requested (attempt %d)", g_envAttempts);
+        swprintf_s(buf, L"WebView2 environment creation requested (attempt %d)", attempt);
         debugLog(buf);
         return true;
     }
@@ -948,15 +1014,18 @@ void navigate(HWND view, const std::wstring& url)
     if (!p || p->dead)
         return;
     p->url = url;   // picked up by ControllerHandler::Invoke if still being created
-    p->ready = false;
-    if (p->web) {
-        if (FAILED(p->web->Navigate(url.c_str()))) {
-            debugLog(L"WebView2 Navigate() rejected the request: " + urlTargetForLog(url));
-            FailView(view);
-        } else {
-            debugLog(L"WebView2 navigation request accepted: " + urlTargetForLog(url));
-        }
+    if (!p->web)
+        return;
+    if (p->navPending) {
+        // Build 59: a second Navigate() against a still-loading view is rejected
+        // synchronously by the runtime (seen in the field log) and used to
+        // destroy the overlay when the user toggled AI/Search during load.
+        // Queue the target instead; NavCompletedHandler goes there on settle.
+        p->queuedUrl = url;
+        debugLog(L"WebView2 navigation deferred (previous still loading): " + urlTargetForLog(url));
+        return;
     }
+    StartNavigation(p, view, url);
 }
 
 bool ready(HWND view)
