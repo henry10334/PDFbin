@@ -3,6 +3,17 @@
 All notable changes to PDFbin, newest first. Every change to the source tree bumps the build
 number in `src/version.h` and adds an entry here (see `docs/VERSIONING.md`).
 
+## 1.0.0 (build 54) - 2026-12-29
+
+### Fixed - AI mode pointed at the wrong Google endpoint
+Build 36 changed AI mode from Google's AI Mode search URL
+(google.com/search?udm=50, still what main uses) to google.com/ai?q= - the AI
+product landing page, which ignores the query and can never return results for
+it. Restored search?udm=50 for AI mode (Search mode's google.com/search?q= was
+always correct). Note this fixes AI mode's destination; a view that never
+finishes loading in *either* mode is the separate startup/navigation issue
+builds 52-53 instrumented (watchdog + fallback + [PDFbin] stage logging).
+
 ## 1.0.0 (build 53) - 2026-12-29
 
 ### Fixed - overlay freeze/crash on close (second report; external diagnosis verified claim by claim)

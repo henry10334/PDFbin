@@ -403,7 +403,7 @@ private:
     D2D_RECT_F m_webEmbedRect{};                       // its rect in client coords (close button, re-dock)
     void layoutWebEmbed();                             // re-dock the overlay at the page area's right edge
     std::wstring m_aiQuery;                            // the selected text, as searched
-    std::wstring m_aiUrl;                              // google.com/ai?q=... or google.com/search?q=... encoded
+    std::wstring m_aiUrl;                              // search?udm=50&q=... or search?q=... encoded
     std::string m_aiText;                              // selected text (UTF-8) the URL is built from
     bool m_aiMode = true;                              // title-bar toggle: true = Google AI, false = Google Search
     int m_editLinePage = -1;                           // the Edit text dialog's target page

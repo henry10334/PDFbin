@@ -866,7 +866,7 @@ void Shell::markupSelection(Document::AnnotKind kind)
 }
 
 // Web / AI search over the selection: the query is "<selected text>" means, sent to Google's AI
-// mode (google.com/ai); a popup shows the query and opens the prepared URL in the browser.
+// mode (search?udm=50); a popup shows the query and opens the prepared URL in the browser.
 namespace {
 
 // The web/AI search URLs (title-bar toggle picks the side): Google AI mode or classic
@@ -884,7 +884,9 @@ std::wstring aiSearchUrl(const std::string& text, bool aiMode)
             enc += kHex[c & 15];
         }
     }
-    return util::fromUtf8(std::string(aiMode ? "https://www.google.com/ai?q=" : "https://www.google.com/search?q=") + enc);
+    // AI Mode's canonical search URL is search?udm=50 (as on main); google.com/ai
+    // is the AI product landing page and ignores ?q= (build 54, was build 36).
+    return util::fromUtf8(std::string(aiMode ? "https://www.google.com/search?udm=50&q=" : "https://www.google.com/search?q=") + enc);
 }
 
 } // namespace
@@ -978,7 +980,7 @@ void Shell::drawAiPopup()
         m_webViewPopup = nullptr;
         m_aiPopup = true;
     }
-    // The AI/Search toggle on the overlay's title bar: left = google.com/ai?q=...,
+    // The AI/Search toggle on the overlay's title bar: left = search?udm=50&q=...,
     // right = google.com/search?q=... Flipping rebuilds the URL from the same selected
     // text and navigates the embedded view (or retargets the fallback's Open button).
     auto drawModeToggle = [&](const D2D_RECT_F& pill) {
