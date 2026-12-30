@@ -655,6 +655,13 @@ void OnEnvRetryTimer()
         GiveUpEnvironment();
 }
 
+// debugLog from a literal without constructing a std::wstring temporary in the
+// caller (such a temporary would itself trip C2712 inside an __except handler).
+void logLiteral(const wchar_t* s)
+{
+    debugLog(std::wstring(s));
+}
+
 // SEH-guarded Close() (build 57): a wedged or already-dead browser process must
 // not take the whole app down during teardown - log and continue. In its own
 // function because popupProc itself cannot use __try (it deletes a Popup whose
@@ -716,16 +723,8 @@ LRESULT CALLBACK popupProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
             // instance running against the dead window and hangs exit).
             // Destroy reaches here only via the message loop (deferred), never
             // from inside WM_PAINT or a WebView2 callback frame.
-            if (p->controller) {
-                // SEH-guarded (build 57): a wedged or already-dead browser
-                // process must not take the whole app down during teardown -
-                // log and continue with the releases below.
-                __try {
-                    p->controller->Close();
-                } __except (EXCEPTION_EXECUTE_HANDLER) {
-                    debugLog(L"WebView2 controller Close() raised during teardown (ignored)");
-                }
-            }
+            if (p->controller)
+                SafeControllerClose(p->controller);
             if (p->web) { p->web->Release(); p->web = nullptr; }
             if (p->controller) { p->controller->Release(); p->controller = nullptr; }
             delete p;
