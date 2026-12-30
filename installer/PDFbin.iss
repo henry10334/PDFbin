@@ -20,7 +20,7 @@
 #define MyName      "PDFbin"
 #define MyPublisher "PDFbin contributors"
 #define MyVersion   "1.0.0"
-#define MyBuild   "55"
+#define MyBuild   "56"
 #define MyExe       "..\build\x64\Release\PDFbin.exe"
 
 [Setup]
@@ -81,23 +81,20 @@ Source: "..\NOTICE.md"; DestDir: "{app}"; DestName: "NOTICE.txt"; Flags: ignorev
 Source: "..\CHANGELOG.md"; DestDir: "{app}"; DestName: "CHANGELOG.txt"; Flags: ignoreversion skipifsourcedoesntexist
 ; MuPDF's own licence text (AGPL-3.0), shipped with the program as the AGPL requires.
 Source: "..\third_party\mupdf\COPYING"; DestDir: "{app}"; DestName: "MuPDF-LICENSE.txt"; Flags: ignoreversion skipifsourcedoesntexist
-; WebView2 in Evergreen mode (build 31+): the installer ships only the ~160 KB x64
-; WebView2Loader.dll beside the exe (fetched into build\webview2 by
-; tools\fetch_webview2_evergreen.ps1). The loader then finds the machine's shared
-; Evergreen runtime through the registry - Windows 11 ships it and Microsoft updates it
-; in place - so the in-app AI/search overlay needs no 250 MB bundled runtime. Older
-; installs carrying a fixed-version runtime under {app}\WebView2\<version>\ still work:
-; src\webview2.cpp recognizes that layout after the beside-exe loader.
-; No skipifsourcedoesntexist on the loader: the installer build must FAIL if it was not
-; fetched (without it the overlay cannot even look for a runtime).
-Source: "..\build\webview2\WebView2Loader.dll"; DestDir: "{app}"; Flags: ignoreversion
+; WebView2 in Evergreen mode (build 56+): Microsoft's official static loader
+; (WebView2LoaderStatic.lib from the Microsoft.Web.WebView2 1.0.4443.33 package,
+; vendored in third_party\webview2) is linked into PDFbin.exe, so the installer ships
+; NO WebView2Loader.dll any more (builds <= 55 did; [UninstallDelete] below removes a
+; leftover copy on upgrade). The static loader finds the machine's shared Evergreen
+; runtime itself - Windows 11 ships it and Microsoft updates it in place - so the
+; in-app AI/search overlay needs no bundled runtime.
 ; Microsoft's ~2 MB Evergreen Bootstrapper, run post-install ONLY on machines with no
 ; WebView2 runtime (see [Code] below). It downloads the runtime from Microsoft, so those
 ; installs need internet access; run from this elevated setup it installs per-machine.
 ; Optional at install time: without it, a runtime-less machine simply keeps the overlay
 ; unavailable and the app falls back to the external browser.
 Source: "..\build\webview2\MicrosoftEdgeWebview2Setup.exe"; DestDir: "{app}"; DestName: "WebView2Bootstrapper.exe"; Flags: ignoreversion skipifsourcedoesntexist
-; OCR language data (tessdata, e.g. eng.traineddata from the tesseract-ocr tessdata_fast
+; OCR language data (tessdata, e.g. eng.traineddata from the tesseract-ocr tessdata_best
 ; project), fetched into build\tessdata by tools\fetch_tessdata.ps1. The MuPDF pdfocr writer
 ; is pointed at {app}\tessdata by the shell (see src\shell_cmds.cpp). Optional at install
 ; time: without it, OCR still runs when a tessdata folder is found or chosen by the user.
@@ -140,6 +137,9 @@ Type: filesandordirs; Name: "{app}\WebView2"
 
 [UninstallDelete]
 Type: files; Name: "{app}\WebView2Bootstrapper.exe"
+; Leftover from builds <= 55 (the dynamic loader beside the exe; build 56+ links the
+; loader statically): reclaim it on upgrade/uninstall.
+Type: files; Name: "{app}\WebView2Loader.dll"
 
 [Code]
 function EdgeUpdatePv(RootKey: Integer; Subkey: String): Boolean;

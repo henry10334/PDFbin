@@ -927,6 +927,7 @@ void Shell::webSearchSelection()
         m_webEmbedRect = Ui::rect(px, py, w, h);
         m_aiPopup = false;
         wv::navigate(m_webViewPopup, m_aiUrl);
+        m_webOpenedAt = GetTickCount64();   // watchdog restarts per navigation (build 56)
         layoutWebEmbed();
         invalidate();
         return;

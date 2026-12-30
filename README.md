@@ -62,19 +62,23 @@ You can also pass a PDF on the command line, drop one on the window, or use File
 The Release build also copies the Visual C++ runtime DLLs next to the exe (app-local
 deployment), so the `build\\x64\\Release` folder is a complete, self-contained program folder.
 
-**OCR language data (optional):** recognizing scanned text (Edit > Scan & OCR) runs MuPDF's
-Tesseract engine, which needs a `<language>.traineddata` file. Run
-`tools\\fetch_tessdata.ps1` once to download `eng.traineddata` from the tesseract-ocr
-[tessdata_fast](https://github.com/tesseract-ocr/tessdata_fast) project into
-`build\\tessdata\\` (the installer ships it as `tessdata\\` beside the exe); other languages
-work with `-Language <code>`, and the OCR dialog can also browse to any tessdata folder.
-Without data, OCR says where to put it instead of failing.
+**OCR language data:** recognizing scanned text (Edit > Scan & OCR) runs MuPDF's
+Tesseract engine, which needs a `<language>.traineddata` file. Shipped builds carry
+`eng.traineddata` from the tesseract-ocr [tessdata_best](https://github.com/tesseract-ocr/tessdata_best)
+project (the full-size best-accuracy LSTM model, ~15 MB; build 56+, was tessdata_fast) in
+`tessdata\` beside the exe - CI fetches it with `tools\fetch_tessdata.ps1` into
+`build\tessdata\` (the installer ships it as `tessdata\`). Run the script yourself with
+`-Language <code>` for other languages, and the OCR dialog can also browse to any tessdata
+folder. Without data, OCR says where to put it instead of failing.
 
 **WebView2 (in-app web/AI search):** the overlay uses the machine's Evergreen WebView2
-runtime (Windows ships and updates it), so the installer ships only the ~160 KB
-`WebView2Loader.dll` plus Microsoft's ~2 MB Evergreen bootstrapper (run at install time
-only on PCs that have no runtime yet). Run `tools\fetch_webview2_evergreen.ps1` once to
-fetch both into `build\webview2\` before building the installer - no 250 MB runtime
+runtime (Windows ships and updates it). Since build 56 the loader is Microsoft's official
+static loader (`WebView2LoaderStatic.lib` from the Microsoft.Web.WebView2 1.0.4443.33 SDK,
+vendored in `third_party\webview2\`) linked straight into `PDFbin.exe` - no
+`WebView2Loader.dll` beside the exe any more (builds <= 55 shipped the ~160 KB dynamic
+loader). The installer still ships Microsoft's ~2 MB Evergreen bootstrapper (run at install
+time only on PCs that have no runtime yet); run `tools\fetch_webview2_evergreen.ps1` once
+to fetch it into `build\webview2\` before building the installer - no 250 MB runtime
 folder is bundled any more.
 
 **Crash recovery:** unsaved work is snapshotted into `%TEMP%\\PDFbin\\recovery\\` as you edit.

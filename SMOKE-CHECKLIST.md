@@ -1,4 +1,4 @@
-# PDFbin smoke checklist (builds 34–55)
+# PDFbin smoke checklist (builds 34–56)
 
 Everything here landed with green CI but has **never run on Windows** — the sandbox
 has no display, so rendering, dialogs and OS integration are unverified until run by
@@ -122,3 +122,13 @@ by the build that introduced them; the PR comments carry the same notes per buil
 - [ ] Machine WITHOUT the runtime (portable): AI/Search goes straight to the "open in browser" panel — no blank overlay, no freeze on close.
 - [ ] Non-English/UTF-8 selected text still builds a correct encoded query URL.
 - [ ] Slow first launch: overlay may take longer than 30 s on first ever use before the watchdog (now 45 s) falls back.
+
+## Build 56 — WebView2 rewrite (Sumatra pattern) + tessdata_best OCR
+- [ ] AI search overlay: results render inside the app window (no blank panel); DebugView [PDFbin] shows "Detected WebView2 runtime: ...", "environment ready", "controller ready", "navigation completed".
+- [ ] Web search overlay: same; the AI/Search toggle re-navigates in place.
+- [ ] Close (✕) the overlay while loading and after loaded: app stays responsive, no freeze/crash; reopening works.
+- [ ] Machine without a WebView2 runtime: straight to the "open in browser" panel, no blank overlay.
+- [ ] Resize the app window with the overlay open: the overlay tracks the size (no stale white/black surface).
+- [ ] Portable zip: NO WebView2Loader.dll beside the exe (statically linked now); tessdata\eng.traineddata present.
+- [ ] Installer: no WebView2Loader.dll installed; on a runtime-less machine the Evergreen bootstrapper still runs; upgrading from build <=55 removes a leftover WebView2Loader.dll.
+- [ ] OCR (Edit > Scan & OCR): eng.traineddata is found automatically in both editions; recognize a scanned page and sanity-check quality.

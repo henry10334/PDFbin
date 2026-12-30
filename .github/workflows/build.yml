@@ -172,24 +172,21 @@ jobs:
           & $exe
           if ($LASTEXITCODE -ne 0) { throw "Core tests failed with exit code $LASTEXITCODE" }
 
-      - name: Fetch the WebView2 loader + Evergreen bootstrapper (loader required)
+      - name: Fetch the Evergreen bootstrapper + OCR language data (tessdata_best)
         shell: pwsh
         run: |
-          # Evergreen mode (build 31+): only the ~160 KB loader ships beside the exe and the
-          # ~2 MB bootstrapper runs at install time on machines with no runtime yet - the
-          # 250 MB fixed-version runtime is no longer bundled. Hard-fails without the loader.
+          # Bootstrapper (~2 MB): the installer runs it only on machines with no WebView2
+          # runtime yet. Build 56+: the loader is statically linked from the vendored
+          # Microsoft.Web.WebView2 1.0.4443.33 package (third_party\webview2), so no
+          # WebView2Loader.dll is fetched or shipped any more.
           pwsh -NoProfile -File tools/fetch_webview2_evergreen.ps1 -OutDir build/webview2 2>&1 | Tee-Object -FilePath wv2-fetch.log
-          Write-Host "build\webview2 contents:"
-          if (Test-Path build/webview2) { Get-ChildItem build/webview2 -Recurse | Select-Object -First 30 | ForEach-Object FullName } else { Write-Host "(missing)" }
-          if (-not (Test-Path 'build/webview2/WebView2Loader.dll')) {
-            throw "WebView2Loader.dll missing after fetch step."
+          # OCR language data (tessdata_best eng.traineddata): hard-fails if unusable.
+          pwsh -NoProfile -File tools/fetch_tessdata.ps1 -OutDir build\tessdata 2>&1 | Tee-Object -FilePath tessdata-fetch.log
+          if (-not (Test-Path 'build/tessdata/eng.traineddata')) {
+            throw "eng.traineddata missing after fetch step."
           }
-          Get-ChildItem build/webview2 -File | Measure-Object -Property Length -Sum | ForEach-Object {
-            Write-Host ("WebView2 loader + bootstrapper: {0:N1} MB in build\webview2" -f ($_.Sum / 1MB))
-          }
-
-          # Portable artifact: the loader must sit beside PDFbin.exe (Evergreen lookup).
-          Copy-Item build/webview2/WebView2Loader.dll build/x64/Release/ -Force
+          # Portable artifact: tessdata beside the exe (the shell looks in <exe>\tessdata).
+          Copy-Item -Recurse -Force build\tessdata build\x64\Release\tessdata
 
       - name: Install Inno Setup 6
         shell: pwsh
@@ -232,7 +229,7 @@ jobs:
           path: |
             build/x64/Release/PDFbin.exe
             build/x64/Release/*.dll
-            build/webview2
+            build/x64/Release/tessdata
           if-no-files-found: warn
 
       - name: Attach installer to a GitHub Release (tags only)

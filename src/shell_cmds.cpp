@@ -1305,7 +1305,7 @@ void Shell::drawBatesDialog()
 
 // Recognize text / OCR (pdfcraft ocr): MuPDF's pdfocr writer drives the Tesseract engine
 // compiled into libmupdf (HAVE_TESSERACT); the language data (<code>.traineddata from the
-// tesseract-ocr tessdata_fast project, fetched by tools\fetch_tessdata.ps1 into
+// tesseract-ocr tessdata_best project, fetched by tools\fetch_tessdata.ps1 into
 // build\tessdata and installed to {app}\tessdata) is resolved by findOcrDataDir. The result
 // is a searchable copy - the original document is untouched - opened in a new tab.
 namespace {
@@ -1366,7 +1366,7 @@ void Shell::drawOcrDialog()
     const std::wstring status = found
         ? util::format(L"%s.traineddata found in %s", language.c_str(), folder.c_str())
         : util::format(L"No %s.traineddata found. Run tools\\fetch_tessdata.ps1, "
-                       L"or browse to a tessdata folder (github.com/tesseract-ocr/tessdata_fast).", language.c_str());
+                       L"or browse to a tessdata folder (github.com/tesseract-ocr/tessdata_best).", language.c_str());
     ui.text(status.c_str(), Ui::rect(r.left + 24, y, Ui::width(r) - 48, 40), 12.0f,
             found ? m_theme.textSecondary : rgb(0xC42B1C), false, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, true);
     y += 46.0f;

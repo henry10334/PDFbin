@@ -3,6 +3,37 @@
 All notable changes to PDFbin, newest first. Every change to the source tree bumps the build
 number in `src/version.h` and adds an entry here (see `docs/VERSIONING.md`).
 
+## 1.0.0 (build 56) - 2026-12-29
+
+### Rebuilt - WebView2 overlay mechanism (SumatraPDF pattern, static loader) + best OCR data
+The in-app web/AI search overlay was rewritten from scratch (builds 52-55 only patched
+around it): it now follows SumatraPDF's WebView2 hosting (src/gui/win/WebView.cpp),
+which is proven in production, with Microsoft's official static loader from the
+Microsoft.Web.WebView2 1.0.4443.33 NuGet package (its build\native tree) statically
+linked instead of a WebView2Loader.dll loaded by path:
+
+- **No loader DLL any more.** WebView2LoaderStatic.lib (x64) + the 1.0.4443.33 SDK
+  headers are vendored in third_party\webview2 and linked into PDFbin.exe; the
+  loader finds the Evergreen runtime itself. The installer/portable no longer ship
+  WebView2Loader.dll (upgrades clean up a leftover copy); the Evergreen
+  bootstrapper is still shipped and still runs only on runtime-less machines.
+- **One shared environment per process** with timer-based creation retry and a
+  cooldown (instead of a fresh environment per popup racing the same user-data
+  folder), browser flags via ICoreWebView2EnvironmentOptions, a hidden host window
+  shown only when the controller is ready/sized/navigated, visibility respecting
+  the parent window, bounds via NotifyParentWindowPositionChanged, ProcessFailed
+  handling (browser-process death resets the environment), real COM handler
+  lifetimes, and Close()-based teardown (SumatraPDF: Release-only leaves the
+  browser bound to the dead window and hangs exit). The shell watchdog now
+  restarts on every navigation of a reused view.
+
+### OCR - tessdata_best English data
+tools\fetch_tessdata.ps1 now downloads eng.traineddata from tessdata_best (full-size
+best-accuracy LSTM model, ~15 MB) instead of tessdata_fast (~4 MB quantized). CI now
+fetches it for every build: the installer ships it as {app}\tessdata and the portable
+artifact carries tessdata\ beside the exe, so OCR works out of the box in both
+editions (the vendored Tesseract 5.5.2 handles the LSTM-only best data natively).
+
 ## 1.0.0 (build 55) - 2026-12-29
 
 ### Fixed - WebView2 availability now means a runtime, not just a loader DLL
