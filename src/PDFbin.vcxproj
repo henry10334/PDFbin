@@ -83,21 +83,7 @@
       <MultiProcessorCompilation>true</MultiProcessorCompilation>
       <ExceptionHandling>Sync</ExceptionHandling>
       <PreprocessorDefinitions>_WIN32_WINNT=0x0A00;WIN32_LEAN_AND_MEAN;NOMINMAX;UNICODE;_UNICODE;_CRT_SECURE_NO_WARNINGS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
-      <AdditionalIncludeDirectories>$(ProjectDir);$(MuPdfInclude);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
-      <!-- /wd4611: MuPDF's fz_try uses setjmp; the C++ discipline that keeps it safe is in
-           src/engine/mupdf_raii.h. -->
-      <AdditionalOptions>/utf-8 /wd4611 %(AdditionalOptions)</AdditionalOptions>
-      <DebugInformationFormat>ProgramDatabase</DebugInformationFormat>
-    </ClCompile>
-    <Link>
-      <SubSystem>Windows</SubSystem>
-      <GenerateDebugInformation>true</GenerateDebugInformation>
-      <!-- $(MuPdfLibDir): the libraries built for our configuration (or Release as the
-           fallback, see UserMacros). The Release folder is always searched as well because
-           MuPDF's solution pins its libresources project (embedded fonts/ICC) to Release|x64,
-           so libresources.lib is only ever produced there. -->
-      <AdditionalLibraryDirectories>$(MuPdfLibDir);$(MuPdfRoot)platform\win32\$(Platform)\Release\;$(MuPdfRoot)thirdparty\openssl\lib\;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
-      <AdditionalDependencies>$(MuPdfLibs);$(ProjectDir)..	hird_party\webview2d\WebView2LoaderStatic.lib;d2d1.lib;dwrite.lib;d3d11.lib;dxgi.lib;dxguid.lib;dwmapi.lib;comctl32.lib;shell32.lib;ole32.lib;oleaut32.lib;uuid.lib;user32.lib;gdi32.lib;advapi32.lib;shlwapi.lib;windowscodecs.lib;wininet.lib;ws2_32.lib;crypt32.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalIncludeDirectories>$(ProjectDir)..\third_party\webview2\x64\WebView2LoaderStatic.lib;d2d1.lib;dwrite.lib;d3d11.lib;dxgi.lib;dxguid.lib;dwmapi.lib;comctl32.lib;shell32.lib;ole32.lib;oleaut32.lib;uuid.lib;user32.lib;gdi32.lib;advapi32.lib;shlwapi.lib;windowscodecs.lib;wininet.lib;ws2_32.lib;crypt32.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
     <ResourceCompile>
       <AdditionalIncludeDirectories>$(ProjectDir);%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
