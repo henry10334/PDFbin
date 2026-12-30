@@ -1,4 +1,4 @@
-# PDFbin smoke checklist (builds 34–59)
+# PDFbin smoke checklist (builds 34–60)
 
 Everything here landed with green CI but has **never run on Windows** — the sandbox
 has no display, so rendering, dialogs and OS integration are unverified until run by
@@ -150,3 +150,11 @@ by the build that introduced them; the PR comments carry the same notes per buil
 - [ ] Toggle AI/Search during load: no rejection/destroy; the queued target loads after the first completes (log: "navigation deferred").
 - [ ] If a load hangs: after ~15 s the log shows "navigation timed out" + a folder-rotation line, then the fallback panel; the NEXT search opens on the fresh folder and loads.
 - [ ] If still failing, send %APPDATA%\PDFbin\webview2.log (new lines name the exact stage).
+
+## Build 60 — direct installer download + uninstall settings prompt
+- [ ] Installer: the run's Release (tag build-1.0.0.60) offers PDFbin-Setup-1.0.0.60.exe as a direct download (no ZIP wrap); the Actions artifact ZIP still exists too.
+- [ ] Portable: unchanged - the PDFbin-portable-x64 artifact downloads as a ZIP.
+- [ ] Install build 60, launch once so settings.ini/history.ini are created, then uninstall: a "Keep your settings?" page appears with Keep pre-selected; finishing keeps both files in the install folder.
+- [ ] Reinstall, launch once, uninstall with Delete selected: settings.ini and history.ini are gone from the install folder afterwards.
+- [ ] Files already absent: uninstall shows no prompt page.
+- [ ] Upgrade (install over an existing install): no prompt, settings/history preserved.

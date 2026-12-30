@@ -13,14 +13,16 @@
 ;   - Start Menu shortcut (plus an optional desktop icon),
 ;   - registers PDFbin as a *candidate* PDF viewer (it shows up in "Open with" and in
 ;     Settings > Default apps); it never changes the user's current default,
-;   - adds an entry to Apps & Features with the version, icon and an uninstaller.
+;   - adds an entry to Apps & Features with the version, icon and an uninstaller,
+;   - and asks at uninstall time whether to keep or delete the settings.ini /
+;     history.ini files it finds in {app} (see [Code] below).
 ;
 ; Keep MyVersion / MyBuild in sync with src\version.h.
 
 #define MyName      "PDFbin"
 #define MyPublisher "PDFbin contributors"
 #define MyVersion   "1.0.0"
-#define MyBuild   "59"
+#define MyBuild   "60"
 #define MyExe       "..\build\x64\Release\PDFbin.exe"
 
 [Setup]
@@ -163,4 +165,45 @@ begin
             not EdgeUpdatePv(HKLM, 'SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}') and
             not EdgeUpdatePv(HKCU, 'SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}') and
             BootstrapperPresent;
+end;
+
+{ Uninstall data prompt. settings.ini / history.ini are created at run time next to
+  PDFbin.exe, so the uninstaller does not know them and used to leave them behind in
+  the install folder. When either file exists, the uninstall wizard first shows a
+  Keep/Delete page; the files are removed only if the user picks Delete. Default is
+  Keep, and a silent uninstall (no page possible) always keeps them. }
+var
+  UninstallDataPage: TInputOptionPage;
+
+procedure InitializeUninstall();
+begin
+  UninstallDataPage := nil;
+  if FileExists(ExpandConstant('{app}\settings.ini')) or
+     FileExists(ExpandConstant('{app}\history.ini')) then
+  begin
+    UninstallDataPage := CreateInputOptionPage(wpWelcome,
+      'Keep your settings?', 'PDFbin settings and history',
+      'PDFbin created settings.ini and history.ini in the installation folder. ' +
+      'Keep them if you might install PDFbin again (a new install into the same folder ' +
+      'will pick them up again), or delete them to remove the app without a trace.',
+      True, False);
+    UninstallDataPage.Add('Keep settings.ini and history.ini');
+    UninstallDataPage.Add('Delete settings.ini and history.ini');
+    UninstallDataPage.Values[0] := True;
+  end;
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+begin
+  if CurUninstallStep = usUninstall then
+  begin
+    if UninstallDataPage <> nil then
+    begin
+      if UninstallDataPage.SelectedValueIndex = 1 then
+      begin
+        DeleteFile(ExpandConstant('{app}\settings.ini'));
+        DeleteFile(ExpandConstant('{app}\history.ini'));
+      end;
+    end;
+  end;
 end;

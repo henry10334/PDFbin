@@ -3,6 +3,22 @@
 All notable changes to PDFbin, newest first. Every change to the source tree bumps the build
 number in `src/version.h` and adds an entry here (see `docs/VERSIONING.md`).
 
+## 1.0.0 (build 60) - 2026-12-30
+
+### Installer downloads as a bare .exe; uninstall asks about settings/history
+- **Direct installer download:** GitHub Actions artifacts are always delivered
+  wrapped in a ZIP, so a bare installer .exe was impossible to get from a run.
+  Every branch build now also publishes a prerelease (tag `build-<version>`,
+  e.g. `build-1.0.0.60`) with the installer attached - release assets download
+  as the raw `PDFbin-Setup-<version>.exe`. Re-running the same build replaces
+  the asset in place. The portable build stays a ZIP artifact (as before);
+  `v*` tag version releases keep working unchanged.
+- **Uninstall prompt for settings.ini / history.ini:** both files are created
+  at run time next to PDFbin.exe, so the uninstaller used to leave them in the
+  install folder. If either exists, the uninstall wizard now asks Keep (the
+  default; silent uninstalls also keep) or Delete, and Delete removes both
+  before uninstalling. Upgrades never prompt - setup leaves the files alone.
+
 ## 1.0.0 (build 59) - 2026-12-29
 
 ### Fixed - navigation hang diagnosed from the reporter's log: rotate profile on failure/timeout, defer toggle-during-load

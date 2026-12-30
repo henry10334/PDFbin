@@ -7,7 +7,10 @@
 # VS 2022 image) so the same workflow builds on either.
 #
 # Artifacts: the installer (build\installer\PDFbin-Setup-*.exe) on every run, plus a
-# GitHub Release with the installer attached when a v* tag is pushed.
+# GitHub Release with the installer attached when a v* tag is pushed. Branch builds
+# additionally publish a per-build prerelease (tag build-<version>) carrying the
+# installer .exe as a direct download - Actions artifacts always arrive wrapped in a
+# ZIP, release assets do not (see "Publish build installer" below).
 
 name: Build PDFbin
 
@@ -231,6 +234,37 @@ jobs:
             build/x64/Release/*.dll
             build/x64/Release/tessdata
           if-no-files-found: warn
+
+      # GitHub Actions artifacts are always delivered as a ZIP, so the installer exe
+      # can only be downloaded bare from a Release. Publish each branch build as its
+      # own prerelease (tag build-<version>, taken from the installer file name) with
+      # the .exe attached; re-running the same build replaces the asset in place.
+      # (Tag pushes keep using the version Release below; PR builds publish nothing.)
+      - name: Determine the build tag
+        if: github.event_name != 'pull_request' && !startsWith(github.ref, 'refs/tags/')
+        id: buildver
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem 'build\installer\PDFbin-Setup-*.exe' | Select-Object -First 1
+          if (-not $exe) { throw "Installer exe not found in build\installer (the Inno Setup step above did not produce it)." }
+          $ver = $exe.BaseName -replace '^PDFbin-Setup-', ''
+          "ver=$ver" >> $env:GITHUB_OUTPUT
+
+      - name: Publish build installer as a direct download (Release)
+        if: github.event_name != 'pull_request' && !startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: build-${{ steps.buildver.outputs.ver }}
+          name: PDFbin build ${{ steps.buildver.outputs.ver }}
+          target_commitish: ${{ github.sha }}
+          prerelease: true
+          body: |
+            Automated build ${{ steps.buildver.outputs.ver }} from commit ${{ github.sha }} (branch `${{ github.ref_name }}`).
+
+            - **PDFbin-Setup-${{ steps.buildver.outputs.ver }}.exe** - installer, direct download (not wrapped in a ZIP like Actions artifacts).
+            - Portable build: take the `PDFbin-portable-x64` artifact from the workflow run (ZIP).
+          files: build/installer/*.exe
+          fail_on_unmatched_files: true
 
       - name: Attach installer to a GitHub Release (tags only)
         if: startsWith(github.ref, 'refs/tags/')
