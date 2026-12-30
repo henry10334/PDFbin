@@ -143,6 +143,9 @@ Type: files; Name: "{app}\WebView2Bootstrapper.exe"
 Type: files; Name: "{app}\WebView2Loader.dll"
 
 [Code]
+var
+  UninstallDataPage: TInputOptionPage;
+
 function EdgeUpdatePv(RootKey: Integer; Subkey: String): Boolean;
 var
   Pv: String;
@@ -172,9 +175,6 @@ end;
   the install folder. When either file exists, the uninstall wizard first shows a
   Keep/Delete page; the files are removed only if the user picks Delete. Default is
   Keep, and a silent uninstall (no page possible) always keeps them. }
-var
-  UninstallDataPage: TInputOptionPage;
-
 procedure InitializeUninstall();
 begin
   UninstallDataPage := nil;
