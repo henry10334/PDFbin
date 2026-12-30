@@ -1,4 +1,4 @@
-# PDFbin smoke checklist (builds 34–54)
+# PDFbin smoke checklist (builds 34–55)
 
 Everything here landed with green CI but has **never run on Windows** — the sandbox
 has no display, so rendering, dialogs and OS integration are unverified until run by
@@ -116,3 +116,9 @@ by the build that introduced them; the PR comments carry the same notes per buil
 
 ## Build 54 — AI mode endpoint
 - [ ] AI toggle in the overlay (and "Open in Google AI" in the fallback panel) now opens google.com/search?udm=50&q=... (AI Mode results), not google.com/ai.
+
+## Build 55 — WebView2 runtime detection
+- [ ] Machine WITH WebView2 runtime: overlay opens as before; DebugView [PDFbin] shows "Detected WebView2 runtime: <version>".
+- [ ] Machine WITHOUT the runtime (portable): AI/Search goes straight to the "open in browser" panel — no blank overlay, no freeze on close.
+- [ ] Non-English/UTF-8 selected text still builds a correct encoded query URL.
+- [ ] Slow first launch: overlay may take longer than 30 s on first ever use before the watchdog (now 45 s) falls back.

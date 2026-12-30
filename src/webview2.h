@@ -17,7 +17,8 @@
 
 namespace pdfbin::wv {
 
-// True when a WebView2 runtime is installed and its loader DLL loads.
+// True when the loader DLL loads AND a usable browser runtime is detected
+// (build 55: a present loader alone proves nothing - see available()).
 bool available();
 
 // Shows a popup window (screen coordinates x, y, w, h) with an embedded Chromium view navigating

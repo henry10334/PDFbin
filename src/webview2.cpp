@@ -37,7 +37,7 @@ constexpr UINT kMsgDestroyView = WM_APP + 0x2A1;
 
 void debugLog(const std::wstring& msg)
 {
-    OutputDebugStringW((L"[PDFbin] " + msg + L"\\n").c_str());
+    OutputDebugStringW((L"[PDFbin] " + msg + L"\r\n").c_str());
 }
 
 void postDestroyView(HWND hwnd)
@@ -56,6 +56,9 @@ std::wstring withSep(std::wstring dir)
 
 typedef HRESULT(STDAPICALLTYPE* PFNCreateEnvWithOptions)(PCWSTR, PCWSTR, ICoreWebView2EnvironmentOptions*,
                                                          ICoreWebView2CreateCoreWebView2EnvironmentCompletedHandler*);
+// GetAvailableCoreWebView2BrowserVersionString: the loader export that reports
+// whether a usable browser runtime actually exists (build 55).
+typedef HRESULT(STDAPICALLTYPE* PFNGetAvailableBrowserVersionString)(PCWSTR, LPWSTR*);
 
 HMODULE g_loader = nullptr;
 std::wstring g_browserDir;   // folder with msedgewebview2.exe when a fixed-version runtime is used
@@ -97,7 +100,9 @@ HMODULE loadLoader()
 {
     if (g_loader)
         return g_loader;
-    if (HMODULE h = LoadLibraryW(L"WebView2Loader.dll")) {
+    // Deterministic app-local lookup first (build 55): beside the exe, not
+    // whatever the DLL search order happens to find elsewhere.
+    if (HMODULE h = LoadLibraryW((exeDir() + L"\\WebView2Loader.dll").c_str())) {
         debugLog(L"WebView2 loader beside the exe (Evergreen registry lookup)");
         g_loader = h;             // Evergreen: no explicit browser folder (g_browserDir stays empty)
         return h;
@@ -252,8 +257,17 @@ public:
         p->controller = controller;   // the controller's initial reference is ours
         RECT rc{};
         GetClientRect(m_hwnd, &rc);
-        controller->put_Bounds(rc);
-        controller->put_IsVisible(TRUE);
+        if (FAILED(controller->put_Bounds(rc))) {
+            debugLog(L"WebView2 put_Bounds failed");
+            postDestroyView(m_hwnd);
+            return S_OK;
+        }
+        if (FAILED(controller->put_IsVisible(TRUE))) {
+            debugLog(L"WebView2 put_IsVisible failed");
+            postDestroyView(m_hwnd);
+            return S_OK;
+        }
+        debugLog(L"WebView2 controller bounds+visible configured");
         if (FAILED(controller->get_CoreWebView2(&p->web)) || !p->web) {
             debugLog(L"WebView2 controller has no CoreWebView2 instance");
             postDestroyView(m_hwnd);   // WM_DESTROY (later, from the message loop) releases controller/web
@@ -265,8 +279,14 @@ public:
             p->navToken = token;
             p->navTokenSet = true;
         }
-        if (!p->url.empty())
-            p->web->Navigate(p->url.c_str());
+        if (!p->url.empty()) {
+            if (FAILED(p->web->Navigate(p->url.c_str()))) {
+                debugLog(L"WebView2 Navigate() rejected the request");
+                postDestroyView(m_hwnd);
+                return S_OK;
+            }
+            debugLog(L"WebView2 navigation request accepted");
+        }
         return S_OK;
     }
 private:
@@ -425,17 +445,54 @@ bool startEnvironment(HWND hwnd)
         }
     }
     const std::wstring userData = webViewUserDataFolder();
-    return SUCCEEDED(createEnv(g_browserDir.empty() ? nullptr : g_browserDir.c_str(),
-                               userData.empty() ? nullptr : userData.c_str(),
-                               nullptr, new EnvHandler(hwnd)));
+    debugLog(L"Starting WebView2 environment creation");
+    const HRESULT hr = createEnv(g_browserDir.empty() ? nullptr : g_browserDir.c_str(),
+                                  userData.empty() ? nullptr : userData.c_str(),
+                                  nullptr, new EnvHandler(hwnd));
+    if (FAILED(hr)) {
+        // Synchronous rejection (bad folder/arguments) vs the async failure
+        // EnvHandler reports later - log both distinctly (build 55).
+        wchar_t buf[160] = {};
+        swprintf_s(buf, L"CreateCoreWebView2EnvironmentWithOptions rejected: 0x%08lX", static_cast<unsigned long>(hr));
+        debugLog(buf);
+        return false;
+    }
+    return true;
 }
 
 } // namespace
 
 bool available()
 {
+    // The loader DLL existing does NOT prove a usable browser runtime: the
+    // Evergreen loader loads successfully with no runtime installed, which is
+    // the portable-on-a-clean-machine trap (blank overlay, then fallback).
+    // Ask the loader for the browser version instead - it fails when no
+    // runtime is present (build 55).
     const HMODULE h = loadLoader();
-    return h && GetProcAddress(h, "CreateCoreWebView2EnvironmentWithOptions") != nullptr;
+    if (!h) {
+        debugLog(L"WebView2 unavailable: loader DLL not found");
+        return false;
+    }
+    const auto getVersion = reinterpret_cast<PFNGetAvailableBrowserVersionString>(
+        GetProcAddress(h, "GetAvailableCoreWebView2BrowserVersionString"));
+    if (!getVersion) {
+        debugLog(L"WebView2 unavailable: version detection export missing");
+        return false;
+    }
+    LPWSTR version = nullptr;
+    const HRESULT hr = getVersion(g_browserDir.empty() ? nullptr : g_browserDir.c_str(), &version);
+    const bool installed = SUCCEEDED(hr) && version && version[0];
+    if (installed) {
+        debugLog(L"Detected WebView2 runtime: " + std::wstring(version));
+    } else {
+        wchar_t buf[160] = {};
+        swprintf_s(buf, L"WebView2 runtime unavailable: HRESULT 0x%08lX", static_cast<unsigned long>(hr));
+        debugLog(buf);
+    }
+    if (version)
+        CoTaskMemFree(version);
+    return installed;
 }
 
 

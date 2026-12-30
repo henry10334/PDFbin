@@ -3,6 +3,36 @@
 All notable changes to PDFbin, newest first. Every change to the source tree bumps the build
 number in `src/version.h` and adds an entry here (see `docs/VERSIONING.md`).
 
+## 1.0.0 (build 55) - 2026-12-29
+
+### Fixed - WebView2 availability now means a runtime, not just a loader DLL
+An external diagnosis (ChatGPT) of the still-blank overlay was validated claim
+by claim against this branch. Adopted where verified:
+
+- **available() really detects the runtime** via the loader's
+  GetAvailableCoreWebView2BrowserVersionString. Previously a present
+  WebView2Loader.dll (which loads fine with NO runtime installed - the portable
+  on a clean machine) counted as "available", producing a blank overlay that
+  later fell back. Now a missing runtime goes straight to the browser panel,
+  and the detected version is logged.
+- **Diagnostics**: the [PDFbin] log line ended in a literal backslash-n (fixed
+  to CRLF); environment-creation rejections, put_Bounds/put_IsVisible results,
+  and Navigate() acceptance are now logged (and a rejected Navigate falls back
+  immediately); the loader is loaded deterministically from beside the exe
+  instead of via DLL search order.
+- **URL encoding** no longer relies on locale-dependent isalnum for UTF-8
+  bytes; the startup watchdog allowance is 45 s for slow first starts.
+
+Verified already-present on this branch (the report assumed older code):
+installer Evergreen bootstrapper with registry-gated silent install (build 31),
+WS_CLIPCHILDREN on the main window, handler-QI GUIDs and runtime registry
+paths, environment/navigation failure logging. Deliberately kept, contra the
+report: the appended browser flags (--disable-gpu, AutomationControlled off,
+native-occlusion off) - each targets a documented blank-view cause matching
+the reported symptoms, they append to (never clobber) user settings, and
+removing them now would re-test the original failing configuration before the
+runtime hypothesis is confirmed.
+
 ## 1.0.0 (build 54) - 2026-12-29
 
 ### Fixed - AI mode pointed at the wrong Google endpoint

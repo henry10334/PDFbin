@@ -876,7 +876,10 @@ std::wstring aiSearchUrl(const std::string& text, bool aiMode)
     std::string enc;
     static const char kHex[] = "0123456789ABCDEF";
     for (const unsigned char c : text) {
-        if (std::isalnum(c) || c == '-' || c == '_' || c == '.' || c == '~')
+        // Explicit ASCII ranges (build 55): std::isalnum is locale-dependent
+        // and must not let UTF-8 bytes through unencoded.
+        if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+            || c == '-' || c == '_' || c == '.' || c == '~')
             enc += static_cast<char>(c);
         else {
             enc += '%';
@@ -1012,11 +1015,11 @@ void Shell::drawAiPopup()
     };
     // The in-app web/AI overlay (a child WebView2 window docked at the page area's right edge):
     // its top strip belongs to the parent, so draw the title and a close button there.
-    // Startup watchdog (build 52): a view that never becomes ready (environment
-    // or first navigation hung) drops to the browser panel after 30 s instead
+    // Startup watchdog (build 52, 45 s from build 55 for slow first starts):
+    // a view that never becomes ready drops to the browser panel instead
     // of sitting blank white forever. closeDeferred is paint-safe by design.
     if (m_webViewPopup && !wv::ready(m_webViewPopup) && m_webOpenedAt != 0
-        && GetTickCount64() - m_webOpenedAt > 30000) {
+        && GetTickCount64() - m_webOpenedAt > 45000) {
         wv::closeDeferred(m_webViewPopup);
         m_webViewPopup = nullptr;
         m_aiPopup = true;
