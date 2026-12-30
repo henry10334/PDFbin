@@ -655,6 +655,19 @@ void OnEnvRetryTimer()
         GiveUpEnvironment();
 }
 
+// SEH-guarded Close() (build 57): a wedged or already-dead browser process must
+// not take the whole app down during teardown - log and continue. In its own
+// function because popupProc itself cannot use __try (it deletes a Popup whose
+// std::wstring member requires unwinding - C2712).
+void SafeControllerClose(ICoreWebView2Controller* controller)
+{
+    __try {
+        controller->Close();
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        debugLog(L"WebView2 controller Close() raised during teardown (ignored)");
+    }
+}
+
 LRESULT CALLBACK popupProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
 {
     if (msg == WM_CREATE) {
