@@ -143,9 +143,6 @@ Type: files; Name: "{app}\WebView2Bootstrapper.exe"
 Type: files; Name: "{app}\WebView2Loader.dll"
 
 [Code]
-var
-  UninstallDataPage: TInputOptionWizardPage;
-
 function EdgeUpdatePv(RootKey: Integer; Subkey: String): Boolean;
 var
   Pv: String;
@@ -172,34 +169,24 @@ end;
 
 { Uninstall data prompt. settings.ini / history.ini are created at run time next to
   PDFbin.exe, so the uninstaller does not know them and used to leave them behind in
-  the install folder. When either file exists, the uninstall wizard first shows a
-  Keep/Delete page; the files are removed only if the user picks Delete. Default is
-  Keep, and a silent uninstall (no page possible) always keeps them. }
-procedure InitializeUninstall();
-begin
-  UninstallDataPage := nil;
-  if FileExists(ExpandConstant('{app}\settings.ini')) or
-     FileExists(ExpandConstant('{app}\history.ini')) then
-  begin
-    UninstallDataPage := CreateInputOptionPage(wpWelcome,
-      'Keep your settings?', 'PDFbin settings and history',
-      'PDFbin created settings.ini and history.ini in the installation folder. ' +
-      'Keep them if you might install PDFbin again (a new install into the same folder ' +
-      'will pick them up again), or delete them to remove the app without a trace.',
-      True, False);
-    UninstallDataPage.Add('Keep settings.ini and history.ini');
-    UninstallDataPage.Add('Delete settings.ini and history.ini');
-    UninstallDataPage.Values[0] := True;
-  end;
-end;
-
+  the install folder. When either file exists, a confirmation dialog at the start of
+  uninstallation (CurUninstallStepChanged, usUninstall) asks whether to keep them;
+  they are removed only if the user chooses to delete. The default answer (and the
+  one a silent uninstall effectively gets) is Keep. A wizard page cannot be used
+  here instead: the uninstaller has no page sequence, and custom pages cannot be
+  created in the uninstall stub. }
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
   if CurUninstallStep = usUninstall then
   begin
-    if UninstallDataPage <> nil then
+    if FileExists(ExpandConstant('{app}\settings.ini')) or
+       FileExists(ExpandConstant('{app}\history.ini')) then
     begin
-      if UninstallDataPage.SelectedValueIndex = 1 then
+      if MsgBox('Keep your PDFbin settings and history files?' #13#13 +
+                'PDFbin created settings.ini and history.ini in the installation folder. ' +
+                'Choose Yes to keep them (a future install into the same folder will pick them up ' +
+                'again), or No to delete them as part of the uninstall.',
+                mbConfirmation, MB_YESNO) = idNo then
       begin
         DeleteFile(ExpandConstant('{app}\settings.ini'));
         DeleteFile(ExpandConstant('{app}\history.ini'));

@@ -154,7 +154,7 @@ by the build that introduced them; the PR comments carry the same notes per buil
 ## Build 60 — direct installer download + uninstall settings prompt
 - [ ] Installer: the run's Release (tag build-1.0.0.60) offers PDFbin-Setup-1.0.0.60.exe as a direct download (no ZIP wrap); the Actions artifact ZIP still exists too.
 - [ ] Portable: unchanged - the PDFbin-portable-x64 artifact downloads as a ZIP.
-- [ ] Install build 60, launch once so settings.ini/history.ini are created, then uninstall: a "Keep your settings?" page appears with Keep pre-selected; finishing keeps both files in the install folder.
-- [ ] Reinstall, launch once, uninstall with Delete selected: settings.ini and history.ini are gone from the install folder afterwards.
-- [ ] Files already absent: uninstall shows no prompt page.
+- [ ] Install build 60, launch once so settings.ini/history.ini are created, then uninstall: a "Keep your PDFbin settings and history files?" dialog appears at the start (Yes = keep, pre-selected); answering Yes keeps both files in the install folder.
+- [ ] Reinstall, launch once, uninstall answering No: settings.ini and history.ini are gone from the install folder afterwards.
+- [ ] Files already absent: uninstall shows no dialog.
 - [ ] Upgrade (install over an existing install): no prompt, settings/history preserved.
