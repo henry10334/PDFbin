@@ -144,7 +144,7 @@ Type: files; Name: "{app}\WebView2Loader.dll"
 
 [Code]
 var
-  UninstallDataPage: TInputOptionPage;
+  UninstallDataPage: TInputOptionWizardPage;
 
 function EdgeUpdatePv(RootKey: Integer; Subkey: String): Boolean;
 var

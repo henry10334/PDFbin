@@ -208,8 +208,14 @@ jobs:
           $output = & $iscc installer\PDFbin.iss 2>&1 | Out-String
           $code = $LASTEXITCODE
           # Surface ISCC errors as annotations (visible without downloading the full log).
-          ($output -split "`n") | ForEach-Object { $_.TrimEnd("`r") } | Where-Object { $_ -match '(?i)\berror\b' } | ForEach-Object {
-            Write-Host "::error title=Inno Setup compile::$_"
+          # ISCC prints the detail on the line after "Error on line N...", so include it.
+          $isccLines = @(($output -split "`n") | ForEach-Object { $_.TrimEnd("`r") })
+          for ($i = 0; $i -lt $isccLines.Count; $i++) {
+            if ($isccLines[$i] -match '(?i)\berror\b') {
+              $msg = $isccLines[$i].Trim()
+              if (($i + 1) -lt $isccLines.Count) { $msg += ' ' + $isccLines[$i + 1].Trim() }
+              Write-Host "::error title=Inno Setup compile::$msg"
+            }
           }
           if ($code -ne 0) {
             Write-Host "--- ISCC output (tail) ---"
