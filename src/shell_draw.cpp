@@ -136,6 +136,7 @@ void Shell::render()
 
 void Shell::renderError(const std::wstring& message)
 {
+    log::error(L"render", message);
     m_graphics.begin();
     const D2D_RECT_F full = Ui::rect(0, 0, m_width, m_height);
     m_ui->fill(full, m_theme.canvasBg);

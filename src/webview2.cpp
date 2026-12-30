@@ -12,94 +12,20 @@
 #include "../third_party/webview2/WebView2.h"
 #include "../third_party/webview2/WebView2EnvironmentOptions.h"
 #include <wrl/client.h>   // Microsoft::WRL::ComPtr (Make<> comes via the options header)
+#include "core/app_log.h"
 
 namespace pdfbin::wv {
 
 namespace {
 
-std::string toUtf8(const std::wstring& w)
-{
-    std::string out;
-    for (size_t i = 0; i < w.size(); ++i) {
-        unsigned cp = static_cast<unsigned short>(w[i]);
-        if (cp >= 0xD800 && cp <= 0xDBFF && i + 1 < w.size()) {
-            const unsigned lo = static_cast<unsigned short>(w[i + 1]);
-            if (lo >= 0xDC00 && lo <= 0xDFFF) {
-                cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
-                ++i;
-            }
-        }
-        if (cp < 0x80)
-            out += static_cast<char>(cp);
-        else if (cp < 0x800) {
-            out += static_cast<char>(0xC0 | (cp >> 6));
-            out += static_cast<char>(0x80 | (cp & 0x3F));
-        } else if (cp < 0x10000) {
-            out += static_cast<char>(0xE0 | (cp >> 12));
-            out += static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
-            out += static_cast<char>(0x80 | (cp & 0x3F));
-        } else {
-            out += static_cast<char>(0xF0 | (cp >> 18));
-            out += static_cast<char>(0x80 | ((cp >> 12) & 0x3F));
-            out += static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
-            out += static_cast<char>(0x80 | (cp & 0x3F));
-        }
-    }
-    return out;
-}
-
-// Build 57 diagnostics: besides OutputDebugString (DebugView), every line is also
-// appended to webview2.log so the user can simply send that file when the overlay
-// misbehaves on their machine. Build 58: the log lives in %APPDATA%\PDFbin\ -
-// right beside the WebView2 profile folder, where users naturally look (build 57
-// put it in %TEMP%\PDFbin\, which is why it was "missing"). Best-effort (logging
-// must never break the app) and capped at ~1 MB (truncated on open past the cap).
-const std::wstring& webViewLogPath()
-{
-    static const std::wstring path = [] {
-        wchar_t buf[MAX_PATH] = {};
-        if (GetEnvironmentVariableW(L"APPDATA", buf, MAX_PATH) && buf[0]) {
-            const std::wstring dir = std::wstring(buf) + L"\\PDFbin";
-            CreateDirectoryW(dir.c_str(), nullptr);
-            return dir + L"\\webview2.log";
-        }
-        if (GetTempPathW(MAX_PATH, buf) && buf[0]) {
-            const std::wstring dir = std::wstring(buf) + L"PDFbin";
-            CreateDirectoryW(dir.c_str(), nullptr);
-            return dir + L"\\webview2.log";
-        }
-        return std::wstring();
-    }();
-    return path;
-}
-
+// Build 61: WebView2 diagnostics go through the app-wide logger
+// (%APPDATA%\PDFbin\logs\pdfbin.log, category "webview2") instead of the
+// standalone webview2.log of builds 57-60. The logger also mirrors to
+// OutputDebugString, keeps a ring buffer for crash reports, and honours the
+// Preferences diagnostic-logging toggle.
 void debugLog(const std::wstring& msg)
 {
-    const std::wstring line = L"[PDFbin] " + msg;
-    OutputDebugStringW((line + L"\r\n").c_str());
-    const std::wstring& path = webViewLogPath();
-    if (path.empty())
-        return;
-    SYSTEMTIME st{};
-    GetLocalTime(&st);
-    wchar_t stamp[32] = {};
-    swprintf_s(stamp, L"[%02d:%02d:%02d.%03d] ", st.wHour, st.wMinute, st.wSecond, st.wMilliseconds);
-    const std::string bytes = toUtf8(stamp + line) + "\r\n";
-    HANDLE h = CreateFileW(path.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE,
-                           nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (!h)
-        return;
-    LARGE_INTEGER size{};
-    if (GetFileSizeEx(h, &size) && size.QuadPart > (1 << 20)) {
-        CloseHandle(h);
-        h = CreateFileW(path.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
-                        nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-        if (!h)
-            return;
-    }
-    DWORD written = 0;
-    WriteFile(h, bytes.data(), static_cast<DWORD>(bytes.size()), &written, nullptr);
-    CloseHandle(h);
+    pdfbin::log::write(pdfbin::log::Level::Info, L"webview2", msg);
 }
 
 // Error-status names for the log (enumerators verified against the SDK header).

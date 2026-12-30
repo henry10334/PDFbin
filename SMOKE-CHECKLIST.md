@@ -1,4 +1,4 @@
-# PDFbin smoke checklist (builds 34–60)
+# PDFbin smoke checklist (builds 34–61)
 
 Everything here landed with green CI but has **never run on Windows** — the sandbox
 has no display, so rendering, dialogs and OS integration are unverified until run by
@@ -158,3 +158,10 @@ by the build that introduced them; the PR comments carry the same notes per buil
 - [ ] Reinstall, launch once, uninstall answering No: settings.ini and history.ini are gone from the install folder afterwards.
 - [ ] Files already absent: uninstall shows no dialog.
 - [ ] Upgrade (install over an existing install): no prompt, settings/history preserved.
+
+## Build 61 — app-wide logging + crash reports
+- [ ] Launch: %APPDATA%\PDFbin\logs\pdfbin.log is created (previous run rotated to pdfbin.1.log); first lines show the version/exe/command line and a settings summary.
+- [ ] Open and save a document, run a few commands: [document]/[command] lines appear; the WebView2 overlay's lines now appear in pdfbin.log as [webview2] (no webview2.log is written any more).
+- [ ] Preferences > General: turn "Diagnostic logging and crash reports" off, relaunch — pdfbin.log is NOT rotated or appended; turn it back on, relaunch — rotation resumes.
+- [ ] Preferences > Advanced: the log path is shown and "Open log folder" opens %APPDATA%\PDFbin\logs.
+- [ ] If the app crashes: crashinfo\pdfbincrash.txt and pdfbincrash.dmp exist; the txt names the exception + faulting module, lists loaded modules/related processes, and ends with the recent-log tail. (The build-60 WebView2 timeout crash is the live test case — send both files plus pdfbin.log.)

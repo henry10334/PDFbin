@@ -144,17 +144,32 @@ Shell::~Shell()
 int Shell::run(int showCommand)
 {
     loadSettings();
+    {
+        wchar_t exePath[4096] = {};
+        const DWORD en = GetModuleFileNameW(nullptr, exePath, 4096);
+        log::info(L"app", util::format(L"PDFbin %s starting (pid %lu); exe=%s; commandLine=%s",
+                                      util::fromUtf8(PDFBIN_VERSION_FULL_STRING).c_str(),
+                                      static_cast<unsigned long>(GetCurrentProcessId()),
+                                      en ? exePath : L"(unknown)", GetCommandLineW()));
+    }
     applyEngineOptions(engineOptions());
     createWindow(showCommand);
-    if (!m_hwnd)
+    if (!m_hwnd) {
+        log::error(L"app", L"main window creation failed");
         return 1;
+    }
+    log::info(L"app", L"main window created");
     // A previous run that did not close cleanly (crash, kill, power loss) left its recovery
     // snapshots behind: reopen them before considering the plain session restore, whose
     // files the recovered tabs already cover.
     const bool recovered = restoreRecoveredDocuments();
     if (!recovered && m_initialFile.empty() && m_settings.restoreSession)
         restoreSession();
+    log::info(L"app", util::format(L"startup restore done (recovered=%s, tabs=%d, initialFile=%s)",
+                                   recovered ? L"yes" : L"no", static_cast<int>(m_tabs.size()),
+                                   m_initialFile.empty() ? L"none" : m_initialFile.c_str()));
     m_running = true;
+    log::info(L"app", L"message loop started");
     MSG msg{};
     while (m_running) {
         const BOOL got = GetMessageW(&msg, nullptr, 0, 0);
@@ -163,7 +178,10 @@ int Shell::run(int showCommand)
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }
-    return static_cast<int>(msg.wParam);
+    const int exitCode = static_cast<int>(msg.wParam);
+    log::info(L"app", util::format(L"message loop ended (exit %d, tabs %d)", exitCode,
+                                   static_cast<int>(m_tabs.size())));
+    return exitCode;
 }
 
 void Shell::createWindow(int showCommand)
@@ -366,6 +384,7 @@ void Shell::loadSettings()
                 core::Settings fresh;
                 m_settings.save(fresh);
                 fresh.saveTo(m_settingsPath);
+                log::info(L"settings", L"imported legacy %APPDATA%\\PDFbin\\settings.ini (builds 1-17 layout)");
             }
         }
         core::Settings store;
@@ -389,6 +408,17 @@ void Shell::loadSettings()
             }
         }
     }
+    // Diagnostics (build 61): the saved toggle decides whether this run writes
+    // pdfbin.log and crash reports; initialize() flushes anything buffered
+    // during the earliest start-up (e.g. the legacy-import note above).
+    log::initialize(m_settings.diagnosticLogging);
+    crash::setEnabled(m_settings.diagnosticLogging);
+    log::info(L"settings", util::format(L"settings=%s history=%s logging=%s crash-recovery=%s restore-session=%s recent=%d",
+                                        m_settingsPath.c_str(), m_historyPath.c_str(),
+                                        m_settings.diagnosticLogging ? L"on" : L"off",
+                                        m_settings.crashRecovery ? L"on" : L"off",
+                                        m_settings.restoreSession ? L"on" : L"off",
+                                        static_cast<int>(m_recentFiles.size())));
     m_themeChoice = static_cast<ThemeChoice>(m_settings.theme);
     m_accentChoice = static_cast<AccentChoice>(std::clamp(m_settings.accent, 0, kAccentCount - 1));
     m_ocrDictText = m_settings.ocrDictionary;
@@ -1378,10 +1408,12 @@ LRESULT Shell::handleMessage(UINT msg, WPARAM wParam, LPARAM lParam)
     case WM_CLOSE:
         // pdfcraft's close guard, quit scope: clean tabs close at once, every unsaved
         // document asks before the window goes away.
+        log::info(L"app", L"WM_CLOSE: quit requested");
         flushRecoverySnapshots(true);   // if the quit is cancelled, the snapshots are fresh
         beginClose(PendingClose::Quit);
         return 0;
     case WM_DESTROY:
+        log::info(L"app", L"WM_DESTROY: window destroyed, posting quit");
         m_running = false;
         PostQuitMessage(0);
         return 0;

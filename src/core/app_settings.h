@@ -14,6 +14,7 @@ struct AppSettings {
     // General
     bool openInNewTab = true;     // File > Open adds a tab; off: the file replaces the current tab
     bool crashRecovery = true;    // keep recovery snapshots of unsaved work in the temp folder
+    bool diagnosticLogging = true;  // write %APPDATA%\PDFbin\logs\pdfbin.log + crash reports (build 61)
     bool rememberWindow = true;   // restore size, position and maximised state at start-up
     bool defaultPdfHandler = false;  // register PDFbin as this user's .pdf handler (registry)
 

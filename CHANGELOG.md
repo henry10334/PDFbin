@@ -3,6 +3,44 @@
 All notable changes to PDFbin, newest first. Every change to the source tree bumps the build
 number in `src/version.h` and adds an entry here (see `docs/VERSIONING.md`).
 
+## 1.0.0 (build 61) - 2026-12-30
+
+### App-wide diagnostic logging + crash reports (Preferences toggle)
+The build-60 field log shows the WebView2 navigation timing out, the profile
+folder rotating, controller Close() raising - and then the whole app crashing
+seconds later with nothing recorded. This build makes the next such failure
+self-describing, following SumatraPDF's CrashHandler/Log design and
+PdfCraft's rotating desktop log:
+
+- **Session log** at `%APPDATA%\PDFbin\logs\pdfbin.log`: startup (version,
+  exe, command line, settings/history paths, recovery/session restore),
+  window lifecycle, every shell command, document open/save outcomes, print
+  requests, render errors, and the WebView2 stage lines (now category
+  `webview2` in this one file instead of a separate `webview2.log`). Lines
+  are timestamped with level/category/thread id, flushed immediately, and
+  mirrored to OutputDebugString. Each launch rotates the previous log to
+  `pdfbin.1.log` / `pdfbin.2.log` (a crashed run's log survives the next
+  start); the file stops growing at 16 MiB.
+- **Crash reports** at `%APPDATA%\PDFbin\crashinfo\pdfbincrash.txt` +
+  `pdfbincrash.dmp`: an unhandled-exception filter (plus a vectored handler
+  for heap corruption and the CRT terminate/abort/invalid-parameter/
+  out-of-memory paths) hands off to a dump thread - a thread cannot dump
+  itself usefully - which writes the exception code and faulting module +
+  stack walk, loaded modules, related running processes (other PDFbin /
+  msedgewebview2 instances - the orphaned-browser case), system and
+  graphics-driver info, the minidump (with the report as its comment
+  stream), and the last ~512 log lines kept in a ring buffer. Chained to the
+  previous filter; under a debugger the exception is left to it.
+- **Toggle:** Preferences > General > "Diagnostic logging and crash
+  reports" (default on, persisted as `General\DiagnosticLogging`). Off stops
+  log writing and crash reports immediately; Preferences > Advanced shows
+  the log path with an "Open log folder" button. The fallback panel points
+  at the new locations.
+
+This build deliberately changes no WebView2 behaviour: the timeout/Close()
+crash should now land in `crashinfo` with a faulting module and stack,
+which is what the follow-up fix needs.
+
 ## 1.0.0 (build 60) - 2026-12-30
 
 ### Installer downloads as a bare .exe; uninstall asks about settings/history

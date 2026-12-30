@@ -22,12 +22,15 @@
 #include <wchar.h>
 
 #include "../third_party/webview2/WebView2.h"
+#include "core/app_log.h"   // build 61: loader diagnostics join the app-wide log
 
 namespace {
 
 void LoaderLog(const WCHAR* msg)
 {
-    OutputDebugStringW((L"[PDFbin] " + std::wstring(msg) + L"\r\n").c_str());
+    // Build 61: into %APPDATA%\PDFbin\logs\pdfbin.log (also mirrored to
+    // OutputDebugString by the logger) instead of debug-string only.
+    pdfbin::log::write(pdfbin::log::Level::Info, L"webview2-loader", msg ? msg : L"");
 }
 
 const uint32_t kMinRuntimeVersion[4] = {86, 0, 616, 0};

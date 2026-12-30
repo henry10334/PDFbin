@@ -1,6 +1,8 @@
 // Shared between shell.cpp / shell_draw.cpp / shell_page.cpp / shell_views.cpp.
 #pragma once
 #include "shell.h"
+#include "core/app_log.h"
+#include "core/crash_handler.h"
 
 namespace pdfbin {
 

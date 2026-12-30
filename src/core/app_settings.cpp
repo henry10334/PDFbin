@@ -20,6 +20,7 @@ void AppSettings::load(const Settings& store)
 
     openInNewTab = store.flag("General", "OpenInNewTab", d.openInNewTab);
     crashRecovery = store.flag("General", "CrashRecovery", d.crashRecovery);
+    diagnosticLogging = store.flag("General", "DiagnosticLogging", d.diagnosticLogging);
     rememberWindow = store.flag("General", "RememberWindow", d.rememberWindow);
     defaultPdfHandler = store.flag("General", "DefaultPdfHandler", d.defaultPdfHandler);
 
@@ -65,6 +66,7 @@ void AppSettings::save(Settings& store) const
 
     store.setFlag("General", "OpenInNewTab", openInNewTab);
     store.setFlag("General", "CrashRecovery", crashRecovery);
+    store.setFlag("General", "DiagnosticLogging", diagnosticLogging);
     store.setFlag("General", "RememberWindow", rememberWindow);
     store.setFlag("General", "DefaultPdfHandler", defaultPdfHandler);
 

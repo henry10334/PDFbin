@@ -579,6 +579,14 @@ void Shell::drawPreferencesDialog()
                 writeRecoveryManifest();
             }
         }
+        m_settings.diagnosticLogging = prefSwitch(ui, m_theme, "pref-diaglogging", bx, y, bw, L"Diagnostic logging and crash reports",
+                                                  L"Writes %APPDATA%\\PDFbin\\logs\\pdfbin.log and crash reports to %APPDATA%\\PDFbin\\crashinfo. Send those files when reporting a problem.",
+                                                  m_settings.diagnosticLogging);
+        y += rowStep;
+        if (m_settings.diagnosticLogging != before.diagnosticLogging) {
+            log::setEnabled(m_settings.diagnosticLogging);
+            crash::setEnabled(m_settings.diagnosticLogging);
+        }
         m_settings.defaultPdfHandler = prefSwitch(ui, m_theme, "pref-defaultpdf", bx, y, bw, L"Open PDF files with PDFbin by default",
                                                    L"Registers PDFbin for .pdf files for this user only. Off removes that registration.",
                                                    m_settings.defaultPdfHandler);
@@ -744,6 +752,12 @@ void Shell::drawPreferencesDialog()
         y += 30.0f;
         if (ui.textButton("pref-openfolder", L"Open settings folder", Ui::rect(bx, y, 190, 32), 12.5f, true) && !m_settingsPath.empty())
             ShellExecuteW(m_hwnd, L"open", core::Settings::directoryOf(m_settingsPath).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        y += 52.0f;
+        y = prefHeading(ui, m_theme, bx, y, bw, L"DIAGNOSTICS");
+        ui.text(log::logFilePath().c_str(), Ui::rect(bx, y, bw, 20), 12.0f, m_theme.textSecondary, false, DWRITE_TEXT_ALIGNMENT_LEADING);
+        y += 30.0f;
+        if (ui.textButton("pref-openlogfolder", L"Open log folder", Ui::rect(bx, y, 170, 32), 12.5f, true))
+            ShellExecuteW(m_hwnd, L"open", log::logDirectory().c_str(), nullptr, nullptr, SW_SHOWNORMAL);
         y += 52.0f;
         y = prefHeading(ui, m_theme, bx, y, bw, L"RESET");
         ui.text(L"Restores every setting on these pages to its default value.", Ui::rect(bx, y, bw, 20), 12.0f, m_theme.textSecondary, false, DWRITE_TEXT_ALIGNMENT_LEADING);
@@ -4775,15 +4789,19 @@ Shell::SaveResult Shell::saveTabCommit(DocumentTab& tab, bool ask)
 {
     std::wstring dest = tab.path;
     if (ask || dest.empty()) {
-        if (!pickSaveAsDestination(tab, dest))
+        if (!pickSaveAsDestination(tab, dest)) {
+            log::info(L"document", L"save cancelled (no destination chosen)");
             return SaveResult::Cancelled;   // the dialog was dismissed: nothing happened
+        }
     }
     try {
         tab.document->saveTo(dest);          // incremental when it can be, a full rewrite otherwise
     } catch (const std::exception& e) {
         m_lastSaveError = util::fromUtf8(e.what());
+        log::error(L"document", util::format(L"save failed for %s: %s", dest.c_str(), m_lastSaveError.c_str()));
         return SaveResult::Failed;
     }
+    log::info(L"document", L"saved " + dest);
     noteTabSaved(tab, dest);
     return SaveResult::Saved;
 }
@@ -5000,6 +5018,8 @@ void Shell::openDocumentTab(std::unique_ptr<Document> doc, const std::wstring& t
 {
     if (!doc)
         return;
+    log::info(L"document", util::format(L"opened document tab '%s' (%s, %d pages)", title.c_str(),
+                                        path.empty() ? L"no file" : path.c_str(), doc->pageCount()));
     DocumentTab tab;
     tab.path = path;
     tab.title = title;
@@ -5030,10 +5050,13 @@ void Shell::openDocumentTab(std::unique_ptr<Document> doc, const std::wstring& t
 
 void Shell::openPath(const std::wstring& path)
 {
+    log::info(L"document", L"opening " + path);
     auto doc = std::make_unique<Document>();
     try {
         doc->open(path);
     } catch (const std::exception& e) {
+        log::error(L"document", util::format(L"open failed for %s: %s", path.c_str(),
+                                             util::fromUtf8(e.what()).c_str()));
         MessageBoxW(m_hwnd, util::fromUtf8(e.what()).c_str(), L"PDFbin could not open the file", MB_OK | MB_ICONERROR);
         return;
     }
@@ -5070,6 +5093,9 @@ void Shell::openPath(const std::wstring& path)
     if (recent.size() > 10)
         recent.resize(10);
     persistSettings();                              // the history survives a crash or a kill
+    if (const DocumentTab* opened = activeTab(); opened && opened->document)
+        log::info(L"document", util::format(L"opened %s (%d pages, password=%s)", path.c_str(),
+                                            opened->document->pageCount(), needsPassword ? L"yes" : L"no"));
     updateTitle();
     goToPage(0);
     if (needsPassword) {
@@ -5379,6 +5405,7 @@ bool Shell::applyPageEdit(DocumentTab& tab, const char* label, Document::Right r
 
 void Shell::runCommand(CommandId command)
 {
+    log::info(L"command", L"id=" + std::to_wstring(static_cast<uint32_t>(command)));
     switch (command) {
     case CommandId::FileOpen:
         openFile();
@@ -7770,6 +7797,8 @@ void Shell::drawLayerEditDialog()
 
 void Shell::printPages(const std::vector<int>& pages, int layout, int scalePct)
 {
+    log::info(L"print", util::format(L"print requested (%d pages, layout %d, scale %d%%)",
+                                     static_cast<int>(pages.size()), layout, scalePct));
     DocumentTab* tab = activeTab();
     if (!tab || !tab->document || !tab->document->isOpen() || pages.empty()) {
         toast(L"Open a document to print it.");

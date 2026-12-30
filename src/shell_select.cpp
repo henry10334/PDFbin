@@ -1064,7 +1064,7 @@ void Shell::drawAiPopup()
     drawModeToggle(Ui::rect(r.left + 24, r.top + 50, 170, 26));
     ui.text(m_aiQuery.c_str(), Ui::rect(r.left + 24, r.top + 86, Ui::width(r) - 48, 54), 13.0f, m_theme.textSecondary, false,
             DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, true);
-    ui.text(util::format(L"The answer opens in %s. PDFbin normally shows it right here through the Microsoft Edge WebView2 runtime; if the in-app view stayed blank, that page could not load in the app (missing runtime, or your network blocked it) \u2014 the button below opens it in your browser instead. Diagnostics are written to %APPDATA%\\PDFbin\\webview2.log - please send that file if this keeps happening.",
+    ui.text(util::format(L"The answer opens in %s. PDFbin normally shows it right here through the Microsoft Edge WebView2 runtime; if the in-app view stayed blank, that page could not load in the app (missing runtime, or your network blocked it) \u2014 the button below opens it in your browser instead. Diagnostics are written to %APPDATA%\\PDFbin\\logs\\pdfbin.log (crash reports go to the crashinfo folder) - please send those files if this keeps happening.",
                          m_aiMode ? L"Google AI Mode" : L"Google Search").c_str(),
             Ui::rect(r.left + 24, r.top + 146, Ui::width(r) - 48, 90), 12.0f, m_theme.textTertiary, false,
             DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, true);
