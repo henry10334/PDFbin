@@ -655,20 +655,28 @@ void logLiteral(const wchar_t* s)
 // not take the whole app down during teardown - log and continue. In its own
 // function because popupProc itself cannot use __try (it deletes a Popup whose
 // std::wstring member requires unwinding - C2712).
+// Fault address of the last Close() raise, stashed by the filter below
+// (GetExceptionInformation is only valid inside a filter expression).
+const void* volatile g_closeFaultAddress = nullptr;
+
+LONG WINAPI captureCloseFault(EXCEPTION_POINTERS* ep)
+{
+    g_closeFaultAddress = (ep && ep->ExceptionRecord) ? ep->ExceptionRecord->ExceptionAddress : nullptr;
+    return EXCEPTION_EXECUTE_HANDLER;
+}
+
 void SafeControllerClose(ICoreWebView2Controller* controller)
 {
     __try {
         controller->Close();
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    } __except (captureCloseFault(GetExceptionInformation())) {
         // POD-only reporting (build 62): name the exception code and fault address so the
         // log shows WHICH failure was swallowed. (Build 61's crash handler cannot see
         // SEH-swallowed raises.) A formatted std::wstring debugLog() temporary is exactly
         // what C2712 forbids in this frame, hence the fixed buffer + logLiteral.
         wchar_t buf[256] = {};
-        const EXCEPTION_POINTERS* ep = GetExceptionInformation();
         swprintf_s(buf, L"WebView2 controller Close() raised during teardown (ignored): code 0x%08lX at %p",
-                   GetExceptionCode(),
-                   ep && ep->ExceptionRecord ? ep->ExceptionRecord->ExceptionAddress : nullptr);
+                   GetExceptionCode(), g_closeFaultAddress);
         logLiteral(buf);
     }
 }
