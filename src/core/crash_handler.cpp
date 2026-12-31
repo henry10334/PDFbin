@@ -21,6 +21,7 @@
 
 #include "core/app_log.h"
 #include "core/crash_handler.h"
+#include "util.h"
 #include "version.h"
 
 namespace pdfbin::crash {
@@ -48,6 +49,13 @@ EXCEPTION_RECORD g_synthRec{};
 CONTEXT g_synthCtx{};
 EXCEPTION_POINTERS g_synthPtrs{};
 bool g_symReady = false;   // DbgHelp symbol engine initialized (dump thread only)
+// Invalid-parameter details stashed by onInvalidParameter (build 64) so the report can
+// name the exact CRT validation that failed. The pointers are to CRT-owned static
+// strings and stay valid for the process lifetime.
+const wchar_t* g_invExpr = nullptr;
+const wchar_t* g_invFunc = nullptr;
+const wchar_t* g_invFile = nullptr;
+unsigned int g_invLine = 0;
 
 bool reportingEnabled()
 {
@@ -454,6 +462,11 @@ void buildReport(std::wstring& r)
             appendLine(r, L"Fault: " + std::wstring(what) + L" address " +
                               hex64(static_cast<unsigned long long>(rec->ExceptionInformation[1])));
         }
+        if (rec->ExceptionCode == kSyntheticCrashCode && g_invExpr) {
+            appendLine(r, util::format(L"Invalid parameter: expression=%s function=%s file=%s line=%u",
+                                       g_invExpr, g_invFunc ? g_invFunc : L"?",
+                                       g_invFile ? g_invFile : L"?", g_invLine));
+        }
         appendLine(r, L"");
 
         appendLine(r, L"Stack (crashed thread):");
@@ -676,8 +689,12 @@ void onTerminate()
     std::abort();
 }
 
-void onInvalidParameter(const wchar_t*, const wchar_t*, const wchar_t*, unsigned int, uintptr_t)
+void onInvalidParameter(const wchar_t* expr, const wchar_t* func, const wchar_t* file, unsigned int line, uintptr_t)
 {
+    g_invExpr = expr;   // for the report (build 64): name the failed validation
+    g_invFunc = func;
+    g_invFile = file;
+    g_invLine = line;
     crashMe();        // when disabled, returns and the CRT's own handler takes over
 }
 

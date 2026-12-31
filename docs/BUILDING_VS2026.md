@@ -2,7 +2,7 @@
 
 This archive is self-contained: PDFbin's source plus the complete MuPDF 1.29.0
 sources (with its bundled libraries) in `third_party\mupdf`, already retargeted to
-the Visual Studio 2026 toolset (v145). PDFbin itself is build **1.0.0.63**.
+the Visual Studio 2026 toolset (v145). PDFbin itself is build **1.0.0.64**.
 
 ## What you need
 

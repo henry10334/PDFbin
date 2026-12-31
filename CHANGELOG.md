@@ -3,6 +3,27 @@
 All notable changes to PDFbin, newest first. Every change to the source tree bumps the build
 number in `src/version.h` and adds an entry here (see `docs/VERSIONING.md`).
 
+## 1.0.0 (build 64) - 2026-12-31
+
+### Fix for the crash after WebView2 teardown (from the build-63 field dump)
+Build 63's timeout teardown completed in the field (rotation, guarded Close/Release,
+retired-environment release all logged), but the process still died ~2 ms later with a
+synthetic `PDFBIN_SYNTHETIC` exception through ucrtbase's wide-format path. The dump's
+stack led to the fallback AI/Search panel's explanatory text:
+
+- That text was passed through `util::format` while containing the literal
+  `%APPDATA%\\PDFbin\\logs\\pdfbin.log`. The CRT parsed `%A` as a format specifier and
+  the following `%\\` as an invalid one; `_vsnwprintf_s` invoked the invalid-parameter
+  handler, which the crash recorder turned into a crash. The percents are now escaped
+  (`%%APPDATA%%`). A tree-wide scan of `util::format` / `swprintf_s` format strings found
+  no other stray-`%` sites.
+- This bug was latent: the fallback-panel path was only reached if teardown survived,
+  which builds ≤62 did not (their teardown AV came first).
+
+Crash-handler hardening: invalid-parameter reports now include the CRT expression,
+function, file and line that failed, so any future `_s` validation failure names itself
+in `pdfbincrash.txt` instead of requiring stack archaeology.
+
 ## 1.0.0 (build 63) - 2026-12-31
 
 ### Fix for the WebView2 timeout crash (from the build-62 field dump)

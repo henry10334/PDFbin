@@ -1,4 +1,4 @@
-# PDFbin smoke checklist (builds 34–63)
+# PDFbin smoke checklist (builds 34–64)
 
 Everything here landed with green CI but has **never run on Windows** — the sandbox
 has no display, so rendering, dialogs and OS integration are unverified until run by
@@ -177,3 +177,8 @@ by the build that introduced them; the PR comments carry the same notes per buil
 - [ ] After a timeout, reopening the AI panel works on the fresh profile folder and the navigation completes this time.
 - [ ] Log lines show complete prefixes again ([tid=NNNN] in full, [webview2-loader] not truncated).
 - [ ] If it still crashes: send the new crashinfo files + pdfbin.log - the fault will be a different one and will say why.
+
+## Build 64 — fallback-panel formatting crash fix
+- [ ] The build-63 crash path: open the AI panel, let the navigation time out (15 s), and land on the fallback panel. The app must NOT crash, and the panel's text renders in full — including the line naming `%APPDATA%\PDFbin\logs\pdfbin.log` and the crashinfo folder.
+- [ ] The fallback panel's "Open in Google AI/Search" button still opens the URL in the default browser.
+- [ ] If any CRT invalid-parameter crash still occurs, crashinfo\pdfbincrash.txt now includes an "Invalid parameter: expression=... function=... file=... line=..." line naming the failed validation.
