@@ -1,4 +1,4 @@
-# PDFbin smoke checklist (builds 34–61)
+# PDFbin smoke checklist (builds 34–62)
 
 Everything here landed with green CI but has **never run on Windows** — the sandbox
 has no display, so rendering, dialogs and OS integration are unverified until run by
@@ -165,3 +165,9 @@ by the build that introduced them; the PR comments carry the same notes per buil
 - [ ] Preferences > General: turn "Diagnostic logging and crash reports" off, relaunch — pdfbin.log is NOT rotated or appended; turn it back on, relaunch — rotation resumes.
 - [ ] Preferences > Advanced: the log path is shown and "Open log folder" opens %APPDATA%\PDFbin\logs.
 - [ ] If the app crashes: crashinfo\pdfbincrash.txt and pdfbincrash.dmp exist; the txt names the exception + faulting module, lists loaded modules/related processes, and ends with the recent-log tail. (The build-60 WebView2 timeout crash is the live test case — send both files plus pdfbin.log.)
+
+## Build 62 — review fixes
+- [ ] Logging latency: open/close files and run commands rapidly — no UI stalls attributable to logging; pdfbin.log still receives lines promptly (Error lines are flushed immediately, the rest within ~1 s).
+- [ ] If the WebView2 timeout crash reproduces: pdfbin.log's teardown line now includes the exception code and address ("code 0x... at 0x..."), and crashinfo\pdfbincrash.txt exists — send both.
+- [ ] Debug build with the Debug MuPDF libraries removed/renamed: the build fails immediately with the clear "MuPDF libraries for Debug|x64 not found" message (not a long build ending in link errors).
+- [ ] If code signing is configured (PDFBIN_SIGN_PFX secret): the installer and PDFbin.exe show a valid publisher signature and no SmartScreen warning; without the secret they install exactly as before.

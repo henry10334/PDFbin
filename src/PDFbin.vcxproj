@@ -52,11 +52,11 @@
          all of them in platform\win32\x64\Release (names verified against MuPDF 1.28.7). -->
     <MuPdfRoot>$(SolutionDir)third_party\mupdf\</MuPdfRoot>
     <MuPdfInclude>$(MuPdfRoot)include</MuPdfInclude>
-    <!-- Use the library built for the current configuration; a Debug build of PDFbin falls back
-         to the Release library when no Debug library was built (fine in practice: PDFbin and
-         MuPDF never hand each other memory to free). -->
-    <MuPdfLibDir Condition="Exists('$(MuPdfRoot)platform\win32\$(Platform)\$(Configuration)\libmupdf.lib')">$(MuPdfRoot)platform\win32\$(Platform)\$(Configuration)\</MuPdfLibDir>
-    <MuPdfLibDir Condition="!Exists('$(MuPdfRoot)platform\win32\$(Platform)\$(Configuration)\libmupdf.lib')">$(MuPdfRoot)platform\win32\$(Platform)\Release\</MuPdfLibDir>
+    <!-- The libraries built for the CURRENT configuration only (build 62): no silent fallback
+         to the Release libraries. The CheckMuPdfLibs target at the end of this file fails the
+         build with a clear message when this configuration's MuPDF libs have not been built,
+         instead of letting a Debug PDFbin link Release MuPDF and confuse debugging. -->
+    <MuPdfLibDir>$(MuPdfRoot)platform\win32\$(Platform)\$(Configuration)\</MuPdfLibDir>
     <MuPdfLib>libmupdf.lib</MuPdfLib>
     <MuPdfLibs>libmupdf.lib;libthirdparty.lib;libharfbuzz.lib;libextract.lib;libmubarcode.lib;libzxing.lib;libpkcs7.lib;libresources.lib;libtesseract.lib;libleptonica.lib;libcrypto.lib</MuPdfLibs>
   </PropertyGroup>
@@ -92,8 +92,8 @@
     <Link>
       <SubSystem>Windows</SubSystem>
       <GenerateDebugInformation>true</GenerateDebugInformation>
-      <!-- $(MuPdfLibDir): the libraries built for our configuration (or Release as the
-           fallback, see UserMacros). The Release folder is always searched as well because
+      <!-- $(MuPdfLibDir): the libraries built for our configuration (build 62: no fallback -
+           see the CheckMuPdfLibs target). The Release folder is always searched as well because
            MuPDF's solution pins its libresources project (embedded fonts/ICC) to Release|x64,
            so libresources.lib is only ever produced there. -->
       <AdditionalLibraryDirectories>$(MuPdfLibDir);$(MuPdfRoot)platform\win32\$(Platform)\Release\;$(MuPdfRoot)thirdparty\openssl\lib\;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
@@ -237,5 +237,13 @@
     <None Include="..\docs\UI_SPEC.md" />
     <None Include="..\tools\fetch_icons.py" />
   </ItemGroup>
+  <!-- Build 62: fail loudly (and immediately) when this configuration's MuPDF libraries have
+       not been built, instead of silently linking another configuration's. Build
+       third_party\mupdf\platform\win32\mupdf.sln (libmupdf target) for $(Configuration) first.
+       libresources.lib is exempt: MuPDF's solution pins that project to Release|x64. -->
+  <Target Name="CheckMuPdfLibs" BeforeTargets="ClCompile">
+    <Error Condition="!Exists('$(MuPdfLibDir)libmupdf.lib')"
+           Text="MuPDF libraries for $(Configuration)|$(Platform) not found in '$(MuPdfLibDir)'. Build third_party\mupdf\platform\win32\mupdf.sln (libmupdf target, $(Configuration)|$(Platform)) first - PDFbin no longer falls back to another configuration's libraries." />
+  </Target>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
 </Project>

@@ -660,7 +660,16 @@ void SafeControllerClose(ICoreWebView2Controller* controller)
     __try {
         controller->Close();
     } __except (EXCEPTION_EXECUTE_HANDLER) {
-        logLiteral(L"WebView2 controller Close() raised during teardown (ignored)");
+        // POD-only reporting (build 62): name the exception code and fault address so the
+        // log shows WHICH failure was swallowed. (Build 61's crash handler cannot see
+        // SEH-swallowed raises.) A formatted std::wstring debugLog() temporary is exactly
+        // what C2712 forbids in this frame, hence the fixed buffer + logLiteral.
+        wchar_t buf[256] = {};
+        const EXCEPTION_POINTERS* ep = GetExceptionInformation();
+        swprintf_s(buf, L"WebView2 controller Close() raised during teardown (ignored): code 0x%08lX at %p",
+                   GetExceptionCode(),
+                   ep && ep->ExceptionRecord ? ep->ExceptionRecord->ExceptionAddress : nullptr);
+        logLiteral(buf);
     }
 }
 

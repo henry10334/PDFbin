@@ -3,6 +3,41 @@
 All notable changes to PDFbin, newest first. Every change to the source tree bumps the build
 number in `src/version.h` and adds an entry here (see `docs/VERSIONING.md`).
 
+## 1.0.0 (build 62) - 2026-12-30
+
+### Repository-review fixes
+From the build-61 code review; behavior changes are deliberately small:
+
+- **Crash handler:** `uninstall()` now restores the previous unhandled-exception
+  filter only if ours is still installed, so it can no longer clobber another
+  component's filter chained after PDFbin's.
+- **Diagnostic log flush policy:** writes are buffered and flushed on Error
+  lines, at most once a second, every 256 KiB, and at close/shutdown - instead
+  of a synchronous `FlushFileBuffers` on every line from UI-thread log calls.
+  Crash reports are unaffected (they use the ring buffer).
+- **WebView2:** a `controller Close()` that raises during teardown now logs the
+  SEH exception code and fault address (build 61's crash handler cannot see
+  SEH-swallowed raises). The timeout/reset root-cause fix itself still waits
+  for a build-61 `crashinfo` dump from the field.
+- **Builds:** a Debug build now fails immediately with a clear message when the
+  Debug MuPDF libraries are missing, instead of silently linking the Release
+  ones (`CheckMuPdfLibs` target in `src/PDFbin.vcxproj`).
+- **CI:** new Linux `hostcheck` job runs the host syntax/type gate (shell, core
+  and now engine TUs against the Win32 stub + vendored MuPDF headers) on every
+  push/PR; a version-consistency step fails the build when `PDFbin.exe`
+  FileVersion and the installer name drift apart (`version.h` vs
+  `PDFbin.iss`); optional code signing runs when the `PDFBIN_SIGN_PFX` secret
+  is configured (unsigned otherwise); runner pinned to `windows-2025`,
+  `actions/cache` v5.
+- **Docs/repo:** README status refreshed (it still described build 2);
+  `.gitignore` covers the `settings.ini`/`history.ini` a local run writes
+  beside the exe.
+
+Still open from the review: engine *runtime* tests (a fixture harness linking
+the real MuPDF libraries in CI - the hostcheck now at least type-checks the
+engine TUs), splitting the 7,915-line `shell_cmds.cpp`, `/WX` warning policy,
+and un-vendoring MuPDF.
+
 ## 1.0.0 (build 61) - 2026-12-30
 
 ### App-wide diagnostic logging + crash reports (Preferences toggle)

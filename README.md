@@ -7,8 +7,7 @@ Visual Studio 2026. The PDF engine is [MuPDF](https://github.com/ArtifexSoftware
 `docs/PORTING_LEDGER.md` for what has been ported so far and `docs/FEATURE_MATRIX.md` for every
 pdfcraft feature and the milestone PDFbin gives it.
 
-**Current version: 1.0.0, build 2.** Status: *M1 - the pdfcraft shell, first compile.* The
-whole interface is now the pdfcraft layout (`docs/UI_SPEC.md` is the contract): custom
+**Current version: 1.0.0, build 62.** The whole interface is the pdfcraft layout (`docs/UI_SPEC.md` is the contract): custom
 title bar with tab strip and caption buttons, menu bar (File / Edit / Pages / View / Sign /
 Window / Help), the All-tools pane with the 48x400 tool palette and 52 pt rail, the Home
 view, the right panel set (Comments, Bookmarks, Page thumbnails, Form fields, Layers,
@@ -17,17 +16,17 @@ page/zoom/display controls, the find bar, the command palette (Ctrl+K), toasts, 
 and Preferences dialogs, light and dark themes. It opens PDFs through MuPDF, renders pages
 into a Direct2D canvas with continuous and two-up display modes, bookmarks, thumbnails,
 layers, attachments, form fields, annotations and text search, and it is drawn on a single
-immediate-mode Direct2D canvas. **This build has not been compiled with MSVC yet** - it was
-only syntax-checked on Linux with a Win32 header stub; the first Visual Studio build is the
-next step and its error list will drive build 3. The editing tools themselves (organize,
-annotate, fill forms, redact, sign, edit text) open their pdfcraft panels but are not
-implemented yet; the ledger says what comes next.
+immediate-mode Direct2D canvas. The editing tools (organize, annotate, fill forms, redact,
+sign, edit text) are implemented; `docs/PORTING_LEDGER.md` records what came from pdfcraft.
+Every push is built and tested by GitHub Actions (MSVC build, core tests, and a Linux host
+syntax check) - see `docs/BUILDING_VS2026.md` to build locally, and `CHANGELOG.md` for what
+changed in each build.
 
 ## Requirements
 
 - Windows 11, Visual Studio 2026 with the **Desktop development with C++** workload
   (MSVC, Windows 11 SDK, C++20).
-- Git (to fetch MuPDF's sources with its submodules).
+- Git (only to clone the repository; the MuPDF 1.29.0 sources are vendored in `third_party\mupdf`).
 - Nothing else: no CMake, no vcpkg, no package manager.
 
 ## Getting MuPDF (once)

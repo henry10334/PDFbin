@@ -17,6 +17,8 @@ HANDLE g_file = INVALID_HANDLE_VALUE;
 bool g_rotated = false;
 bool g_capped = false;
 ULONGLONG g_fileBytes = 0;
+ULONGLONG g_lastFlushTick = 0;   // GetTickCount64 of the last FlushFileBuffers
+size_t g_sinceFlush = 0;         // bytes written since that flush
 std::atomic<bool> g_initialized{false};
 std::atomic<bool> g_fileEnabled{false};
 std::atomic<bool> g_reduced{false};
@@ -103,17 +105,34 @@ void ringPushLocked(const std::wstring& line)
         ++g_recentCount;
 }
 
-void rawWriteLocked(const std::string& bytes)
+void flushLocked()
+{
+    if (g_file == INVALID_HANDLE_VALUE)
+        return;
+    FlushFileBuffers(g_file);
+    g_sinceFlush = 0;
+    g_lastFlushTick = GetTickCount64();
+}
+
+// Build 62 flush policy: writes sit in the OS cache and are flushed on Error
+// lines, at most once a second, every 256 KiB, and at close/shutdown. (Build 61
+// flushed per line, putting a synchronous write on every UI-thread log call;
+// crash fidelity does not need it - the ring buffer feeds crash reports.)
+void rawWriteLocked(const std::string& bytes, bool forceFlush)
 {
     if (g_file == INVALID_HANDLE_VALUE || bytes.empty())
         return;
     DWORD written = 0;
-    if (WriteFile(g_file, bytes.data(), static_cast<DWORD>(bytes.size()), &written, nullptr) && written > 0)
+    if (WriteFile(g_file, bytes.data(), static_cast<DWORD>(bytes.size()), &written, nullptr) && written > 0) {
         g_fileBytes += written;
-    FlushFileBuffers(g_file);
+        g_sinceFlush += written;
+    }
+    if (forceFlush || g_sinceFlush >= 256 * 1024 ||
+        (g_sinceFlush > 0 && GetTickCount64() - g_lastFlushTick >= 1000))
+        flushLocked();
 }
 
-void writeLineToFileLocked(const std::wstring& line)
+void writeLineToFileLocked(const std::wstring& line, bool forceFlush)
 {
     if (!g_fileEnabled.load(std::memory_order_relaxed) || g_file == INVALID_HANDLE_VALUE || g_capped)
         return;
@@ -125,18 +144,18 @@ void writeLineToFileLocked(const std::wstring& line)
         // debugger keep recording, so a crash report still shows the tail).
         std::string note;
         if (wideToUtf8(L"--- log size cap (16 MiB) reached; further lines are kept in memory only ---\r\n", note))
-            rawWriteLocked(note);
+            rawWriteLocked(note, true);
         g_capped = true;
         return;
     }
-    rawWriteLocked(bytes);
+    rawWriteLocked(bytes, forceFlush);
 }
 
 void flushRingLocked()
 {
     const size_t oldest = g_recentCount < kRecentLineCount ? 0 : g_recentHead;
     for (size_t i = 0; i < g_recentCount; ++i)
-        writeLineToFileLocked(g_recent[(oldest + i) % kRecentLineCount]);
+        writeLineToFileLocked(g_recent[(oldest + i) % kRecentLineCount], false);
 }
 
 bool openLocked()
@@ -162,6 +181,8 @@ bool openLocked()
     LARGE_INTEGER size{};
     g_fileBytes = (GetFileSizeEx(g_file, &size) && size.QuadPart > 0) ? static_cast<ULONGLONG>(size.QuadPart) : 0;
     g_capped = g_fileBytes >= kMaxLogFileBytes;
+    g_sinceFlush = 0;
+    g_lastFlushTick = GetTickCount64();
     return true;
 }
 
@@ -173,6 +194,7 @@ void closeLocked()
         g_file = INVALID_HANDLE_VALUE;
     }
     g_fileBytes = 0;
+    g_sinceFlush = 0;
 }
 
 void setEnabledLocked(bool enabled)
@@ -183,7 +205,7 @@ void setEnabledLocked(bool enabled)
         if (g_file != INVALID_HANDLE_VALUE) {
             std::string note;
             if (wideToUtf8(formatLine(Level::Info, L"app", L"diagnostic logging disabled by user") + L"\r\n", note))
-                rawWriteLocked(note);
+                rawWriteLocked(note, false);   // closeLocked() flushes right below
         }
         closeLocked();
         g_fileEnabled.store(false, std::memory_order_relaxed);
@@ -241,8 +263,10 @@ void initialize(bool enabled)
         g_initialized.store(true, std::memory_order_relaxed);
         if (enabled) {
             g_fileEnabled.store(true, std::memory_order_relaxed);
-            if (openLocked())
+            if (openLocked()) {
                 flushRingLocked();   // everything buffered during early start-up
+                flushLocked();       // ...and onto disk right away
+            }
         } else {
             // The user turned logging off in a previous run: this run's early
             // lines must not materialise later, so the buffer is discarded.
@@ -301,7 +325,7 @@ void write(Level level, const wchar_t* category, const std::wstring& message)
         std::lock_guard<std::mutex> lock(g_mutex);
         ringPushLocked(line);
         if (g_initialized.load(std::memory_order_relaxed))
-            writeLineToFileLocked(line);
+            writeLineToFileLocked(line, level == Level::Error);
     } catch (...) {
         // Logging must never break the app.
     }

@@ -777,7 +777,6 @@ void Shell::drawPageArea()
         m_selMenuVisible = false;
         return;
     }
-    const int count = tab->document->pageCount();
     const float areaH = Ui::height(m_pageArea);
     // The layout at the view's fit or zoom (view.rs `Geometry::build`).
     rebuildLayout(*tab);

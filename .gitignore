@@ -16,3 +16,8 @@ ipch/
 # OpenSSL headers + libcrypto.lib installed by CI (or a local OpenSSL build) for
 # libpkcs7 - build products in third_party\mupdf\thirdparty\openssl, never committed.
 third_party/mupdf/thirdparty/openssl/
+
+# Runtime files a local (portable-mode) run writes beside the exe - personal
+# settings/history must never be committed (build 62).
+settings.ini
+history.ini

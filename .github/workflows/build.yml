@@ -31,7 +31,7 @@ concurrency:
 
 jobs:
   build:
-    runs-on: windows-latest
+    runs-on: windows-2025   # pinned (build 62): 'latest' drifting under us broke builds before
     timeout-minutes: 120
     env:
       CONFIGURATION: Release
@@ -76,7 +76,7 @@ jobs:
       # alignment, so a runner VS change (v143 <-> v145) also changes the key and rebuilds.
       - name: Cache MuPDF libraries
         id: mupdf-cache
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: |
             third_party/mupdf/platform/win32/x64/Release
@@ -224,6 +224,54 @@ jobs:
           }
           Get-ChildItem build\installer\*.exe | Select-Object Name, Length
 
+      - name: Check exe/installer version consistency
+        shell: pwsh
+        run: |
+          # src\version.h drives PDFbin.exe's FileVersion (via PDFbin.rc); installer\PDFbin.iss
+          # (MyBuild) drives the installer file name and therefore the release tag. They must
+          # agree - bump both together (build 62).
+          $exe = Get-Item 'build\x64\Release\PDFbin.exe' -ErrorAction SilentlyContinue
+          if (-not $exe) { $exe = Get-ChildItem -Recurse -Filter PDFbin.exe build\x64 | Select-Object -First 1 }
+          if (-not $exe) { throw "PDFbin.exe not found under build\x64 - the version check cannot run." }
+          $fileVer = $exe.VersionInfo.FileVersion
+          $inst = Get-ChildItem 'build\installer\PDFbin-Setup-*.exe' | Select-Object -First 1
+          if (-not $inst) { throw "Installer exe not found in build\installer - the version check cannot run." }
+          $instVer = $inst.BaseName -replace '^PDFbin-Setup-', ''
+          if ($fileVer -ne $instVer) {
+            throw "Version drift: PDFbin.exe FileVersion '$fileVer' != installer version '$instVer'. Bump src\version.h and installer\PDFbin.iss (MyBuild) together."
+          }
+          Write-Host "Version check ok: exe FileVersion $fileVer == installer $instVer"
+
+      - name: Sign exe and installer (only when a certificate secret is configured)
+        shell: pwsh
+        env:
+          PDFBIN_SIGN_PFX: ${{ secrets.PDFBIN_SIGN_PFX }}
+          PDFBIN_SIGN_PASSWORD: ${{ secrets.PDFBIN_SIGN_PASSWORD }}
+        run: |
+          # Optional (build 62): with no PDFBIN_SIGN_PFX secret (base64 .pfx) the build stays
+          # unsigned, exactly as before. Configure PDFBIN_SIGN_PFX + PDFBIN_SIGN_PASSWORD to sign.
+          if (-not $env:PDFBIN_SIGN_PFX) {
+            Write-Host "No PDFBIN_SIGN_PFX secret configured - skipping code signing."
+            exit 0
+          }
+          $pfx = Join-Path $env:RUNNER_TEMP 'pdfbin-sign.pfx'
+          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:PDFBIN_SIGN_PFX))
+          try {
+            $signTool = Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe' |
+              Sort-Object FullName -Descending | Select-Object -First 1
+            if (-not $signTool) { throw "signtool.exe not found on this runner." }
+            $targets = @((Get-Item 'build\x64\Release\PDFbin.exe').FullName) +
+              (Get-ChildItem 'build\installer\PDFbin-Setup-*.exe').FullName
+            foreach ($t in $targets) {
+              & $signTool.FullName sign /fd SHA256 /f $pfx /p $env:PDFBIN_SIGN_PASSWORD `
+                /tr http://timestamp.digicert.com /td SHA256 $t
+              if ($LASTEXITCODE -ne 0) { throw "signtool failed for $t (exit $LASTEXITCODE)." }
+              Write-Host "Signed $t"
+            }
+          } finally {
+            Remove-Item $pfx -Force -ErrorAction SilentlyContinue
+          }
+
       - name: Upload installer artifact
         uses: actions/upload-artifact@v7
         with:
@@ -278,3 +326,14 @@ jobs:
         with:
           files: build/installer/*.exe
           generate_release_notes: true
+
+  # Build 62: the Linux host syntax/type gate (tools/hostcheck) now runs on every
+  # push/PR - shell, core AND engine TUs against the Win32 stub + vendored MuPDF
+  # headers. Minutes-cheap next to the Windows pipeline; check.sh exits non-zero
+  # on any failed TU, duplicate symbol, or unexpected unresolved reference.
+  hostcheck:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Host syntax/type check
+        run: bash tools/hostcheck/check.sh

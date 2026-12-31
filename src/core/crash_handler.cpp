@@ -716,7 +716,11 @@ void install()
 void uninstall()
 {
     InterlockedExchange(&g_enabled, 0);   // late crashes on the way out take the stock path
-    SetUnhandledExceptionFilter(g_prevFilter);
+    // Restore the previous filter only if ours is still installed (build 62): another
+    // component may have chained its own filter after us, and clobbering it here would
+    // silently eat their crash reports.
+    if (GetUnhandledExceptionFilter() == &unhandledHandler)
+        SetUnhandledExceptionFilter(g_prevFilter);
     g_prevFilter = nullptr;
     if (g_vectored) {
         RemoveVectoredExceptionHandler(g_vectored);

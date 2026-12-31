@@ -20,11 +20,11 @@ for f in $TUS; do
   [ "$w" != "0" ] && { echo "  $f warnings: $w"; grep "warning" "$OUT/$n.log" | grep -v "missing-field-initializers\|hostcheck/win" | head -3; }
 done
 echo "compiled ok=$ok fail=$fail"
-# Engine write half: needs the real MuPDF headers (not in this repository). Pass MUPDF_INCLUDE
-# (or leave the default from a local light build under ~/.cache/mupdf-git); without it the
-# engine TUs are skipped, which is fine on a machine without MuPDF.
+# Engine write half: needs the real MuPDF headers. They are vendored in-tree
+# (third_party/mupdf/include), which is the default (build 62); MUPDF_INCLUDE
+# overrides for a standalone MuPDF checkout. Without headers the engine TUs skip.
 ENG="document save edit create pages_import dedupe labels extract outline_edit xmp attachments review redact_sign edit_content export"
-MUPDF="${MUPDF_INCLUDE:-/home/user/.cache/mupdf-git/include}"
+MUPDF="${MUPDF_INCLUDE:-$ROOT/third_party/mupdf/include}"
 if [ -d "$MUPDF" ]; then
   eok=0; efail=0
   for f in $ENG; do
@@ -47,10 +47,11 @@ echo "strong duplicate symbols: $d"
 # unresolved pdfbin:: references.  engine/document.cpp needs the real MuPDF headers and is not in
 # the set, so pdfbin::Document::*, pdfbin::mupdf::* and pdfbin::applyEngineOptions are expected.
 # core/crash_handler.cpp is likewise not in the host set (DbgHelp/TlHelp32 only exist on Windows),
-# so pdfbin::crash::* references from main/shell are expected too.
+# so pdfbin::crash::* references from main/shell are expected too.  src/webview2.cpp is not in the
+# host set either (real COM only), so pdfbin::wv::* references are expected too (build 62).
 nm -u "${objs[@]}" | awk '{print $2}' | grep "^_ZN6pdfbin" | sort -u > "$OUT/undef.txt"
 nm --defined-only "${objs[@]}" | awk '{print $3}' | grep "^_ZN6pdfbin" | sort -u > "$OUT/def.txt"
-other=$(comm -23 "$OUT/undef.txt" "$OUT/def.txt" | c++filt | grep -vc "pdfbin::Document::\|pdfbin::mupdf::\|pdfbin::applyEngineOptions\|pdfbin::crash::")
+other=$(comm -23 "$OUT/undef.txt" "$OUT/def.txt" | c++filt | grep -vc "pdfbin::Document::\|pdfbin::mupdf::\|pdfbin::applyEngineOptions\|pdfbin::crash::\|pdfbin::wv::")
 echo "unresolved non-engine pdfbin:: refs: $other"
-[ "$other" != "0" ] && comm -23 "$OUT/undef.txt" "$OUT/def.txt" | c++filt | grep -v "pdfbin::Document::\|pdfbin::mupdf::\|pdfbin::applyEngineOptions\|pdfbin::crash::" | head -20
+[ "$other" != "0" ] && comm -23 "$OUT/undef.txt" "$OUT/def.txt" | c++filt | grep -v "pdfbin::Document::\|pdfbin::mupdf::\|pdfbin::applyEngineOptions\|pdfbin::crash::\|pdfbin::wv::" | head -20
 exit $((fail + d + other))
