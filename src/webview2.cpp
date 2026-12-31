@@ -213,6 +213,8 @@ constexpr const wchar_t* kBrowserArguments =
 
 EnvState g_envState = EnvState::NotStarted;
 ICoreWebView2Environment* g_env = nullptr;   // owned (AddRef'd on arrival)
+std::vector<ICoreWebView2Environment*> g_envRetired;   // reset envs held until live popups drain (build 63)
+int g_livePopups = 0;                                  // popups created but not yet torn down (build 63)
 std::vector<HWND> g_pending;                 // views waiting for the environment
 int g_envAttempts = 0;
 ULONGLONG g_envFailedAt = 0;
@@ -298,15 +300,32 @@ void RemovePendingView(HWND hwnd)
     }
 }
 
+// Build 63: a retired environment is released only once no live popup remains.
+// Releasing it earlier destroys the controllers created from it (EBWebView does
+// not keep the environment alive from the client side), and the deferred-destroy
+// teardown then calls Close()/Release() on freed objects - the build-62 field
+// crash (AV reading a clobbered controller vtable in popupProc's WM_DESTROY).
+void ReleaseRetiredEnvironmentsIfDrained()
+{
+    if (g_livePopups > 0 || g_envRetired.empty())
+        return;
+    const size_t count = g_envRetired.size();
+    for (ICoreWebView2Environment* env : g_envRetired)
+        env->Release();
+    g_envRetired.clear();
+    debugLog(L"WebView2 retired environment(s) released (" + std::to_wstring(count) + L")");
+}
+
 void ResetEnvironment(const wchar_t* why)
 {
     if (g_env) {
-        g_env->Release();
+        g_envRetired.push_back(g_env);   // retire, don't release under live controllers
         g_env = nullptr;
     }
     g_envState = EnvState::NotStarted;
     g_envAttempts = 0;
     debugLog(L"WebView2 shared environment reset (" + std::wstring(why) + L")");
+    ReleaseRetiredEnvironmentsIfDrained();
 }
 
 // Build 59: abandon the current profile folder (and the shared environment
@@ -681,6 +700,22 @@ void SafeControllerClose(ICoreWebView2Controller* controller)
     }
 }
 
+// SEH-guarded Release() (build 63): same rationale as SafeControllerClose - a
+// controller/web object EBWebView has already torn down (clobbered vtable) must
+// not fault the whole app during teardown. The build-62 field crash was exactly
+// this: Close() raised (caught), then the unguarded controller Release() read a
+// destroyed vtable and took the process down. Own function for the __try (C2712).
+void SafeComRelease(IUnknown* unknown)
+{
+    if (!unknown)
+        return;
+    __try {
+        unknown->Release();
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        logLiteral(L"WebView2 Release() raised during teardown (ignored)");
+    }
+}
+
 LRESULT CALLBACK popupProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
 {
     if (msg == WM_CREATE) {
@@ -743,9 +778,12 @@ LRESULT CALLBACK popupProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
             // from inside WM_PAINT or a WebView2 callback frame.
             if (p->controller)
                 SafeControllerClose(p->controller);
-            if (p->web) { p->web->Release(); p->web = nullptr; }
-            if (p->controller) { p->controller->Release(); p->controller = nullptr; }
+            // SEH-guarded (build 63): never let a dead EBWebView object fault teardown.
+            if (p->web) { SafeComRelease(p->web); p->web = nullptr; }
+            if (p->controller) { SafeComRelease(p->controller); p->controller = nullptr; }
             delete p;
+            --g_livePopups;   // balanced in showEmbedded (build 63)
+            ReleaseRetiredEnvironmentsIfDrained();
         }
         return 0;
     default:
@@ -906,6 +944,7 @@ HWND showEmbedded(HINSTANCE inst, HWND parent, int x, int y, int w, int h, const
         delete p;
         return nullptr;
     }
+    ++g_livePopups;   // from here the window exists: WM_DESTROY will balance this (build 63)
     if (g_envState == EnvState::Ready && g_env) {
         CreateControllerFor(hwnd);
         return hwnd;

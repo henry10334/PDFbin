@@ -1,4 +1,4 @@
-# PDFbin smoke checklist (builds 34–62)
+# PDFbin smoke checklist (builds 34–63)
 
 Everything here landed with green CI but has **never run on Windows** — the sandbox
 has no display, so rendering, dialogs and OS integration are unverified until run by
@@ -171,3 +171,9 @@ by the build that introduced them; the PR comments carry the same notes per buil
 - [ ] If the WebView2 timeout crash reproduces: pdfbin.log's teardown line now includes the exception code and address ("code 0x... at 0x..."), and crashinfo\pdfbincrash.txt exists — send both.
 - [ ] Debug build with the Debug MuPDF libraries removed/renamed: the build fails immediately with the clear "MuPDF libraries for Debug|x64 not found" message (not a long build ending in link errors).
 - [ ] If code signing is configured (PDFBIN_SIGN_PFX secret): the installer and PDFbin.exe show a valid publisher signature and no SmartScreen warning; without the secret they install exactly as before.
+
+## Build 63 — WebView2 timeout teardown fix
+- [ ] The old crash path: open the AI panel and let a navigation hang past the 15 s timeout (or open/close the panel repeatedly). The app must NOT crash: the fallback panel appears, and pdfbin.log shows timeout -> rotation -> teardown -> "retired environment(s) released".
+- [ ] After a timeout, reopening the AI panel works on the fresh profile folder and the navigation completes this time.
+- [ ] Log lines show complete prefixes again ([tid=NNNN] in full, [webview2-loader] not truncated).
+- [ ] If it still crashes: send the new crashinfo files + pdfbin.log - the fault will be a different one and will say why.

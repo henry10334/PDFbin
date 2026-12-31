@@ -89,8 +89,8 @@ std::wstring formatLine(Level level, const wchar_t* category, const std::wstring
 {
     SYSTEMTIME st{};
     GetLocalTime(&st);
-    wchar_t stamp[48] = {};
-    swprintf(stamp, 48, L"[%04d-%02d-%02d %02d:%02d:%02d.%03d] [%-5s] [%s] [tid=%lu] ",
+    wchar_t stamp[128] = {};   // build 63: 48 truncated long categories/tids mid-prefix (field logs)
+    swprintf(stamp, 128, L"[%04d-%02d-%02d %02d:%02d:%02d.%03d] [%-5s] [%s] [tid=%lu] ",
              st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond, st.wMilliseconds,
              levelName(level), category && category[0] ? category : L"app",
              static_cast<unsigned long>(GetCurrentThreadId()));

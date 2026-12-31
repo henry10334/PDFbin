@@ -3,6 +3,35 @@
 All notable changes to PDFbin, newest first. Every change to the source tree bumps the build
 number in `src/version.h` and adds an entry here (see `docs/VERSIONING.md`).
 
+## 1.0.0 (build 63) - 2026-12-31
+
+### Fix for the WebView2 timeout crash (from the build-62 field dump)
+Two consecutive build-62 runs crashed identically; the crashinfo dump
+(pdfbincrash.txt/.dmp) plus pdfbin.log pin the cause in our own teardown:
+
+- On navigation timeout, `RotateUserDataFolder -> ResetEnvironment` released
+  the shared WebView2 environment while the timed-out popup's controller was
+  still live. EBWebView destroyed that controller object; the deferred
+  teardown then called `Close()` on the dead object (AV, caught+logged) and
+  `controller->Release()` read its clobbered vtable (fatal AV in popupProc's
+  WM_DESTROY - confirmed by disassembling the faulting instruction in the
+  minidump: `call [rax+0x10]` with the vtable pointer already overwritten).
+- Fix: `ResetEnvironment` now *retires* the environment and releases it only
+  once the last live popup has been torn down, so controllers always outlive
+  their environment.
+- Hardening: the WM_DESTROY `Release()` calls are now SEH-guarded
+  (`SafeComRelease`), so a dead EBWebView object can never take the app down
+  during teardown again.
+- `app_log`: widened the timestamp-prefix buffer (48 -> 128 wchars); long
+  categories/thread ids were being truncated mid-prefix in every log line
+  (visible in field logs as `[tid=62...` / `[webview2-loaloader:`).
+
+The wedged orphaned browser process that made the navigation hang is
+unchanged - rotation still routes the next view to a fresh profile folder,
+and with the environment now outliving its controllers the teardown survives
+the wedge. If a run still crashes, the new crashinfo will show a different
+fault - send it plus pdfbin.log.
+
 ## 1.0.0 (build 62) - 2026-12-30
 
 ### Repository-review fixes
