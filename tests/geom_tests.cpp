@@ -18,7 +18,8 @@ int runTextPageTests();       // tests/text_page_tests.cpp: text::PageText (pdfc
 int runPageLayoutTests();     // tests/page_layout_tests.cpp: layout::* (craft-libs layout.rs / view.rs)
 int runFindMatchesTests();    // tests/find_matches_tests.cpp: find::FindMatches (craft-libs find/matches.rs)
 int runPlaceTests();          // tests/place_tests.cpp: geom::place (craft-libs behavior/overlay.rs)
-int runFieldEditTests();      // tests/field_edit_tests.cpp: text::FieldEdit (craft-libs text_adapter.rs / intent.rs)
+int runFieldEditTests();
+int runSvgTests();           // tests/svg_tests.cpp: ui::svg icon parsing (all embedded icons)      // tests/field_edit_tests.cpp: text::FieldEdit (craft-libs text_adapter.rs / intent.rs)
 
 namespace {
 
@@ -294,6 +295,7 @@ int main()
     g_failures += runFindMatchesTests();
     g_failures += runPlaceTests();
     g_failures += runFieldEditTests();
+    g_failures += runSvgTests();
     std::puts("find_matches_tests: all checks passed");
 
     if (g_failures) {

@@ -14,10 +14,13 @@ int clampInt(int value, int low, int high, int fallback) noexcept
 void AppSettings::load(const Settings& store)
 {
     const AppSettings d;
-    theme = clampInt(store.integer("Appearance", "Theme", d.theme), 0, 2, d.theme);
+    theme = clampInt(store.integer("Appearance", "Theme", d.theme), 0, 3, d.theme);
+    accent = clampInt(store.integer("Appearance", "Accent", d.accent), 0, 5, d.accent);
     railOnRight = store.flag("Appearance", "RailOnRight", d.railOnRight);
 
     openInNewTab = store.flag("General", "OpenInNewTab", d.openInNewTab);
+    crashRecovery = store.flag("General", "CrashRecovery", d.crashRecovery);
+    diagnosticLogging = store.flag("General", "DiagnosticLogging", d.diagnosticLogging);
     rememberWindow = store.flag("General", "RememberWindow", d.rememberWindow);
     defaultPdfHandler = store.flag("General", "DefaultPdfHandler", d.defaultPdfHandler);
 
@@ -41,9 +44,12 @@ void AppSettings::load(const Settings& store)
     colourManagement = store.flag("Rendering", "ColourManagement", d.colourManagement);
     renderScale = clampInt(store.integer("Rendering", "RenderScale", d.renderScale), 100, 200, d.renderScale);
     nightMode = store.flag("Rendering", "NightMode", d.nightMode);
+    pageTransitions = store.flag("Rendering", "PageTransitions", d.pageTransitions);
     cacheMiB = clampInt(store.integer("Rendering", "CacheMiB", d.cacheMiB), 128, 1024, d.cacheMiB);
 
     toolsPane = store.flag("Workspace", "ToolsPane", d.toolsPane);
+
+    ocrDictionary = store.text("Ocr", "Dictionary", d.ocrDictionary);
 
     windowX = store.integer("Window", "X", d.windowX);
     windowY = store.integer("Window", "Y", d.windowY);
@@ -55,9 +61,12 @@ void AppSettings::load(const Settings& store)
 void AppSettings::save(Settings& store) const
 {
     store.setInteger("Appearance", "Theme", theme);
+    store.setInteger("Appearance", "Accent", accent);
     store.setFlag("Appearance", "RailOnRight", railOnRight);
 
     store.setFlag("General", "OpenInNewTab", openInNewTab);
+    store.setFlag("General", "CrashRecovery", crashRecovery);
+    store.setFlag("General", "DiagnosticLogging", diagnosticLogging);
     store.setFlag("General", "RememberWindow", rememberWindow);
     store.setFlag("General", "DefaultPdfHandler", defaultPdfHandler);
 
@@ -76,9 +85,12 @@ void AppSettings::save(Settings& store) const
     store.setFlag("Rendering", "ColourManagement", colourManagement);
     store.setInteger("Rendering", "RenderScale", renderScale);
     store.setFlag("Rendering", "NightMode", nightMode);
+    store.setFlag("Rendering", "PageTransitions", pageTransitions);
     store.setInteger("Rendering", "CacheMiB", cacheMiB);
 
     store.setFlag("Workspace", "ToolsPane", toolsPane);
+
+    store.setText("Ocr", "Dictionary", ocrDictionary);
 
     store.setInteger("Window", "X", windowX);
     store.setInteger("Window", "Y", windowY);

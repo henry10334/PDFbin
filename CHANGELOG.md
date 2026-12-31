@@ -3,6 +3,1002 @@
 All notable changes to PDFbin, newest first. Every change to the source tree bumps the build
 number in `src/version.h` and adds an entry here (see `docs/VERSIONING.md`).
 
+## 1.0.0 (build 65) - 2026-12-31
+
+### Diagnostic build: why WebView2 navigations never complete in the field
+Build 64 stopped crashing, but the in-app search view still never showed a page:
+every navigation hit the 15 s timeout, across four fresh profile folders and two
+runs. The build-64 field evidence narrows it to Chromium never completing *or*
+failing a load (`Network Persistent State` has no recorded servers; no Google
+visit in History) - our handler logs both outcomes and neither ever appeared.
+This is a diagnostic build to localize the stall; behavior changes are temporary
+and marked `BUILD 65 DIAGNOSTIC` in the source:
+
+- **Test-URL ladder:** successive AI-panel opens (new views only) load
+  `https://example.com/`, then `https://www.google.com/`, then the real search
+  URL. example.com hanging means a machine/network-wide WebView2 stall;
+  example.com + homepage loading but search hanging means Google-search-specific.
+- **Search URLs swapped to DuckDuckGo** (`https://start.duckduckgo.com/?q=...`)
+  for both AI and web modes (the Google `search?udm=50` / `search?q=` URLs are
+  retired until the diagnosis concludes; the toggle is inert meanwhile).
+- **Navigation logging:** `NavigationStarting` (incl. redirect hops), plus
+  completion/failure lines now carry duration and the final `Source`; at timeout
+  the current `Source` is logged (`about:blank` = load never started).
+- **Timeouts raised for the test:** navigation 15 s -> 60 s, shell ready-watchdog
+  45 s -> 75 s, distinguishing "very slow" from "never". Restore both (and remove
+  the ladder) once the cause is known.
+
+## 1.0.0 (build 64) - 2026-12-31
+
+### Fix for the crash after WebView2 teardown (from the build-63 field dump)
+Build 63's timeout teardown completed in the field (rotation, guarded Close/Release,
+retired-environment release all logged), but the process still died ~2 ms later with a
+synthetic `PDFBIN_SYNTHETIC` exception through ucrtbase's wide-format path. The dump's
+stack led to the fallback AI/Search panel's explanatory text:
+
+- That text was passed through `util::format` while containing the literal
+  `%APPDATA%\\PDFbin\\logs\\pdfbin.log`. The CRT parsed `%A` as a format specifier and
+  the following `%\\` as an invalid one; `_vsnwprintf_s` invoked the invalid-parameter
+  handler, which the crash recorder turned into a crash. The percents are now escaped
+  (`%%APPDATA%%`). A tree-wide scan of `util::format` / `swprintf_s` format strings found
+  no other stray-`%` sites.
+- This bug was latent: the fallback-panel path was only reached if teardown survived,
+  which builds ≤62 did not (their teardown AV came first).
+
+Crash-handler hardening: invalid-parameter reports now include the CRT expression,
+function, file and line that failed, so any future `_s` validation failure names itself
+in `pdfbincrash.txt` instead of requiring stack archaeology.
+
+## 1.0.0 (build 63) - 2026-12-31
+
+### Fix for the WebView2 timeout crash (from the build-62 field dump)
+Two consecutive build-62 runs crashed identically; the crashinfo dump
+(pdfbincrash.txt/.dmp) plus pdfbin.log pin the cause in our own teardown:
+
+- On navigation timeout, `RotateUserDataFolder -> ResetEnvironment` released
+  the shared WebView2 environment while the timed-out popup's controller was
+  still live. EBWebView destroyed that controller object; the deferred
+  teardown then called `Close()` on the dead object (AV, caught+logged) and
+  `controller->Release()` read its clobbered vtable (fatal AV in popupProc's
+  WM_DESTROY - confirmed by disassembling the faulting instruction in the
+  minidump: `call [rax+0x10]` with the vtable pointer already overwritten).
+- Fix: `ResetEnvironment` now *retires* the environment and releases it only
+  once the last live popup has been torn down, so controllers always outlive
+  their environment.
+- Hardening: the WM_DESTROY `Release()` calls are now SEH-guarded
+  (`SafeComRelease`), so a dead EBWebView object can never take the app down
+  during teardown again.
+- `app_log`: widened the timestamp-prefix buffer (48 -> 128 wchars); long
+  categories/thread ids were being truncated mid-prefix in every log line
+  (visible in field logs as `[tid=62...` / `[webview2-loaloader:`).
+
+The wedged orphaned browser process that made the navigation hang is
+unchanged - rotation still routes the next view to a fresh profile folder,
+and with the environment now outliving its controllers the teardown survives
+the wedge. If a run still crashes, the new crashinfo will show a different
+fault - send it plus pdfbin.log.
+
+## 1.0.0 (build 62) - 2026-12-30
+
+### Repository-review fixes
+From the build-61 code review; behavior changes are deliberately small:
+
+- **Crash handler:** `uninstall()` now restores the previous unhandled-exception
+  filter only if ours is still installed, so it can no longer clobber another
+  component's filter chained after PDFbin's.
+- **Diagnostic log flush policy:** writes are buffered and flushed on Error
+  lines, at most once a second, every 256 KiB, and at close/shutdown - instead
+  of a synchronous `FlushFileBuffers` on every line from UI-thread log calls.
+  Crash reports are unaffected (they use the ring buffer).
+- **WebView2:** a `controller Close()` that raises during teardown now logs the
+  SEH exception code and fault address (build 61's crash handler cannot see
+  SEH-swallowed raises). The timeout/reset root-cause fix itself still waits
+  for a build-61 `crashinfo` dump from the field.
+- **Builds:** a Debug build now fails immediately with a clear message when the
+  Debug MuPDF libraries are missing, instead of silently linking the Release
+  ones (`CheckMuPdfLibs` target in `src/PDFbin.vcxproj`).
+- **CI:** new Linux `hostcheck` job runs the host syntax/type gate (shell, core
+  and now engine TUs against the Win32 stub + vendored MuPDF headers) on every
+  push/PR; a version-consistency step fails the build when `PDFbin.exe`
+  FileVersion and the installer name drift apart (`version.h` vs
+  `PDFbin.iss`); optional code signing runs when the `PDFBIN_SIGN_PFX` secret
+  is configured (unsigned otherwise); runner pinned to `windows-2025`,
+  `actions/cache` v5.
+- **Docs/repo:** README status refreshed (it still described build 2);
+  `.gitignore` covers the `settings.ini`/`history.ini` a local run writes
+  beside the exe.
+
+Still open from the review: engine *runtime* tests (a fixture harness linking
+the real MuPDF libraries in CI - the hostcheck now at least type-checks the
+engine TUs), splitting the 7,915-line `shell_cmds.cpp`, `/WX` warning policy,
+and un-vendoring MuPDF.
+
+## 1.0.0 (build 61) - 2026-12-30
+
+### App-wide diagnostic logging + crash reports (Preferences toggle)
+The build-60 field log shows the WebView2 navigation timing out, the profile
+folder rotating, controller Close() raising - and then the whole app crashing
+seconds later with nothing recorded. This build makes the next such failure
+self-describing, following SumatraPDF's CrashHandler/Log design and
+PdfCraft's rotating desktop log:
+
+- **Session log** at `%APPDATA%\PDFbin\logs\pdfbin.log`: startup (version,
+  exe, command line, settings/history paths, recovery/session restore),
+  window lifecycle, every shell command, document open/save outcomes, print
+  requests, render errors, and the WebView2 stage lines (now category
+  `webview2` in this one file instead of a separate `webview2.log`). Lines
+  are timestamped with level/category/thread id, flushed immediately, and
+  mirrored to OutputDebugString. Each launch rotates the previous log to
+  `pdfbin.1.log` / `pdfbin.2.log` (a crashed run's log survives the next
+  start); the file stops growing at 16 MiB.
+- **Crash reports** at `%APPDATA%\PDFbin\crashinfo\pdfbincrash.txt` +
+  `pdfbincrash.dmp`: an unhandled-exception filter (plus a vectored handler
+  for heap corruption and the CRT terminate/abort/invalid-parameter/
+  out-of-memory paths) hands off to a dump thread - a thread cannot dump
+  itself usefully - which writes the exception code and faulting module +
+  stack walk, loaded modules, related running processes (other PDFbin /
+  msedgewebview2 instances - the orphaned-browser case), system and
+  graphics-driver info, the minidump (with the report as its comment
+  stream), and the last ~512 log lines kept in a ring buffer. Chained to the
+  previous filter; under a debugger the exception is left to it.
+- **Toggle:** Preferences > General > "Diagnostic logging and crash
+  reports" (default on, persisted as `General\DiagnosticLogging`). Off stops
+  log writing and crash reports immediately; Preferences > Advanced shows
+  the log path with an "Open log folder" button. The fallback panel points
+  at the new locations.
+
+This build deliberately changes no WebView2 behaviour: the timeout/Close()
+crash should now land in `crashinfo` with a faulting module and stack,
+which is what the follow-up fix needs.
+
+## 1.0.0 (build 60) - 2026-12-30
+
+### Installer downloads as a bare .exe; uninstall asks about settings/history
+- **Direct installer download:** GitHub Actions artifacts are always delivered
+  wrapped in a ZIP, so a bare installer .exe was impossible to get from a run.
+  Every branch build now also publishes a prerelease (tag `build-<version>`,
+  e.g. `build-1.0.0.60`) with the installer attached - release assets download
+  as the raw `PDFbin-Setup-<version>.exe`. Re-running the same build replaces
+  the asset in place. The portable build stays a ZIP artifact (as before);
+  `v*` tag version releases keep working unchanged.
+- **Uninstall prompt for settings.ini / history.ini:** both files are created
+  at run time next to PDFbin.exe, so the uninstaller used to leave them in the
+  install folder. If either exists, the uninstall wizard now asks Keep (the
+  default; silent uninstalls also keep) or Delete, and Delete removes both
+  before uninstalling. Upgrades never prompt - setup leaves the files alone.
+
+## 1.0.0 (build 59) - 2026-12-29
+
+### Fixed - navigation hang diagnosed from the reporter's log: rotate profile on failure/timeout, defer toggle-during-load
+The build-57/58 log from the reporter's machine finally names the stages:
+runtime detected (158.0.4370.61), environment ready in ~4 ms (i.e. attached
+instantly to an already-running browser process for the profile folder),
+controller ready (840x1067), navigation accepted - then silence: no completion
+and no failure event. A toggle click ~8 s later had its Navigate() rejected
+synchronously, and controller Close() raised an access violation during
+teardown (the build-56 crash; build 57's SEH guard caught and survived it).
+The consistent explanation is a wedged shared browser process holding the
+%APPDATA%\PDFbin\WebView2 profile (orphaned by an earlier crash): it accepts
+environment/controller creation but never progresses a navigation.
+
+- **Profile rotation on navigation failure/timeout/rejection:** the next open
+  uses a fresh per-process temp folder (new browser process) instead of
+  re-attaching to the wedged one; rotation paths are unique per attempt.
+- **15 s internal navigation timeout** (the shell's 45 s watchdog remains as
+  backstop): a load that never completes logs, rotates, and falls back fast.
+- **Toggle during load no longer destroys the view:** navigate() while a load
+  is pending queues the target; NavCompletedHandler navigates to it when the
+  current load settles. Navigate() failures now log their HRESULT.
+- Stage logging completed (navigation WebErrorStatus by name in the handler;
+  an earlier edit applying it had been lost to a parallel-edit race, as had
+  the folder rescue - both are now in and verified in the file).
+
+If the overlay still fails on build 59, the new log lines (timeout vs
+WebErrorStatus name vs Navigate HRESULT, plus whether rotation happened) will
+say exactly which of the remaining causes it is.
+
+## 1.0.0 (build 58) - 2026-12-29
+
+### Diagnostics log moved next to the WebView2 profile folder
+The build-57 log went to %TEMP%\PDFbin\webview2.log, where the reporter (reasonably)
+did not look - they checked the PDFbin app-data folder. webview2.log now lives in
+%APPDATA%\PDFbin\, right beside the WebView2 profile folder (%TEMP% remains the
+fallback when APPDATA is unavailable), and the fallback panel names the new path.
+Evidence from the profile folder itself: its Default profile was modified
+2026-12-30 04:54, i.e. environment creation does reach a running browser process
+on that machine - the failure happens at a later stage, which the log names.
+
+## 1.0.0 (build 57) - 2026-12-29
+
+### Rebuilt again - WebView2 loader is now SumatraPDF's exact mechanism (source loader); profile-folder rescue; file diagnostics
+Build 56 (Microsoft's static loader lib) still showed a blank overlay on the
+reporter's machine, then the fallback panel, then a crash on click. Build 57
+removes the remaining variables and matches SumatraPDF exactly:
+
+- **Loader from source.** src/webview2_loader.cpp replaces the vendored
+  WebView2LoaderStatic.lib: the wry/SumatraPDF technique - locate the Evergreen
+  runtime via EdgeUpdate registry (ClientState EBWebView, then pv+location) or an
+  MSIX package dependency, honoring the same WEBVIEW2_* env vars and group-policy
+  overrides as Microsoft's loader, then call
+  CreateWebViewEnvironmentWithOptionsInternal in EmbeddedBrowserWebView.dll
+  (with a one-shot retry handler). Only the SDK headers remain vendored. (For the
+  record, nothing from the NuGet zip was missing in build 56: the zip's
+  WebView2Loader.dll + .dll.lib are the dynamic-linking pair - an alternative to
+  static linking, not a requirement alongside it - the runtimes/ copies are the
+  same DLL for packaging, and lib/net462 + the winmd are the managed .NET pieces
+  a native exe never uses.)
+- **User-data folder rescue.** If environment creation exhausts its retries on
+  the profile folder (the classic cause: that folder locked by orphaned browser
+  processes from an earlier crash, or otherwise wedged), creation rotates once
+  to a fresh per-process temp folder and tries again before any view is failed.
+- **File diagnostics.** Every [PDFbin] WebView2 line is now also appended to
+  %TEMP%\PDFbin\webview2.log (DebugView still works): runtime version + client
+  DLL, folder used, HRESULT per stage, navigation WebErrorStatus by name,
+  ProcessFailed kind by name, target URL (query stripped). The fallback panel
+  mentions the file. Please send it if the overlay still misbehaves.
+- **Teardown hardening.** ICoreWebView2Controller::Close() during window
+  teardown is SEH-guarded and logged, so a wedged browser process can no
+  longer take the app down with it while the overlay closes.
+
+## 1.0.0 (build 56) - 2026-12-29
+
+### Rebuilt - WebView2 overlay mechanism (SumatraPDF pattern, static loader) + best OCR data
+The in-app web/AI search overlay was rewritten from scratch (builds 52-55 only patched
+around it): it now follows SumatraPDF's WebView2 hosting (src/gui/win/WebView.cpp),
+which is proven in production, with Microsoft's official static loader from the
+Microsoft.Web.WebView2 1.0.4443.33 NuGet package (its build\native tree) statically
+linked instead of a WebView2Loader.dll loaded by path:
+
+- **No loader DLL any more.** WebView2LoaderStatic.lib (x64) + the 1.0.4443.33 SDK
+  headers are vendored in third_party\webview2 and linked into PDFbin.exe; the
+  loader finds the Evergreen runtime itself. The installer/portable no longer ship
+  WebView2Loader.dll (upgrades clean up a leftover copy); the Evergreen
+  bootstrapper is still shipped and still runs only on runtime-less machines.
+- **One shared environment per process** with timer-based creation retry and a
+  cooldown (instead of a fresh environment per popup racing the same user-data
+  folder), browser flags via ICoreWebView2EnvironmentOptions, a hidden host window
+  shown only when the controller is ready/sized/navigated, visibility respecting
+  the parent window, bounds via NotifyParentWindowPositionChanged, ProcessFailed
+  handling (browser-process death resets the environment), real COM handler
+  lifetimes, and Close()-based teardown (SumatraPDF: Release-only leaves the
+  browser bound to the dead window and hangs exit). The shell watchdog now
+  restarts on every navigation of a reused view.
+
+### OCR - tessdata_best English data
+tools\fetch_tessdata.ps1 now downloads eng.traineddata from tessdata_best (full-size
+best-accuracy LSTM model, ~15 MB) instead of tessdata_fast (~4 MB quantized). CI now
+fetches it for every build: the installer ships it as {app}\tessdata and the portable
+artifact carries tessdata\ beside the exe, so OCR works out of the box in both
+editions (the vendored Tesseract 5.5.2 handles the LSTM-only best data natively).
+
+## 1.0.0 (build 55) - 2026-12-29
+
+### Fixed - WebView2 availability now means a runtime, not just a loader DLL
+An external diagnosis (ChatGPT) of the still-blank overlay was validated claim
+by claim against this branch. Adopted where verified:
+
+- **available() really detects the runtime** via the loader's
+  GetAvailableCoreWebView2BrowserVersionString. Previously a present
+  WebView2Loader.dll (which loads fine with NO runtime installed - the portable
+  on a clean machine) counted as "available", producing a blank overlay that
+  later fell back. Now a missing runtime goes straight to the browser panel,
+  and the detected version is logged.
+- **Diagnostics**: the [PDFbin] log line ended in a literal backslash-n (fixed
+  to CRLF); environment-creation rejections, put_Bounds/put_IsVisible results,
+  and Navigate() acceptance are now logged (and a rejected Navigate falls back
+  immediately); the loader is loaded deterministically from beside the exe
+  instead of via DLL search order.
+- **URL encoding** no longer relies on locale-dependent isalnum for UTF-8
+  bytes; the startup watchdog allowance is 45 s for slow first starts.
+
+Verified already-present on this branch (the report assumed older code):
+installer Evergreen bootstrapper with registry-gated silent install (build 31),
+WS_CLIPCHILDREN on the main window, handler-QI GUIDs and runtime registry
+paths, environment/navigation failure logging. Deliberately kept, contra the
+report: the appended browser flags (--disable-gpu, AutomationControlled off,
+native-occlusion off) - each targets a documented blank-view cause matching
+the reported symptoms, they append to (never clobber) user settings, and
+removing them now would re-test the original failing configuration before the
+runtime hypothesis is confirmed.
+
+## 1.0.0 (build 54) - 2026-12-29
+
+### Fixed - AI mode pointed at the wrong Google endpoint
+Build 36 changed AI mode from Google's AI Mode search URL
+(google.com/search?udm=50, still what main uses) to google.com/ai?q= - the AI
+product landing page, which ignores the query and can never return results for
+it. Restored search?udm=50 for AI mode (Search mode's google.com/search?q= was
+always correct). Note this fixes AI mode's destination; a view that never
+finishes loading in *either* mode is the separate startup/navigation issue
+builds 52-53 instrumented (watchdog + fallback + [PDFbin] stage logging).
+
+## 1.0.0 (build 53) - 2026-12-29
+
+### Fixed - overlay freeze/crash on close (second report; external diagnosis verified claim by claim)
+The AI/search overlay still froze then crashed on the X button, and pages still
+never finished loading. An external AI agent's diagnosis was checked against the
+code point by point; the verified defects are fixed here:
+
+- **Lost repaints (freeze)**: WM_PAINT paired render() with ValidateRect(nullptr).
+  A repaint that landed while a WebView2 call was pumping messages was re-entered,
+  skipped by the re-entrancy guard, and then validated away by the handler - gone
+  for good. WM_PAINT now brackets render() with BeginPaint/EndPaint (validates
+  only the captured region), and m_rendering resets via RAII.
+- **Blocking teardown (freeze)**: controller Close() waits for the browser
+  process; with the wedged browser behind the blank overlay that wait froze the
+  UI thread, and the loader's state after it is where the crash followed.
+  Teardown is now Release-only: the process exits on its own when its pipes
+  close, with no acknowledgement wait on our thread.
+- **Wedged input**: capture had no WM_CAPTURECHANGED fallback, so losing capture
+  mid-press (overlay destroyed under a drag) left the press state stuck. The
+  handler now drops it and repaints.
+- **Resize storm**: move() forced SWP_FRAMECHANGED and a bounds round-trip on
+  every resize/layout call. Unchanged rects are now skipped and the frame flag
+  is gone.
+- **Browser flags** (page never loads): the --disable-gpu argument is now always
+  appended (to any user value), joined by AutomationControlled-off and
+  native-occlusion calculation off - the latter stops Chromium throttling a
+  child it wrongly believes is occluded by a flip-model parent.
+
+Not adopted from that report, with reasons: a custom User-Agent (WebView2's
+default already is a genuine Edge UA, so it changes nothing identifiable);
+per-PID profile-folder retry on busy (that failure already degrades to the
+browser panel, it cannot produce a forever-blank view); composition hosting
+(the durable last resort if windowed hosting still misbehaves on a machine -
+untestable here, high regression risk).
+
+## 1.0.0 (build 52) - 2026-12-29
+
+### Fixed - web/AI overlay blank white: make the view self-diagnosing
+The overlay could sit blank forever with no feedback. Checked first: the search
+URL is correctly percent-encoded, the window/controller choreography is sound,
+and creation failures already fell back to the browser panel. A forever-blank
+view therefore means startup or navigation never completes - a hung GPU
+process and a failed page load were both invisible. Now:
+
+- **--disable-gpu** is passed to the WebView2 browser process (via the
+  documented WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS variable, only when the user
+  has not set their own): a hung GPU process is the classic cause of a
+  permanently white WebView2, and software rendering sidesteps it.
+- **NavigationCompleted** is now observed: success marks the view ready; failure
+  (blocked network, DNS, certificate...) tears the embed down so the shell's
+  "open in your browser" panel shows instead of a blank panel. The handler is
+  unregistered on destroy. Each stage logs through the existing [PDFbin]
+  OutputDebugString channel (environment ready / controller ready / navigation
+  outcome), so a remaining failure can be pinpointed with DebugView.
+- **Loading state + watchdog**: the overlay title reads "loading..." until the
+  first successful navigation, and a view that never becomes ready within 30 s
+  drops to the browser panel rather than sitting blank.
+- The fallback panel's copy now describes load failure generally, not only a
+  missing runtime.
+
+## 1.0.0 (build 51) - 2026-12-29
+
+### Fixed - user-reported annotation issues (checked in code first, then fixed)
+Reported against the portable build; each was traced to its cause before changing anything.
+
+- **Live preview while drawing** (was: nothing visible until release): the drag
+  state for shape tools existed but was never painted. The in-progress rectangle,
+  oval, line, arrow (with head), cloud, freehand stroke, stamp placement and
+  free-text box now draw live in the current colour.
+- **Annotation colour, before**: there was no way to choose the draw colour - the
+  markup colour could only be set from the text-selection menu. The floating tool
+  palette gains a swatch grid (8 colours, current one ringed); picking one sets
+  the colour for subsequent drawings.
+- **Annotation colour, after**: picking a swatch while an annotation is selected
+  recolours it in place; double-clicking the selected annotation opens its
+  properties on the canvas. The properties dialog now prefills author/subject/
+  opacity/colour (it never did - applying after touching only the colour used to
+  wipe author and subject), and a colour chosen there becomes the draw colour.
+- **Add-text box is movable and non-destructive**: Enter used to burn the text
+  into the page content stream, after which it could not be moved or deleted.
+  The box now commits as a FreeText annotation (Word-like): after Enter it is
+  selected and the Select tool is active, so it drags immediately; it stays
+  resizable, editable and deletable, and Ctrl+Z removes it in one step.
+- **Web/AI overlay freeze/crash on close** (portable report): the WebView2
+  teardown itself was already deferred and null-guarded, so the remaining hazard
+  was re-entrancy - WebView2 COM calls made during painting (navigate/move and
+  controller Close) can pump messages and re-enter a nested WM_PAINT mid-frame,
+  corrupting the immediate-mode UI state. render() now ignores nested paints,
+  and the controller is Closed before the web view is Released, as documented.
+  Note first-launch environment creation can still take many seconds (blank
+  until the browser profile exists); if creation outright fails, the
+  "open in browser" panel shows instead.
+
+## 1.0.0 (build 50) - 2026-12-29
+
+### Added - XFA packet inspection/extraction and a 3D models panel (long tail, v1)
+The last of the audit's remaining ports. Neither XFA layout rendering nor 3D
+rendering is possible here - MuPDF has no engine for either, and pdfcraft's own
+XFA crate is a renderer of its own - so this build does what is honestly
+possible: inspect, and rescue the data.
+
+- **XFA information** (Forms menu) is now a dialog instead of a text report: every
+  packet of the XFA form (config, template, datasets, ...) with its size, the
+  field names the datasets packet declares, and **Extract packet** to save the
+  selected packet's XML. The single-stream XFA form is listed too. On a plain
+  AcroForm document it says there is no XFA form.
+- **3D models panel** (View menu, replacing the old 3D annotations report): the
+  document's 3D annotations as rows - page, name (/NM or contents), format and
+  model size. Clicking a row jumps to the page; the save button **extracts the
+  U3D/PRC stream** to a file. The engine now follows 3D reference dictionaries
+  (/3DD -> /Type /3DRef -> /3D) exactly as pdfcraft does, reads the format from
+  the stream's /Subtype, and refuses streams that are neither U3D nor PRC or
+  decode past 256 MiB.
+
+### Added - SMOKE-CHECKLIST.md
+The per-build Windows smoke items from builds 34-50, consolidated into the repo
+as tickable checklists, since nothing in this range has run on Windows yet.
+
+## 1.0.0 (build 49) - 2026-12-29
+
+### Added - Print production: parameter dialogs for hairlines and colour conversion
+Fifth of the audit's remaining ports. The Print production commands now open parameter
+dialogs (pdfcraft's model) instead of running with hardcoded values:
+
+- **Fix hairlines** gets pdfcraft's parameters: a narrower-than threshold and a
+  replacement width (zero-width strokes are always raised), plus Type 3 glyphs and
+  pattern strokes switches. A live count ("N strokes on M pages") previews exactly what
+  Fix will change - the engine's new `countHairlines` shares the fix pass, so preview
+  and result agree. Shared Type 3/pattern streams are rewritten in place, once.
+- **Convert colours** (menu label updated) chooses Gray, RGB or CMYK; the engine's
+  pass generalised from CMYK-only to MuPDF's recolor target. No ICC profiles are
+  applied (the dialog says so), and MuPDF's pass has no preserve-black knob, so blacks
+  convert with everything else - pdfcraft's preserve-black remains a known gap.
+- **Print readiness** gains two checks: spot colourants named in the page resources
+  (Separation/DeviceN), listed by name; and total ink coverage over the usual 300%
+  limit, measured from a small CMYK render of each page.
+
+## 1.0.0 (build 48) - 2026-12-29
+
+### Added - Tags panel: browse and edit the structure tree
+Fourth of the audit's remaining ports. View > Tags opens a right panel listing the
+document's structure tree (the same walk behind Tools > Accessibility > Tags report),
+ported from pdfcraft's `tags_ui` panel:
+
+- Indented rows (type, with the element's /T or /Alt title), the page label at the
+  right, and a find box that keeps matches together with their ancestors. Clicking a
+  row selects it and jumps to its page.
+- The pencil on the selected row opens an Edit tag dialog for the element's type (/S)
+  and title (/T) - one undo step, refused on documents that do not allow assembly, like
+  other edits. The engine gained `setTagType` / `setTagTitle` by walk index.
+- Documents over the walk's 1000-tag cap say so in the panel instead of silently
+  truncating; untagged documents get a plain note. Known v1 limits vs pdfcraft:
+  no collapse/expand, no marked-content preview under the selection, and /Alt text
+  and language are read (as the title fallback) but not yet editable.
+
+## 1.0.0 (build 47) - 2026-12-29
+
+### Added - Split view: a second document beside the main pane
+Third of the audit's remaining ports. View > Split (Ctrl+\) divides the page area in
+halves: the main pane keeps the active tab with full tool support, and the right pane
+shows a second open document (the next tab after the main one). This is the first step
+toward pdfcraft's pane model (`crates/ui-egui/src/panes.rs` - there, each pane has its
+own tab strip; here the second pane is view-only):
+
+- The second pane scrolls with the wheel and zooms with Ctrl+wheel, independently of
+  the main pane (each tab already carried its own view state). Clicking in the second
+  pane swaps it into the main pane; the previous main document becomes the second pane.
+- Splitting needs a second open document; with only one tab it says so. Closing the
+  second pane's tab advances it to the next document, and split ends when none remain.
+  Split does not persist across sessions (pdfcraft reopens unsplit too).
+- The page-drawing loop moved into `drawPagesFor(tab, area, interactive)` so both panes
+  share it; overlays and the presenter turn draw only in the main pane, and the
+  presenter itself stays off while split (two documents are on show).
+
+## 1.0.0 (build 46) - 2026-12-29
+
+### Added - Presenter: /Trans page transitions + /Dur auto-advance in full screen
+Second of the audit's remaining ports (the tiled renderer was build 45). Full screen is
+now a presenter, ported from pdfcraft's `crates/ui-egui/src/canvas/presenter.rs` together
+with its effect decomposition (`crates/render/src/transition.rs`, now `src/transition_fx.h`):
+
+- When a page with a `/Trans` entry comes into view, its transition plays from the outgoing
+  page's snapshot to the incoming page: Split, Blinds, Box, Wipe (incl. the 315 diagonal),
+  Dissolve, Glitter, Fly, Push, Cover, Uncover, Fade - and Replace (a cut) for unknown
+  styles. The engine reads `/Trans` + `/Dur` per page with pdfcraft's lenient defaults
+  (`PageTransitionInfo`); durations are bounded (10 s transitions, display times counted
+  from the transition's end), and pages whose raster would exceed the 4096px tile
+  threshold hard-cut instead. Transitions play in single-page view only, unrotated and
+  non-continuous, as in pdfcraft.
+- A page with `/Dur` advances by itself once its display time elapses (keys and clicks
+  still turn pages meanwhile); leaving full screen stops the timers.
+- Clicks turn pages in full screen (plain forward, Shift back, deferred 300 ms so a
+  double-click can still cancel - pdfcraft's `click_turn`); Space/Enter forward,
+  Backspace / Shift+Enter back. Links and annotation handles keep their clicks.
+- The pointer hides after 3 s still (pdfcraft's `HIDE_POINTER_AFTER`) and reappears on
+  movement.
+- New preference (Preferences > Rendering): **Page transitions** (on by default); turning
+  it off restores the previous full-screen behaviour exactly.
+
+## 1.0.0 (build 45) - 2026-12-29
+
+### Added - Tiled page rendering (pdfcraft canvas model)
+First of the audit's remaining ports. Pages whose raster would exceed 4096 device pixels
+(pdfcraft's `TILE_THRESHOLD`) are now drawn in 512px tiles: only the tiles intersecting the
+viewport are rendered, cached, and composited, so deep zoom (up to the existing 6400%
+maximum) never allocates a whole-page pixmap. Smaller rasters keep the whole-page bitmap
+path unchanged.
+
+- **Engine**: new `Document::renderRegion(page, rect, ppp)` rasterises just the requested
+  region (display page points) using MuPDF's own pixmap-from-page recipe clipped to the
+  region's device-pixel box — contents, annotations and widgets included, exactly like
+  `renderPage`. (pdfcraft renders tiles from its Rust engine; the semantics port, the
+  rasteriser stays MuPDF.)
+- **Cache**: `PageCache` gains a tile API (`tile(tx, ty)`) sharing the one LRU with
+  whole-page entries, and the size bound changes from a page count to a **byte budget**
+  (512 MiB main cache, 64 MiB thumbnails) — the old count cap could worst-case hold
+  ~1.5 GB of 4096px pages.
+- **View**: `drawPageArea` picks tiles vs whole-page per page and frame, requests only
+  intersecting tiles (inverse-rotating the visible box when the view is rotated, plus one
+  tile of margin), and draws them under the same rotation transform as before. Thumbnails,
+  print and export full-page renders are untouched.
+
+Notes: tiles are rendered synchronously on first request (pdfcraft streams them behind a
+low-res backdrop; ours appear in the same frame). MuPDF interprets the page content per
+tile, so first paint of a huge page at high zoom can hitch briefly — tiles cache afterwards.
+
+## 1.0.0 (build 44) - 2026-12-29
+
+### Added - UI/engine wiring audit: four engine features reach the UI at last
+A full audit of every `Document::` method against shell callers found four features that
+existed in the engine but were unreachable, plus three dead declarations. All wired now,
+before the Windows smoke test:
+
+- **Bookmark properties** (Bookmarks panel pencil): the rename dialog is now "Bookmark
+  properties" - destination page (1-based; blank leaves it unchanged), bold, italic,
+  expanded/collapsed, and title colour as RRGGBB hex (blank clears to the default).
+  Wires `setBookmarkPage/Open/Style/Color`. Title edits rename as before; properties
+  apply as one undo step ("Bookmark properties").
+- **Editable Properties** (File > Properties): Title, Author, Subject, Keywords, Creator
+  and Producer are text fields prefilled from the document Info dictionary (empty clears
+  the key), applied via `setInfo` only when changed. Below, **custom properties** list
+  every non-standard Info key (`customInfo`) with Remove, and an add row validates the
+  key with `customKeyProblem` before `setInfo`. File facts (name, path, dates, version,
+  pages, encryption) stay read-only at the top; the body scrolls.
+- **Page labels editor** (Pages > Page labels..., and the catalog's "Page labels" tool
+  now routes here instead of the stamp-style Number dialog): edit/add/remove the logical
+  numbering ranges - style chips (1,2,3 / I,II,III / i,ii,iii / A,B,C / a,b,c / none),
+  start page, prefix, first number - then Apply writes via `setPageLabelRanges`. Print
+  ranges already accept the resulting labels.
+- **Dynamic Undo/Redo menu labels**: Edit > Undo/Redo now read e.g. "Undo Add layer" /
+  "Redo Set bookmark colour" (engine `undoLabel()`/`redoLabel()`), still greyed out when
+  there is nothing to undo/redo.
+
+### Removed
+- Dead engine declarations with no definition and no caller: `renderRegion`,
+  `imagesOnPage`, `imagePng` (and the `ImageOnPage` struct) - they only existed as
+  build-33-style link traps.
+
+### Verified wired (audit leftovers, no change needed)
+Signature-field placement (`addField` handles `FieldKind::Signature` -> `/FT /Sig`),
+field filling (`setFieldValue` by name), Bookmarks from structure/text styles,
+`searchDocument`/`canSaveIncrementally`/`tabOrder` (engine-internal plumbing behind
+wired features).
+
+## 1.0.0 (build 43) - 2026-12-29
+
+### Added - Layer authoring (OCG dictionaries)
+- **Create, rename, delete and lock layers** from the Layers panel toolbar. New layers are
+  real OCGs (`/Type /OCG`) registered in the catalog's `/OCProperties`: `/OCGs`, the default
+  configuration's `/ON` or `/OFF` list (plus `/BaseState`), and the end of `/Order` - created
+  on the spot for documents that have no optional content yet. Deleting removes the OCG from
+  `/OCGs`, every configuration's `/ON`/`/OFF`/`/Locked`/`/Order` (nested trees included) and
+  `/RBGroups`. All steps are single undo steps, and MuPDF's cached layer descriptor is rebuilt
+  after each structural edit (and after undo/redo) so panel and renderer agree with the file.
+- **Panel now shows the real tree**: `/Order` header rows render as section labels, layers
+  indent by depth, locked layers show a lock (clicking one no longer toggles it), and the
+  list scrolls. Rows are addressed by OCG object number internally, so duplicate names
+  (common in CAD exports) still rename/delete the right layer.
+- **Save visibility as default** button wires up the existing engine support
+  (`pdf_set_layer_config_as_default`): the eye states become the file's /D defaults.
+- **Put a comment on a layer**: with a comment selected (Select tool), its Layers-panel row
+  gains a put/remove button that sets or clears the annotation's `/OC`. The comment's layer
+  highlights in the panel. (Content already drawn on a page is not moved - it keeps whatever
+  marked content it had; deleting a layer leaves such references dangling but harmless.)
+
+## 1.0.0 (build 42) - 2026-12-28
+
+### Added - Print dialog v2: ranges, layouts, imposition
+- **Our own Print dialog** (File > Print / Ctrl+P): the page selection is ours now, and the
+  system dialog that follows only picks printer, paper, copies and duplex.
+- **Page ranges** ported from pdfcraft's print range parser: `1-3, 5, 8-`, open ends (`-3`,
+  `-`), reversed spans (`5-2` prints backwards), logical page labels win over numbers
+  (`A-1-A-3`), `(n)` names the page at position n, and a 100k-page selection cap. The
+  dialog validates live and shows "N pages -> M sheets" (or the error) as you type.
+- **Subset & order**: All/Odd/Even by page number (Acrobat's counting: range `2,7-10` +
+  Even prints 2, 8, 10) and a Reverse-order toggle.
+- **Layouts**: Fit to paper, Actual size, Shrink oversized only, or Custom scale % for
+  single pages; **2-up, 4-up and Booklet** impose sheets through the engine (selected
+  pages extracted in print order, then imposed - booklet pads to a multiple of 4 and
+  wants duplex flipped on the short edge). Rendering at up to 300 dpi (was 240).
+
+## 1.0.0 (build 41) - 2026-12-28
+
+### Added - OCR Verify (full): page image, dictionary, region re-recognition
+- **See the page while you correct it**: the verify screen now shows the rendered page on
+  the left with every recognized word boxed, colour-coded by confidence (red below 60%,
+  amber below 85%, neutral trusted). Click a word's box to jump to its editable field; the
+  word list is grouped by line with a preview of each.
+- **Custom dictionary** (pdfcraft's UI-dictionary format, ported): semicolon-separated
+  words in a text field, case-insensitive, persisted in settings. Words in the dictionary
+  show green and count as trusted regardless of raw confidence, and any low-confidence
+  word can be added with one click (+dict on its row).
+- **Re-recognize a region**: drag a rectangle on the page image to re-run OCR on just
+  that area (nearest words are replaced by the fresh recognition). New engine entry
+  `Document::ocrRegionDirect` shares the direct-Tesseract path with full-page OCR.
+
+## 1.0.0 (build 40) - 2026-12-28
+
+### Added - annotation move/resize + stamp palette
+- **Move & resize annotations**: with the Select tool, click an annotation to select it
+  (accent outline + handles), drag its body to move it, drag a corner/edge handle to
+  resize it. The Hand tool drags the selected annotation too; arrow keys nudge it 1 pt
+  (Shift = 10 pt) and Delete removes it. Everything commits as one undo step on release.
+  Geometry is type-aware (pdfcraft's move/resize mechanism, ported to MuPDF's setters):
+  text-markup quad points, line ends + callout line, polygon/polyline vertices and ink
+  strokes are mapped from the old rectangle to the new one; stamps, shapes, free text and
+  sticky notes move by /Rect (a note's pop-up follows it); locked annotations refuse.
+- **Stamp palette**: the Stamp tool now opens a picker with the 16 standard rubber stamps
+  (ISO 32000-2 Table 184: Approved, Confidential, TopSecret, Draft, ...) plus a custom-text
+  field. Placed stamps carry a drawn appearance - tinted rounded frame with a bold label
+  in the stamp's colour - instead of a bare /Name, so they render in every viewer and
+  scale along when resized (previously a stamp without an appearance stream could be
+  invisible).
+
+## 1.0.0 (build 39) - 2026-12-28
+
+### Added - real PDF signing (OpenSSL) and working JavaScript
+- **Digital signing / signature validation**: the plain `Release|x64` `libpkcs7`
+  configuration now defines `HAVE_LIBCRYPTO` (as upstream MuPDF intends), so the
+  PKCS#7 helper compiles its real OpenSSL implementation instead of the
+  "No OpenSSL support" stub. CI downloads OpenSSL 3.5.1, builds a static libcrypto
+  (`VC-WIN64A no-shared no-asm`) and installs headers + `libcrypto.lib` under
+  `third_party\mupdf\thirdparty\openssl` (cached, not committed); `PDFbin.vcxproj`
+  links `libcrypto.lib`. Sign / Certify / verify now work instead of reporting the
+  feature unavailable. Local builds: see `docs\BUILDING_VS2026.md`.
+- **JavaScript console / document scripts**: MuJS was already compiled in
+  (`FZ_ENABLE_JS` defaults on; libthirdparty carries MuJS), but MuPDF only reports
+  support once a JS interpreter exists for the document, so the engine gate always
+  answered "MuJS was not compiled in". The gate now enables-then-probes (a safe
+  no-op in stub builds), so the console, document-level scripts and form
+  calculations actually run.
+
+## 1.0.0 (build 38) - 2026-12-29
+
+### Added - Black (OLED) theme + selectable accent colours
+- **Black theme**: pure-black (#000000) title bar, panels, canvas and fields with
+  dark-grey borders/hover layers, so nothing but the white pages emits light - made
+  for OLED displays. Available everywhere Light/Dark are: Preferences > Appearance,
+  View > Display theme, the title-bar appearance menu, and the theme cycle command.
+  ("System" still follows the Windows app mode between Light and Dark.)
+- **Accent colour picker** (Preferences > Appearance > Accent colour): Orange (the
+  original brand colour, unchanged), Blue, Violet, Teal, Green, Rose. Each preset has
+  a deeper light-theme and a brighter dark-theme variant; accent-derived surfaces
+  (selected row, banner) are re-tinted from the accent by colour mixing instead of
+  being hard-coded orange shades. The choice persists in settings.ini
+  ([Appearance] Accent) alongside the theme and applies instantly.
+
+## 1.0.0 (build 37) - 2026-12-29
+
+### Fixed - Tools pane catalog routing (full-source audit follow-up)
+`commandForToolItem` reworked: per-group exact routes for labels reused across groups
+("Text", "Date", "Image", "Line", "Flatten", "Properties" mean different things in
+different panes), new exact routes for the ~45 items the substring fallbacks missed
+(Extract, Organize, Replace, Attach file, Comment list, Remove hidden info, Sanitize,
+Digitally sign, Drawing scale, ...), and case-insensitive substring matching - catalog
+labels capitalize only the first word, so needles like "All images", "Scale" or
+"Untagged" silently never matched. Ten items that opened the wrong feature are fixed
+too (Export > Text opened the Fill&Sign stamp; form Date/Flatten/Tab-order-column,
+Fill&Sign Line, Certify invisible, ...). Every non-planned catalog item now resolves
+to a command - verified by simulating the router over all 154 items - and the AI
+group items plus "Text table" are marked planned instead of toasting on click.
+
+Also from the audit: attachment rows gain the (info) button that opens the existing
+Attachment description dialog (it previously had no opener, so /Desc was uneditable);
+the unreachable GoToPage dialog kind and the dead wv::showPopup/wv::close popup path
+are removed; util::format grows its buffer instead of truncating long messages at
+1,023 chars; the settings parser rejects overlong/surrogate/out-of-range UTF-8; the
+500 ms timer no longer re-arms itself on every tick.
+
+## 1.0.0 (build 36) - 2026-12-29
+
+### Changed - AI/Search toggle on the web overlay title bar
+The web/AI search overlay (and its no-WebView2 fallback panel) gains a title-bar toggle:
+**AI** uses `https://www.google.com/ai?q=<selected text>`, **Search** uses
+`https://www.google.com/search?q=<selected text>`. The query is now the selected text
+itself (previously `"..." means` against Google AI Mode's udm=50). Flipping the toggle
+rebuilds the URL from the same selection and navigates the embedded view in place (or
+retargets the fallback's Open button, whose label and text follow the mode). Defaults to
+the AI side, as before.
+
+## 1.0.0 (build 35) - 2026-12-29
+
+### Added - direct Tesseract OCR engine + OCR Verify screen
+The MuPDF pdfocr writer and the direct libtesseract engine are the same recognizer
+(Tesseract's LSTM, the same .traineddata files); what the direct path adds is control:
+segmentation mode, declared DPI, and per-word confidences. MuPDF stays the one-click
+default; the direct engine powers the new review workflow.
+
+- **Engine choice in Recognize text**: the OCR dialog gains an Engine picker (MuPDF /
+  Tesseract direct) and, for the direct engine, a Segmentation picker (Auto, Auto +
+  orientation detection, Single block, Sparse text, Single column).
+- **OCR Verify (Scan & OCR > Verify recognized text)**: recognize a page with the direct
+  engine, review every word with its confidence (red below 60%, amber below 85%), edit
+  words in place, clear a word to drop it, flip pages, re-recognize with other settings -
+  then create the searchable PDF: reviewed pages use your corrections, unvisited pages are
+  recognized with the same settings in the same step. Engine: `ocrPageDirect` /
+  `ocrDocumentDirect` (invisible alpha-0 text layer, each word fitted to its recognized
+  box, so selection lands where the word was read).
+
+## 1.0.0 (build 34) - 2026-12-29
+
+### Added - measure depth, redaction audit, smarter tagging, PDF/A verify
+Ported from PDFcraft's own mechanisms into native C++ (not transliterated): extended
+measurements, a redaction safety audit, heading-aware autotagging, a deep PDF/A check,
+image-to-PDF options, remembered wizard actions, and fixes for six wiring defects found in
+build 33.
+
+- **Measure**: Angle (three clicks: arm, vertex, arm - drawn as the arc, scale-free),
+  Radius and Diameter (three or more clicks on the circle, least-squares fit) join Distance,
+  Perimeter and Area. The drawing scale gains a separate Y numerator and an area factor
+  (anisotropic scale: area scales by X*Y*factor). Snapping now actually applies: with
+  Snapping on, measure points land on the nearest text glyph corner/midpoint or annotation
+  vertex within 10 screen pixels.
+- **Redaction audit**: "Audit marks before applying" in Redaction options lists unapplied
+  marks and the exact text each mark would cover, before anything is applied.
+- **Autotag**: headings are inferred from text size the way PDFcraft does it - body size is
+  the size carrying the most characters; short lines at least 15% larger become H1-H6
+  (levels ranked largest-first, never skipping), adjacent heading lines merge.
+- **PDF/A**: the check is now a deep verify - XMP metadata stream, title, /Lang, catalog
+  actions, embedded files, device-dependent colour spaces and missing annotation/widget
+  appearance streams are reported on top of identification, fonts and encryption. Convert
+  also declares a language and mirrors the title into DocInfo when missing.
+- **Images to PDF**: the create/insert dialog gains resolution control (embedded DPI or an
+  explicit 1-1200 DPI) and page choice (hug the image, or a fixed page size with the image
+  fitted and centred).
+- **Action Wizard**: steps can be named and saved; saved actions are remembered between
+  sessions and load with one click.
+- **Initial view**: a "After full screen exits" picker writes NonFullScreenPageMode.
+
+### Fixed - six build-33 wiring defects
+- Measure snapping toggled a flag nothing read; it now snaps (above).
+- Signature/initials removal matched annotations by visible text, so a comment quoting the
+  signature could be deleted instead. Marks now carry a private /PBFillSign key and removal
+  matches the key (also true for check/cross/dot/line/text/date marks).
+- Imposition sized every slot from the first page only; slots now fit the largest page.
+- Copy comment guessed "the last annotation"; it now prefers the selected annotation
+  (properties/editing target) and only falls back to the heuristic.
+- Page boxes dialog showed effective values only; it now marks which boxes are inherited
+  rather than defined on the page.
+- Convert to CMYK and fix hairlines acted on the current page only; both now run over the
+  whole document as a single undo step.
+
+## 1.0.0 (build 33) - 2026-12-28
+
+### Added - every engine feature now has a working surface
+A full pass over the engine's capabilities wired the remaining features into the menus, the
+tools pane, the Home view, shortcuts and the page tools - all routed through the one command
+dispatcher, so every entry point does the same thing. Where the engine support is not compiled
+in (MuJS JavaScript, OpenSSL signing, some export writers), the UI now says so honestly instead
+of showing a button that silently does nothing.
+
+- **Create / combine**: new blank page, from text, from images, from the clipboard image and
+  from multiple files (combined into one tab); combine a file, multiple files, images or the
+  clipboard image into the open document; open each file in its own tab.
+- **Export**: current page as PNG/JPEG, all images to a folder, text / Markdown / RTF, and the
+  writer formats (DOCX, ODT, XHTML, HTML, SVG, PostScript) plus PowerPoint. Page snapshot to
+  the clipboard as an image, copy all text, save an embedded image.
+- **Protection**: password-protect dialog (AES-256), remove security, owner-password unlock;
+  list 3D annotations.
+- **Pages**: extract / split / move / rotate dialogs, page boxes (media/crop/bleed/trim/art),
+  insert or replace pages from a file, page properties with transitions + rotation, initial-view
+  editor, booklet and n-up imposition.
+- **Forms**: add text / check / radio / combo / list / button / image / date / signature fields
+  by dragging (name + options dialog first), detect fields, import/export form data
+  (XFDF/FDF/XML/CSV), flatten, tab order (row/column/structure), calculation-order editor,
+  field properties (rename, label, value, read-only, required), XFA information.
+- **Fill & Sign**: type / check / cross / dot / line / date marks and signature/initials stamps
+  placed on the page; change signature/initials, remove placed stamps; digital signing and
+  certification apply when the OpenSSL helper is compiled in and say so when it is not; clear
+  a signature.
+- **Measure**: distance / perimeter / area by drawing, scale calibration, snapping toggle,
+  measurements list and CSV export.
+- **Standards & print production**: PDF/A check report, convert to PDF/A, remove PDF/A or PDF/X
+  identification; printer marks add/remove; print-readiness report; CMYK conversion;
+  hairline fixing.
+- **Automation & accessibility**: compare two files (differing pages + text diff), space audit,
+  action wizard (watermark/header/footer/page numbers/compress), JavaScript console and
+  document scripts (honest unavailable state without MuJS); autotag, tag form fields,
+  accessibility check report, untagged-content count, reading options, image alt text,
+  tag-structure report.
+- **Markup & view**: cloud and custom-stamp drawing tools, redaction options dialog (images /
+  line art / black boxes / remove text) from the redaction tool, comment properties from the
+  Comments panel, add-link dialog, text recolouring, marquee zoom, left/right view rail,
+  column-selection mode, advanced search, copy/paste comment, pinned folders on the Home view
+  (persisted in history.ini), and bookmark move up/down.
+- **Optimizer**: reduced-size copy and an advanced dialog (image downsampling, object-stream
+  recompression).
+- **Help > Check for updates** really queries the GitHub releases API (WinINet) now and offers
+  the download when a newer build exists.
+
+## 1.0.0 (build 32) - 2026-12-28
+
+### Fixed - in-app web/AI overlay: crash hardening, view reuse, working close button
+Hand-ported from a parallel branch's WebView2 fixes (its runtime-discovery rewrite and
+build numbers were not taken; packaging stays with build 31's Evergreen model):
+
+- **Crash hardening** (`src/webview2.cpp`): WebView2 callbacks now bail out on destroyed
+  view windows (`popupFor()`/`IsWindow`) instead of calling Chromium APIs with dead
+  handles while environment/controller creation is still in flight; `WM_DESTROY` detaches
+  state before releasing the controller; destroys issued from callbacks and paint code are
+  deferred via a posted message (`closeDeferred`); `QueryInterface` answers the handlers'
+  real IIDs (hardcoded from the SDK header, like Microsoft's samples), and handler
+  `Release()` never frees `this` or underflows.
+- **Failed-start fallback:** environment/controller creation failures log the HRESULT and
+  destroy the view (deferred) instead of leaving a blank overlay forever;
+  `showPopup`/`showEmbedded` return nullptr when creation can't even start, and the shell
+  drops dead view handles (`IsWindow` checks in `webSearchSelection`/`layoutWebEmbed`/
+  `drawAiPopup`) and falls back to the "open in browser" panel.
+- **View reuse:** a live overlay is re-navigated (`wv::navigate`) for a new query instead
+  of tearing down and recreating the WebView2 environment while the previous one may
+  still be starting up (the blank-view/crash race).
+- **Close button:** the embedded overlay rect now counts as a floater in page input
+  (`shell_page.cpp`) and in the cursor gate (`shell.cpp`), so its title-strip × is
+  clickable (the same dead-click class as the notice banner); the main window gains
+  `WS_CLIPCHILDREN|WS_CLIPSIBLINGS` so the child view composites above D2D painting.
+- **Robustness/diagnostics:** the chosen runtime folder and creation HRESULTs go to
+  `OutputDebugString` as `[PDFbin] …`; `move()`/`close()` guard with `IsWindow`; the
+  user-data folder falls back to `%TEMP%` when APPDATA is unavailable.
+
+### Verification
+- Hostcheck: 26/26 app + 15/15 engine TUs compile clean, 0 warnings, 0 strong duplicate
+  symbols. Unresolved non-engine refs are the five `wv::` helpers in `webview2.cpp` (that
+  TU is not in the hostcheck - the real `WebView2.h` needs `rpc.h`); the ported hunks are
+  verbatim from the parallel branch where they were in use on Windows.
+
+## 1.0.0 (build 31) - 2026-12-28
+
+### Changed - WebView2 ships Evergreen, not a bundled 250 MB runtime
+- **The installer no longer bundles the fixed-version WebView2 runtime** (over 250 MB
+  inside every install and portable zip - Microsoft's own figure for the fixed-version
+  binaries). The in-app web/AI overlay now runs in **Evergreen** mode: the installer
+  ships only the ~160 KB x64 `WebView2Loader.dll` beside `PDFbin.exe` (fetched from the
+  `Microsoft.Web.WebView2` SDK package by the new `tools/fetch_webview2_evergreen.ps1`),
+  and the loader finds the machine's shared Evergreen runtime through the EdgeUpdate
+  registry key. Windows 11 ships that runtime and Microsoft updates it in place; most
+  Windows 10 PCs have it via Windows Update. To keep the old "works on a PC with no
+  runtime" guarantee, the installer also carries Microsoft's ~2 MB Evergreen
+  Bootstrapper and runs it silently post-install only when no runtime is registered
+  (HKLM/HKCU EdgeUpdate `pv` check in `installer/PDFbin.iss`), deleting it afterwards. Setup also removes
+  a leftover fixed-runtime `{app}\WebView2\` folder from pre-31 installs
+  (`[InstallDelete]`), so an in-place upgrade reclaims the ~250 MB.
+  That path needs internet at install time; without it (or without the bootstrapper)
+  `wv::available()` is false and search falls back to the external browser, as before.
+  `tools/fetch_webview2_runtime.ps1` is kept for fixed-version bundles, and
+  `src/webview2.cpp` still recognizes a `{app}\WebView2\<version>\` folder.
+- **Evergreen-path code fixes** (`src/webview2.cpp`): `available()` consulted the cached
+  `g_loader`, which the beside-exe branch never set - it could report "no runtime" with
+  a good loader sitting next to the exe. The loader is cached on every successful load
+  and `available()` uses the returned module; the registry branch now prepends each
+  Application base to the `pv` version (it previously pushed a bare version string).
+  The no-runtime panel text (`src/shell_select.cpp`) no longer mentions a bundled
+  `WebView2\` folder.
+- **About the "~10 MB WebView2 package":** that is roughly the size of the
+  `Microsoft.Web.WebView2` *SDK* NuGet package (loader DLLs/libs for x86/x64/ARM64,
+  headers, build targets) - the Chromium runtime is not in it, so it cannot run a
+  search overlay by itself. What makes the overlay work at ~2 MB total is the loader
+  plus the system Evergreen runtime (or the bootstrapper fetching that runtime on
+  first install).
+- CI (`.github/workflows/build.yml`) and `tools/make_installer.cmd` now fetch the
+  Evergreen pieces; the portable artifact gets the loader beside the exe. Total WebView2
+  payload in the installer: ~2 MB instead of ~250 MB. CI also caches the built MuPDF
+  libraries between runs (keyed on the vendored MuPDF sources after toolset alignment),
+  so runs that don't touch MuPDF skip its ~2,700-file rebuild.
+
+### Verification
+- Hostcheck + portable tests as in build 30 (`src/shell_select.cpp` text compiles
+  clean; `src/webview2.cpp` is not part of the hostcheck, and the installer/CI/fetch
+  scripts only run on Windows). Remaining manual check: a Windows build + install on a
+  machine/VM with no WebView2 runtime, to watch the bootstrapper path fire.
+
+## 1.0.0 (build 30) - 2026-12-28
+
+Five fixes from user reports (crash recovery, OCR, the notice banner, Ctrl+wheel zoom,
+drag-and-drop), abbreviated **CR · OCR · BNR · ZOOM · DND** below. The shell-internal
+hostcheck now compiles every translation unit (26/26 app, 15/15 engine): the two TUs that
+used `std::fstream` with a wide path (MSVC-only) go through new Win32 byte helpers
+(`writeAllBytes`/`readAllBytes` in `src/shell.cpp`), and the Windows stub gained the
+`RegDeleteTreeW` / `SHChangeNotify` / `IShellItemArray` declarations the shell already used.
+
+### Added - crash recovery (CR): unsaved work survives a crash
+- **PDFbin snapshots the working state of unsaved documents into `%TEMP%\PDFbin\recovery\`**
+  (`shell.cpp`, the engine's `Document::workingFileBytes` - a full write that keeps the
+  document's encryption, so a protected document never reaches the temp folder as plaintext)
+  plus a `recovery.ini` manifest listing every open tab (path, title, page, snapshot id).
+  Every edit through `applyPageEdit` and Undo/Redo marks its tab pending; the 500 ms timer
+  flushes the snapshot once edits have been quiet for 2 s (leaving the window flushes at
+  once). Snapshots are written beside their final name (`.pdf.tmp`) and atomically moved into
+  place, so a crash mid-write keeps the previous snapshot. Undoing back to the saved state,
+  saving, reverting and closing a tab each retire the tab's snapshot - the file on disk is
+  the truth again, and a stale snapshot can never resurrect undone edits.
+- **The next launch recovers a crashed session.** A clean quit clears the recovery folder
+  (`finishPendingClose`), so anything left in it at start-up means the previous run died:
+  each tab reopens from its snapshot where one exists (titled \u201c\u2026 (recovered)\u201d, counting
+  as modified until saved back to its file), else from its original path at the saved page,
+  and a toast says so. Recovery runs before the "reopen last session" setting, whose files
+  the recovered tabs already cover. This is the write-ahead answer to a hard crash: a
+  snapshot cannot be taken from an exception filter with MuPDF locks held, so it is taken
+  while the app is healthy, like Acrobat's autosave. The one loss window is the last ~2 s of
+  edits before a kill. Preferences > General gains **"Recover documents after a crash"**
+  (on by default; off clears the snapshots and keeps none).
+
+### Added - OCR (OCR): the MuPDF/Tesseract engine is wired to the shell
+- **Edit > Scan & OCR** (and the Scan & OCR tool group's items, which used to toast
+  "not available in this build yet"): *Recognize text in this file\u2026*,
+  *Recognize text in multiple files\u2026*, *Enhance scanned document*,
+  *Enhance camera image\u2026*. Recognition is `Document::ocrDocument` - MuPDF's pdfocr writer
+  over the Tesseract + Leptonica libraries already linked from `libmupdf` (MuPDF's Windows
+  solution builds them with `HAVE_TESSERACT`) - and produces a **searchable copy in a new
+  tab**; the original is untouched, and the copy counts as modified until saved. Multiple
+  files are recognized one by one, each saved where the user chooses (`<name> (OCR).pdf`
+  pre-filled); encrypted files are skipped and counted in the summary toast. Enhancement is
+  the engine's deskew/contrast pass (`enhanceScannedDocument` / `enhanceImageBytes`),
+  likewise as a new tab / a saved PNG.
+- **The OCR dialog** takes the Tesseract language code (default `eng`) and resolution
+  (default 300 dpi), and shows whether the data was found. The folder is resolved in order:
+  the dialog's folder (type it or Browse\u2026), `tessdata\` beside `PDFbin.exe`, beside the
+  exe itself, then `$TESSDATA_PREFIX`. A missing language says so in the dialog instead of
+  failing later.
+- **Language data is fetched, not committed**: `tools/fetch_tessdata.ps1` downloads
+  `eng.traineddata` (or `-Language <code>`) from the tesseract-ocr **tessdata_fast** project
+  - the traineddata companion of the <https://github.com/tesseract-ocr/tesseract> engine
+  MuPDF vendors - into `build\tessdata\`, and the installer ships it as `{app}\tessdata\`
+  when present (optional at install time; the runtime guidance covers its absence).
+
+### Fixed - the notice banner (BNR): its \u00d7 works, and it says what it is for
+- **The banner's \u00d7 (and "Highlight fields") could not be clicked.** The banner is drawn
+  over the page area, but the page area's press handling ran first in the frame and consumed
+  the press (`pressedOn`), so the banner's button never became the active widget and its
+  release did nothing. The banner now counts as a floater like the find bar and palette:
+  presses over it never start a page gesture, and the cursor stays an arrow over it. The
+  banner state is also per tab now - a shell-global banner showed the previous document's
+  notice (and its dismissal) over the next one - and a dismissal survives the rebuilds an
+  edit causes.
+- **What the popup is for:** it is pdfcraft's notice banner (`docs/UI_SPEC.md` \u00a72.3.2) - a
+  one-line heads-up about the document, dismissible with the \u00d7 and there until dismissed.
+  Its three forms are: N interactive form fields (with Highlight fields), an encrypted
+  document, and a **tagged PDF** - one whose catalog `MarkInfo/Marked` is true, i.e. it
+  carries a structure tree giving screen readers the true reading order and headings instead
+  of page geometry. Tagged is good news, so the text now says that in full ("Tagged PDF \u2014
+  a reading order for screen readers is available.") instead of the cryptic "This document
+  is tagged." An untagged document - no structure tree - shows no banner at all; most PDFs
+  are untagged, and the accessibility tools (Prepare for accessibility) are where that is
+  worked on, not a banner on every open.
+
+### Fixed - Ctrl+wheel zoom (ZOOM)
+- **Ctrl + mouse wheel now zooms** about the pointer (1.1\u00d7 a notch, wheel up zooms in),
+  the Acrobat/browser convention. It previously scrolled sideways - which is what Shift
+  (and now Ctrl+Shift) still does - and only Alt+wheel zoomed. Alt+wheel keeps zooming
+  (pdfcraft's scheme, Ctrl may join it) and Shift+Alt+wheel keeps stepping the zoom ladder.
+
+### Fixed - drag and drop (DND)
+- **Dropping a PDF from Explorer now opens it.** The window never called
+  `DragAcceptFiles` and had no `WM_DROPFILES` handler, despite the README's promise.
+  `createWindow` accepts drops; the handler opens every dropped `.pdf` in a tab (the
+  engine's `open` is PDF-only, so other files are counted and reported once, not with an
+  error box each) and finishes the drop properly. `ChangeWindowMessageFilterEx`
+  (MSGFLT_ALLOW for `WM_DROPFILES`/`WM_COPYDATA`/`WM_COPYGLOBALDATA`) keeps drops working
+  when the source Explorer runs elevated and PDFbin does not (UIPI).
+
+### Verification
+- `tools/hostcheck/check.sh`: **26 app TUs + 15 engine TUs compile clean** (the two shell
+  TUs that failed on Linux before this build are fixed by the byte helpers and stub
+  declarations above), 0 strong duplicate symbols; the only unresolved shell references are
+  the WebView2 `wv::` helpers, whose TU the script does not list.
+- Portable suite (`geom_tests` built on the host): all checks pass, including the new
+  `CrashRecovery` settings round-trip.
+
 ## 1.0.0 (build 29) - 2026-12-25
 
 - WebView2 support: PDFbin now bundles a fixed-version Microsoft Edge WebView2 runtime

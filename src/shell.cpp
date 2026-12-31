@@ -49,6 +49,8 @@ const wchar_t* panelTitle(RightPanelKind kind) noexcept
     case RightPanelKind::Layers:      return L"Layers";
     case RightPanelKind::Attachments: return L"Attachments";
     case RightPanelKind::Signatures:  return L"Signatures";
+    case RightPanelKind::Tags:        return L"Tags";
+    case RightPanelKind::Models3d:    return L"3D models";
     case RightPanelKind::None:        break;
     }
     return L"";
@@ -64,6 +66,8 @@ const char* panelIcon(RightPanelKind kind) noexcept
     case RightPanelKind::Layers:      return "layers";
     case RightPanelKind::Attachments: return "paperclip";
     case RightPanelKind::Signatures:  return "signature";
+    case RightPanelKind::Tags:        return "tag";
+    case RightPanelKind::Models3d:    return "compass";
     case RightPanelKind::None:        break;
     }
     return "file-text";
@@ -140,13 +144,32 @@ Shell::~Shell()
 int Shell::run(int showCommand)
 {
     loadSettings();
+    {
+        wchar_t exePath[4096] = {};
+        const DWORD en = GetModuleFileNameW(nullptr, exePath, 4096);
+        log::info(L"app", util::format(L"PDFbin %s starting (pid %lu); exe=%s; commandLine=%s",
+                                      util::fromUtf8(PDFBIN_VERSION_FULL_STRING).c_str(),
+                                      static_cast<unsigned long>(GetCurrentProcessId()),
+                                      en ? exePath : L"(unknown)", GetCommandLineW()));
+    }
     applyEngineOptions(engineOptions());
     createWindow(showCommand);
-    if (!m_hwnd)
+    if (!m_hwnd) {
+        log::error(L"app", L"main window creation failed");
         return 1;
-    if (m_initialFile.empty() && m_settings.restoreSession)
+    }
+    log::info(L"app", L"main window created");
+    // A previous run that did not close cleanly (crash, kill, power loss) left its recovery
+    // snapshots behind: reopen them before considering the plain session restore, whose
+    // files the recovered tabs already cover.
+    const bool recovered = restoreRecoveredDocuments();
+    if (!recovered && m_initialFile.empty() && m_settings.restoreSession)
         restoreSession();
+    log::info(L"app", util::format(L"startup restore done (recovered=%s, tabs=%d, initialFile=%s)",
+                                   recovered ? L"yes" : L"no", static_cast<int>(m_tabs.size()),
+                                   m_initialFile.empty() ? L"none" : m_initialFile.c_str()));
     m_running = true;
+    log::info(L"app", L"message loop started");
     MSG msg{};
     while (m_running) {
         const BOOL got = GetMessageW(&msg, nullptr, 0, 0);
@@ -155,7 +178,10 @@ int Shell::run(int showCommand)
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }
-    return static_cast<int>(msg.wParam);
+    const int exitCode = static_cast<int>(msg.wParam);
+    log::info(L"app", util::format(L"message loop ended (exit %d, tabs %d)", exitCode,
+                                   static_cast<int>(m_tabs.size())));
+    return exitCode;
 }
 
 void Shell::createWindow(int showCommand)
@@ -192,12 +218,22 @@ void Shell::createWindow(int showCommand)
             height = saved.bottom - saved.top;
         }
     }
-    const DWORD style = WS_OVERLAPPEDWINDOW;
+    // WS_CLIPCHILDREN/WS_CLIPSIBLINGS: required so an embedded WebView2 child window (the
+    // web/AI search overlay) composites above our own D2D painting and stays visible.
+    const DWORD style = WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN | WS_CLIPSIBLINGS;
     m_hwnd = CreateWindowExW(0, kWindowClass, kAppName, style, x, y, width, height,
                              nullptr, nullptr, m_instance, this);
     if (!m_hwnd)
         return;
     SetWindowLongPtrW(m_hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
+    DragAcceptFiles(m_hwnd, TRUE);   // PDF files dropped from Explorer open here (WM_DROPFILES)
+    // UIPI: if this process runs unelevated but Explorer/the source runs elevated, the
+    // drop messages are filtered out unless explicitly allowed. WM_COPYDATA (0x004A) is
+    // used by some Explorer versions to offer the drop; WM_COPYGLOBALDATA (0x0049) is its
+    // elevated-payload companion. Allowing them only affects what we already handle.
+    ChangeWindowMessageFilterEx(m_hwnd, WM_DROPFILES, MSGFLT_ALLOW, nullptr);
+    ChangeWindowMessageFilterEx(m_hwnd, WM_COPYDATA, MSGFLT_ALLOW, nullptr);
+    ChangeWindowMessageFilterEx(m_hwnd, 0x0049 /* WM_COPYGLOBALDATA */, MSGFLT_ALLOW, nullptr);
 
     // Let the DWM draw the frame around our client-side title bar.
     const BOOL useDark = m_systemDark ? TRUE : FALSE;
@@ -234,16 +270,6 @@ bool pointIn(const D2D_RECT_F& r, float x, float y) noexcept
     return x >= r.left && x < r.right && y >= r.top && y < r.bottom;
 }
 
-// The folder of the running PDFbin.exe.
-std::wstring executableDirectory()
-{
-    wchar_t path[MAX_PATH]{};
-    const DWORD n = GetModuleFileNameW(nullptr, path, MAX_PATH);
-    if (n == 0 || n >= MAX_PATH)
-        return std::wstring();
-    return core::Settings::directoryOf(path);
-}
-
 // True when a file can be created in `directory` (Program Files is read-only for standard users
 // unless the installer granted write access).
 bool directoryWritable(const std::wstring& directory)
@@ -267,6 +293,56 @@ std::wstring roamingDirectory()
 }
 
 } // namespace
+
+// The folder of the running PDFbin.exe (declared in shell_internal.h: beside it can live
+// tessdata\ for OCR, and settings.ini/history.ini when the folder is writable).
+std::wstring executableDirectory()
+{
+    wchar_t path[MAX_PATH]{};
+    const DWORD n = GetModuleFileNameW(nullptr, path, MAX_PATH);
+    if (n == 0 || n >= MAX_PATH)
+        return std::wstring();
+    return core::Settings::directoryOf(path);
+}
+
+bool writeAllBytes(const std::wstring& path, const std::vector<uint8_t>& bytes)
+{
+    const HANDLE file = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE)
+        return false;
+    bool ok = true;
+    size_t done = 0;
+    while (ok && done < bytes.size()) {
+        const DWORD chunk = static_cast<DWORD>(std::min<size_t>(bytes.size() - done, 1u << 20));
+        DWORD written = 0;
+        ok = WriteFile(file, bytes.data() + done, chunk, &written, nullptr) && written == chunk;
+        done += written;
+    }
+    CloseHandle(file);
+    return ok;
+}
+
+bool readAllBytes(const std::wstring& path, std::vector<uint8_t>& bytes)
+{
+    bytes.clear();
+    const HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE)
+        return false;
+    bool ok = true;
+    uint8_t buffer[64 * 1024];
+    for (;;) {
+        DWORD got = 0;
+        if (!ReadFile(file, buffer, sizeof(buffer), &got, nullptr)) {
+            ok = false;               // a plain file reports EOF as a zero read, below
+            break;
+        }
+        if (got == 0)
+            break;
+        bytes.insert(bytes.end(), buffer, buffer + got);
+    }
+    CloseHandle(file);
+    return ok;
+}
 
 void Shell::loadSettings()
 {
@@ -308,6 +384,7 @@ void Shell::loadSettings()
                 core::Settings fresh;
                 m_settings.save(fresh);
                 fresh.saveTo(m_settingsPath);
+                log::info(L"settings", L"imported legacy %APPDATA%\\PDFbin\\settings.ini (builds 1-17 layout)");
             }
         }
         core::Settings store;
@@ -318,9 +395,33 @@ void Shell::loadSettings()
             const int recentCount = std::clamp(history.integer("Recent", "Count", 0), 0, 10);
             for (int i = 0; i < recentCount; ++i)
                 m_recentFiles.push_back(history.text("Recent", ("File" + std::to_string(i)).c_str()));
+            const int pinnedCount = std::clamp(history.integer("Pinned", "Count", 0), 0, 20);
+            for (int i = 0; i < pinnedCount; ++i)
+                m_pinnedFolders.push_back(history.text("Pinned", ("Folder" + std::to_string(i)).c_str()));
+            const int wizardCount = std::clamp(history.integer("WizardActions", "Count", 0), 0, 50);
+            for (int i = 0; i < wizardCount; ++i) {
+                const std::string n = std::to_string(i);
+                const std::wstring name = history.text("WizardActions", ("Name" + n).c_str());
+                const std::wstring steps = history.text("WizardActions", ("Steps" + n).c_str());
+                if (!name.empty() && !steps.empty())
+                    m_wizardActions.push_back({ name, steps });
+            }
         }
     }
+    // Diagnostics (build 61): the saved toggle decides whether this run writes
+    // pdfbin.log and crash reports; initialize() flushes anything buffered
+    // during the earliest start-up (e.g. the legacy-import note above).
+    log::initialize(m_settings.diagnosticLogging);
+    crash::setEnabled(m_settings.diagnosticLogging);
+    log::info(L"settings", util::format(L"settings=%s history=%s logging=%s crash-recovery=%s restore-session=%s recent=%d",
+                                        m_settingsPath.c_str(), m_historyPath.c_str(),
+                                        m_settings.diagnosticLogging ? L"on" : L"off",
+                                        m_settings.crashRecovery ? L"on" : L"off",
+                                        m_settings.restoreSession ? L"on" : L"off",
+                                        static_cast<int>(m_recentFiles.size())));
     m_themeChoice = static_cast<ThemeChoice>(m_settings.theme);
+    m_accentChoice = static_cast<AccentChoice>(std::clamp(m_settings.accent, 0, kAccentCount - 1));
+    m_ocrDictText = m_settings.ocrDictionary;
     m_railOnRight = m_settings.railOnRight;
     m_toolsPaneOpen = m_settings.toolsPane;
     if (m_settings.defaultPdfHandler)
@@ -329,7 +430,10 @@ void Shell::loadSettings()
 
 void Shell::persistSettings()
 {
+    writeRecoveryManifest();   // the open tabs, kept in step with history.ini below
     m_settings.theme = static_cast<int>(m_themeChoice);
+    m_settings.accent = static_cast<int>(m_accentChoice);
+    m_settings.ocrDictionary = m_ocrDictText;
     m_settings.railOnRight = m_railOnRight;
     m_settings.toolsPane = m_toolsPaneOpen;
     if (m_hwnd && m_settings.rememberWindow) {
@@ -371,6 +475,15 @@ void Shell::persistSettings()
     history.setInteger("Recent", "Count", static_cast<int>(m_recentFiles.size()));
     for (size_t i = 0; i < m_recentFiles.size(); ++i)
         history.setText("Recent", ("File" + std::to_string(i)).c_str(), m_recentFiles[i]);
+    history.setInteger("Pinned", "Count", static_cast<int>(m_pinnedFolders.size()));
+    for (size_t i = 0; i < m_pinnedFolders.size(); ++i)
+        history.setText("Pinned", ("Folder" + std::to_string(i)).c_str(), m_pinnedFolders[i]);
+    history.setInteger("WizardActions", "Count", static_cast<int>(m_wizardActions.size()));
+    for (size_t i = 0; i < m_wizardActions.size(); ++i) {
+        const std::string n = std::to_string(i);
+        history.setText("WizardActions", ("Name" + n).c_str(), m_wizardActions[i].first);
+        history.setText("WizardActions", ("Steps" + n).c_str(), m_wizardActions[i].second);
+    }
     history.saveTo(m_historyPath);
 }
 
@@ -461,6 +574,266 @@ void Shell::restoreSession()
         activateTab(static_cast<size_t>(active));
 }
 
+// ---- crash recovery --------------------------------------------------------------------------
+//
+// A clean quit clears the recovery folder (finishPendingClose), so anything left in it at
+// start-up means the last run died without closing: a crash, a kill, a power loss. During the
+// session every edit marks its tab pending; the 500 ms timer (WM_TIMER) flushes a snapshot of
+// the working file (Document::workingFileBytes, which keeps the document's encryption) to
+// %TEMP%\PDFbin\recovery\<id>.pdf once edits have been quiet for 2 s, and recovery.ini lists
+// every open tab (path, title, page, snapshot id) so even a clean document's place is kept.
+// Snapshots cannot be taken from an exception filter - MuPDF may hold locks mid-crash - which
+// is why they are written ahead, while the app is healthy. The one loss window is the last
+// 2 s of edits before a hard kill, the same trade every autosave makes.
+
+std::wstring Shell::recoveryDirectory()
+{
+    if (!m_recoveryDir.empty())
+        return m_recoveryDir;
+    wchar_t buffer[MAX_PATH]{};
+    const DWORD n = GetTempPathW(MAX_PATH, buffer);
+    if (n == 0 || n >= MAX_PATH)
+        return std::wstring();
+    std::wstring base(buffer, n);
+    while (!base.empty() && (base.back() == L'\\' || base.back() == L'/'))
+        base.pop_back();
+    const std::wstring dir = core::Settings::join(core::Settings::join(base, L"PDFbin"), L"recovery");
+    CreateDirectoryW(core::Settings::join(base, L"PDFbin").c_str(), nullptr);   // already there: fine
+    CreateDirectoryW(dir.c_str(), nullptr);
+    m_recoveryDir = dir;
+    m_recoveryManifest = core::Settings::join(dir, L"recovery.ini");
+    return dir;
+}
+
+void Shell::assignRecoveryId(DocumentTab& tab)
+{
+    if (!tab.recoveryId.empty())
+        return;
+    uint32_t hash = 2166136261u;                                    // FNV-1a over path + title
+    for (const wchar_t c : tab.path + tab.title) {
+        hash ^= static_cast<uint32_t>(c);
+        hash *= 16777619u;
+    }
+    tab.recoveryId = util::format(L"tab-%d-%llu-%08x", ++m_recoveryCounter,
+                                  static_cast<unsigned long long>(GetTickCount64()), hash);
+}
+
+void Shell::markRecoveryPending(DocumentTab& tab)
+{
+    if (!m_settings.crashRecovery)
+        return;
+    tab.recoveryPending = true;
+    tab.recoveryDirtyTick = GetTickCount64();
+}
+
+namespace {
+
+// recovery\<id>.pdf for a tab's snapshot id ("" when there is no folder or no id).
+std::wstring snapshotFile(const std::wstring& directory, const std::wstring& id)
+{
+    return id.empty() ? std::wstring() : core::Settings::join(directory, id + L".pdf");
+}
+
+bool snapshotExists(const std::wstring& directory, const std::wstring& id)
+{
+    const std::wstring file = snapshotFile(directory, id);
+    return !file.empty() && GetFileAttributesW(file.c_str()) != INVALID_FILE_ATTRIBUTES;
+}
+
+} // namespace
+
+bool Shell::writeRecoverySnapshot(DocumentTab& tab)
+{
+    if (!tab.document || !tab.document->isOpen())
+        return false;
+    assignRecoveryId(tab);
+    const std::wstring directory = recoveryDirectory();
+    if (directory.empty())
+        return false;
+    std::vector<uint8_t> bytes;
+    try {
+        bytes = tab.document->workingFileBytes();
+    } catch (const std::exception&) {
+        return false;                                             // the timer retries quietly next edit
+    }
+    if (bytes.empty())
+        return false;
+    // A temporary sibling first, then an atomic replace: a crash mid-write keeps the old snapshot.
+    const std::wstring temporary = core::Settings::join(directory, tab.recoveryId + L".pdf.tmp");
+    const std::wstring finalFile = snapshotFile(directory, tab.recoveryId);
+    if (!writeAllBytes(temporary, bytes))
+        return false;
+    if (!MoveFileExW(temporary.c_str(), finalFile.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+        DeleteFileW(temporary.c_str());
+        return false;
+    }
+    tab.recoverySnapshot = true;
+    return true;
+}
+
+void Shell::flushRecoverySnapshots(bool force)
+{
+    if (!m_settings.crashRecovery || m_tabs.empty())
+        return;
+    const ULONGLONG now = GetTickCount64();
+    const std::wstring directory = recoveryDirectory();
+    if (directory.empty())
+        return;
+    bool manifestDirty = false;
+    for (DocumentTab& tab : m_tabs) {
+        if (!tab.document || !tab.document->isOpen())
+            continue;
+        const bool needsSnapshot = tab.unsavedBase || tab.path.empty() || tab.document->isDirty();
+        if (needsSnapshot) {
+            const bool due = tab.recoveryPending && (force || now - tab.recoveryDirtyTick >= 2000);
+            if (due) {
+                if (writeRecoverySnapshot(tab))
+                    manifestDirty = true;
+                tab.recoveryPending = false;      // written, or failed: do not retry every tick
+            } else if (!tab.recoveryPending && !tab.recoverySnapshot) {
+                // A tab that never marked itself pending (created by a path that did not go
+                // through applyPageEdit/openDocumentTab): snapshot it now rather than never.
+                if (writeRecoverySnapshot(tab))
+                    manifestDirty = true;
+            }
+        } else if (tab.recoverySnapshot) {
+            // Back to clean (undo to the saved state, a save): the file on disk is the truth
+            // now, and a stale snapshot would resurrect undone edits after a crash.
+            deleteRecoverySnapshot(tab.recoveryId);
+            tab.recoverySnapshot = false;
+            tab.recoveryPending = false;
+            manifestDirty = true;
+        }
+        if (tab.recoveryPage != tab.page)
+            manifestDirty = true;
+    }
+    if (manifestDirty)
+        writeRecoveryManifest();
+}
+
+void Shell::writeRecoveryManifest()
+{
+    if (!m_settings.crashRecovery)
+        return;
+    const std::wstring directory = recoveryDirectory();
+    if (directory.empty())
+        return;
+    core::Settings store;
+    store.setInteger("Recovery", "Count", static_cast<int>(m_tabs.size()));
+    for (size_t i = 0; i < m_tabs.size(); ++i) {
+        DocumentTab& tab = m_tabs[i];
+        assignRecoveryId(tab);
+        const std::string n = std::to_string(i);
+        store.setText("Recovery", ("Path" + n).c_str(), tab.path);
+        store.setText("Recovery", ("Title" + n).c_str(), tab.title);
+        store.setInteger("Recovery", ("Page" + n).c_str(), tab.page);
+        store.setText("Recovery", ("Snapshot" + n).c_str(), tab.recoveryId);
+        tab.recoveryPage = tab.page;
+    }
+    store.setInteger("Recovery", "Active", m_active < m_tabs.size() ? static_cast<int>(m_active) : 0);
+    store.saveTo(m_recoveryManifest);
+}
+
+void Shell::deleteRecoverySnapshot(const std::wstring& id)
+{
+    if (id.empty())
+        return;
+    const std::wstring directory = recoveryDirectory();
+    if (directory.empty())
+        return;
+    DeleteFileW(snapshotFile(directory, id).c_str());
+    DeleteFileW(core::Settings::join(directory, id + L".pdf.tmp").c_str());
+}
+
+void Shell::clearRecoverySnapshots()
+{
+    const std::wstring directory = recoveryDirectory();
+    if (directory.empty())
+        return;
+    // Every snapshot the manifest knows of, plus the open tabs' own (belt and braces).
+    core::Settings store;
+    if (store.loadFrom(m_recoveryManifest)) {
+        const int count = std::clamp(store.integer("Recovery", "Count", 0), 0, 32);
+        for (int i = 0; i < count; ++i)
+            deleteRecoverySnapshot(store.text("Recovery", ("Snapshot" + std::to_string(i)).c_str()));
+    }
+    for (const DocumentTab& tab : m_tabs)
+        deleteRecoverySnapshot(tab.recoveryId);
+    DeleteFileW(m_recoveryManifest.c_str());
+}
+
+bool Shell::restoreRecoveredDocuments()
+{
+    if (!m_settings.crashRecovery)
+        return false;
+    const std::wstring directory = recoveryDirectory();
+    if (directory.empty() || GetFileAttributesW(m_recoveryManifest.c_str()) == INVALID_FILE_ATTRIBUTES)
+        return false;                                             // nothing left by an unclean exit
+    core::Settings store;
+    if (!store.loadFrom(m_recoveryManifest))
+        return false;
+    struct Entry {
+        std::wstring path, title, snapshot;
+        int page = 0;
+    };
+    // Read every entry before opening any tab: opening writes manifests again, and an
+    // interrupted restore must not lose the entries it has not reached yet.
+    std::vector<Entry> entries;
+    const int count = std::clamp(store.integer("Recovery", "Count", 0), 0, 32);
+    for (int i = 0; i < count; ++i) {
+        const std::string n = std::to_string(i);
+        entries.push_back(Entry{ store.text("Recovery", ("Path" + n).c_str()),
+                                 store.text("Recovery", ("Title" + n).c_str()),
+                                 store.text("Recovery", ("Snapshot" + n).c_str()),
+                                 store.integer("Recovery", ("Page" + n).c_str(), 0) });
+    }
+    int opened = 0;
+    for (const Entry& entry : entries) {
+        std::unique_ptr<Document> doc;
+        bool fromSnapshot = false;
+        std::vector<uint8_t> bytes;
+        if (snapshotExists(directory, entry.snapshot) && readAllBytes(snapshotFile(directory, entry.snapshot), bytes) && !bytes.empty()) {
+            try {
+                doc = Document::fromBytes(bytes);                 // the unsaved working state
+                fromSnapshot = true;
+            } catch (const std::exception&) {
+                doc.reset();                                      // a torn snapshot: fall through to the file
+            }
+        }
+        if (!doc && !entry.path.empty() && GetFileAttributesW(entry.path.c_str()) != INVALID_FILE_ATTRIBUTES) {
+            try {
+                doc = std::make_unique<Document>();
+                doc->open(entry.path);
+            } catch (const std::exception&) {
+                doc.reset();
+            }
+        }
+        if (!doc)
+            continue;                                             // file gone and no snapshot: nothing to recover
+        std::wstring title = entry.title.empty() ? util::fileNamePart(entry.path) : entry.title;
+        if (fromSnapshot && title.find(L" (recovered)") == std::wstring::npos)
+            title += L" (recovered)";
+        openDocumentTab(std::move(doc), title, entry.path, entry.page);
+        if (DocumentTab* tab = activeTab()) {
+            if (!entry.snapshot.empty())
+                tab->recoveryId = entry.snapshot;                 // keep writing to the same snapshot file
+            tab->unsavedBase = fromSnapshot;
+            tab->recoverySnapshot = fromSnapshot;
+            tab->recoveryPending = false;
+            if (fromSnapshot)
+                tab->modified = true;                             // differs from the file until saved
+        }
+        ++opened;
+    }
+    if (opened == 0)
+        return false;
+    writeRecoveryManifest();
+    toast(util::format(L"Recovered %d document%s from the last PDFbin session. "
+                       L"Unsaved changes are kept in the recovered tabs; save to keep them in their files.",
+                       opened, opened == 1 ? L"" : L"s"));
+    return true;
+}
+
 LRESULT CALLBACK Shell::wndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) noexcept
 {
     Shell* self = reinterpret_cast<Shell*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
@@ -497,8 +870,10 @@ void Shell::onSize()
 void Shell::applyTheme()
 {
     m_systemDark = util::isSystemDarkTheme();
-    const bool dark = m_themeChoice == ThemeChoice::Dark || (m_themeChoice == ThemeChoice::System && m_systemDark);
-    m_theme = dark ? Theme::darkTheme() : Theme::lightTheme();
+    const bool black = m_themeChoice == ThemeChoice::Black;
+    const bool dark = black || m_themeChoice == ThemeChoice::Dark || (m_themeChoice == ThemeChoice::System && m_systemDark);
+    m_theme = black ? Theme::blackTheme() : dark ? Theme::darkTheme() : Theme::lightTheme();
+    m_theme.setAccent(m_accentChoice);
     if (m_hwnd) {
         const BOOL useDark = dark ? TRUE : FALSE;
         DwmSetWindowAttribute(m_hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &useDark, sizeof(useDark));
@@ -509,6 +884,13 @@ void Shell::applyTheme()
 void Shell::setTheme(ThemeChoice choice)
 {
     m_themeChoice = choice;
+    applyTheme();
+    persistSettings();
+}
+
+void Shell::setAccent(AccentChoice choice)
+{
+    m_accentChoice = choice;
     applyTheme();
     persistSettings();
 }
@@ -587,10 +969,18 @@ LRESULT Shell::handleMessage(UINT msg, WPARAM wParam, LPARAM lParam)
         if (wParam != SIZE_MINIMIZED)
             onSize();
         return 0;
-    case WM_PAINT:
+    case WM_PAINT: {
+        // BeginPaint/EndPaint (build 53), not ValidateRect(nullptr): EndPaint
+        // validates only the region captured here, so a repaint queued while a
+        // nested paint was skipped (render() re-entrancy guard) is NOT
+        // validated away - the old pairing silently lost those paints, which
+        // is part of the overlay freeze users reported.
+        PAINTSTRUCT ps{};
+        BeginPaint(m_hwnd, &ps);
         render();
-        ValidateRect(m_hwnd, nullptr);
+        EndPaint(m_hwnd, &ps);
         return 0;
+    }
     case WM_DPICHANGED: {
         m_dpi = static_cast<float>(HIWORD(wParam));
         m_scale = m_dpi / 96.0f;
@@ -606,6 +996,8 @@ LRESULT Shell::handleMessage(UINT msg, WPARAM wParam, LPARAM lParam)
     case WM_ACTIVATE:
         if (LOWORD(wParam) != WA_INACTIVE)
             invalidate();
+        else
+            flushRecoverySnapshots(true);   // leaving the app: snapshots go out now, not in 2 s
         return 0;
     case WM_SETTINGCHANGE:
         // Windows' "Choose your mode" (light / dark apps) broadcasts this; follow it when the
@@ -628,10 +1020,16 @@ LRESULT Shell::handleMessage(UINT msg, WPARAM wParam, LPARAM lParam)
         return 1;
     case WM_TIMER:
         if (wParam == 1) {
+            presenterStep();   // /Dur auto-advance + a click's deferred turn (build 46)
+            if (m_fullScreen && m_settings.pageTransitions && !m_pointerHidden && m_lastPointerMoveMs != 0
+                && GetTickCount64() - m_lastPointerMoveMs >= 3000) {
+                m_pointerHidden = true;
+                ShowCursor(FALSE);   // pdfcraft HIDE_POINTER_AFTER = 3 s
+            }
             // Cursor blink / toast expiry.
             if (!m_toasts.empty() || m_ui->isFocused("page") || m_ui->isFocused("zoom"))
                 invalidate();
-            SetTimer(m_hwnd, 1, 500, nullptr);
+            flushRecoverySnapshots();   // crash-recovery snapshots that fell due (2 s quiet)
         }
         return 0;
     case WM_MOUSEMOVE: {
@@ -641,6 +1039,12 @@ LRESULT Shell::handleMessage(UINT msg, WPARAM wParam, LPARAM lParam)
         m_input.dy = y - (m_input.y < -1e8f ? y : m_input.y);
         m_input.x = x;
         m_input.y = y;
+        // Presenter: movement wakes a hidden pointer and restarts its hide timer.
+        m_lastPointerMoveMs = GetTickCount64();
+        if (m_pointerHidden) {
+            m_pointerHidden = false;
+            ShowCursor(TRUE);
+        }
         if (m_captionDragging) {
             // Screen coordinates throughout (GetCursorPos / GetWindowRect / SetWindowPos).
             POINT cursor{};
@@ -719,9 +1123,11 @@ LRESULT Shell::handleMessage(UINT msg, WPARAM wParam, LPARAM lParam)
             // over another layer, the canvas tool does not see it).
             const bool covered = m_popup.has_value() || m_dialog.kind != DialogKind::None ||
                                  (m_findOpen && pointIn(findBarRect(), x, y)) ||
+                                 (bannerVisible() && pointIn(bannerRect(), x, y)) ||
                                  (m_mode != Mode::Read && !m_fullScreen && pointIn(m_palette, x, y)) ||
                                  (m_selMenuVisible && pointIn(m_selMenu, x, y)) ||
-                                 (m_aiPopup && pointIn(m_aiPopupRect, x, y));
+                                 (m_aiPopup && pointIn(m_aiPopupRect, x, y)) ||
+                                 (m_webViewPopup && pointIn(m_webEmbedRect, x, y));
             const bool hand = !covered && (m_spaceHeld || m_tool == Tool::Hand || m_overLink) && overPage && hasDocument();
             // Splitter cursors on the pane edges (6 DIP band, like the drag area).
             const bool onSplit = (m_toolsPaneOpen && Ui::width(m_toolsPane) > 0 && std::fabs(x - m_toolsPane.right) < 5) ||
@@ -744,7 +1150,17 @@ LRESULT Shell::handleMessage(UINT msg, WPARAM wParam, LPARAM lParam)
                     }
                 }
             }
-            const wchar_t* cursor = hand ? IDC_HAND : onSplit ? IDC_SIZEWE : cross ? IDC_CROSS : text ? IDC_IBEAM : IDC_ARROW;
+            const wchar_t* annotCursor = nullptr;
+            if (!covered && m_overAnnotHandle >= 0) {
+                switch (m_overAnnotHandle) {
+                case 0: annotCursor = IDC_SIZEALL; break;
+                case 1: case 5: annotCursor = IDC_SIZENWSE; break;
+                case 3: case 7: annotCursor = IDC_SIZENESW; break;
+                case 2: case 6: annotCursor = IDC_SIZENS; break;
+                default: annotCursor = IDC_SIZEWE; break;
+                }
+            }
+            const wchar_t* cursor = hand ? IDC_HAND : annotCursor ? annotCursor : onSplit ? IDC_SIZEWE : cross ? IDC_CROSS : text ? IDC_IBEAM : IDC_ARROW;
             SetCursor(LoadCursorW(nullptr, cursor));
             return TRUE;
         }
@@ -755,6 +1171,16 @@ LRESULT Shell::handleMessage(UINT msg, WPARAM wParam, LPARAM lParam)
         m_captionDragging = false;
         m_paletteDragging = false;
         ReleaseCapture();
+        invalidate();
+        return 0;
+    case WM_CAPTURECHANGED:
+        // Capture taken away without a button-up reaching us (the overlay
+        // child destroyed mid-drag, Alt-Tab, ...): drop the press state
+        // instead of wedging input with m_input.down stuck true (build 53).
+        m_input.down = false;
+        m_captionDragging = false;
+        m_paletteDragging = false;
+        m_draggingPanelSplit = false;
         invalidate();
         return 0;
     case WM_LBUTTONDBLCLK: {
@@ -790,9 +1216,9 @@ LRESULT Shell::handleMessage(UINT msg, WPARAM wParam, LPARAM lParam)
         // Title bar appearance button: "Appearance settings…" context menu (chrome.rs).
         if (m_ui && m_ui->inside(m_appearanceRect)) {
             std::vector<MenuItem> items;
-            const wchar_t* labels[] = { L"System", L"Light", L"Dark" };
-            const CommandId cmds[] = { CommandId::ViewThemeSystem, CommandId::ViewThemeLight, CommandId::ViewThemeDark };
-            for (int i = 0; i < 3; ++i) {
+            const wchar_t* labels[] = { L"System", L"Light", L"Dark", L"Black" };
+            const CommandId cmds[] = { CommandId::ViewThemeSystem, CommandId::ViewThemeLight, CommandId::ViewThemeDark, CommandId::ViewThemeBlack };
+            for (int i = 0; i < 4; ++i) {
                 MenuItem it;
                 it.label = labels[i];
                 it.command = cmds[i];
@@ -867,6 +1293,18 @@ LRESULT Shell::handleMessage(UINT msg, WPARAM wParam, LPARAM lParam)
                 clearSelection(*t);                      // Escape clears the text selection
                 m_input.escape = false;
             }
+        } else if (m_fullScreen && m_settings.pageTransitions && (key == VK_SPACE || key == VK_RETURN || key == VK_BACK) && !m_splitView && !m_ui->hasFocus()) {
+            // Presenter keys turn pages at once (pdfcraft PRESENT_KEYS + Submit):
+            // Space/Enter forward, Backspace or Shift+Enter back.
+            DocumentTab* tab = activeTab();
+            if (tab && tab->document && tab->document->isOpen() && m_presentPage >= 0) {
+                const bool forward = key != VK_BACK && !shift;
+                const int target = m_presentPage + (forward ? 1 : -1);
+                if (target >= 0 && target < tab->document->pageCount()) {
+                    turnRow(*tab, forward, false);
+                    invalidate();
+                }
+            }
         } else if (key == VK_RETURN) {
             m_input.enter = true;
         } else if (key == VK_SPACE && !m_ui->hasFocus()) {
@@ -879,6 +1317,12 @@ LRESULT Shell::handleMessage(UINT msg, WPARAM wParam, LPARAM lParam)
             }
         } else if (key == VK_DELETE && !m_ui->hasFocus() && m_selImagePage >= 0) {
             deleteSelectedImage();                     // Delete removes the picked image (Edit-text tool)
+        } else if (key == VK_DELETE && !m_ui->hasFocus() && hasDocument() && annotSelectionValid(*activeTab())) {
+            DocumentTab* tab = activeTab();
+            const Document::AnnotRef ref = m_selAnnot;
+            clearAnnotSelection();
+            applyPageEdit(*tab, "Delete annotation", Document::Right::Annotate,
+                          [ref](Document& doc) { doc.deleteAnnotation(ref); });
         }
         // A focused text field takes the editing keys (craft-libs `EditCommands` and the caret
         // moves, `behavior` `intent.rs`): while a field has the focus they are its keys, not the
@@ -932,12 +1376,44 @@ LRESULT Shell::handleMessage(UINT msg, WPARAM wParam, LPARAM lParam)
         invalidate();
         return 0;
     }
+    case WM_DROPFILES: {
+        // Files dropped from Explorer (DragAcceptFiles in createWindow). Only PDFs open -
+        // Document::open is the PDF mime - anything else is counted and reported once.
+        const HDROP drop = reinterpret_cast<HDROP>(wParam);
+        const UINT count = DragQueryFileW(drop, 0xFFFFFFFF, nullptr, 0);
+        int opened = 0, skipped = 0;
+        for (UINT i = 0; i < count; ++i) {
+            const UINT length = DragQueryFileW(drop, i, nullptr, 0);
+            std::wstring path(length + 1, L'\0');
+            const UINT copied = length > 0 ? DragQueryFileW(drop, i, path.data(), length + 1) : 0;
+            path.resize(copied);   // the copied count excludes the null terminator
+            const size_t dot = path.find_last_of(L'.');
+            const bool isPdf = dot != std::wstring::npos && util::lower(path.substr(dot + 1)) == L"pdf" &&
+                               (GetFileAttributesW(path.c_str()) & FILE_ATTRIBUTE_DIRECTORY) == 0;
+            if (isPdf) {
+                openPath(path);
+                ++opened;
+            } else {
+                ++skipped;
+            }
+        }
+        DragFinish(drop);
+        if (skipped > 0)
+            toast(opened > 0 ? util::format(L"Opened %d PDF%s; %d other file%s skipped.",
+                                            opened, opened == 1 ? L"" : L"s", skipped, skipped == 1 ? L"" : L"s")
+                             : L"Only PDF files can be dropped on PDFbin.");
+        invalidate();
+        return 0;
+    }
     case WM_CLOSE:
         // pdfcraft's close guard, quit scope: clean tabs close at once, every unsaved
         // document asks before the window goes away.
+        log::info(L"app", L"WM_CLOSE: quit requested");
+        flushRecoverySnapshots(true);   // if the quit is cancelled, the snapshots are fresh
         beginClose(PendingClose::Quit);
         return 0;
     case WM_DESTROY:
+        log::info(L"app", L"WM_DESTROY: window destroyed, posting quit");
         m_running = false;
         PostQuitMessage(0);
         return 0;
@@ -1053,6 +1529,26 @@ bool Shell::handleAccelerators(int key, bool ctrl, bool shift, bool alt)
         }
         if (m_ui->isFocused("find") || m_ui->isFocused("replace") || m_ui->isFocused("page") || m_ui->isFocused("zoom"))
             return false;
+        if (m_dialog.kind == DialogKind::None && !m_tbActive && !m_ui->hasFocus() && annotSelectionValid(*tab)) {
+            // Arrows nudge the selected annotation (1 pt, Shift = 10 pt); the page does not turn.
+            const float step = shift ? 10.0f : 1.0f;
+            float dx = 0, dy = 0;
+            if (key == VK_LEFT) dx = -step;
+            else if (key == VK_RIGHT) dx = step;
+            else if (key == VK_UP) dy = -step;
+            else dy = step;
+            const Document::AnnotRef ref = m_selAnnot;
+            const float nx0 = m_selAnnotX0 + dx, ny0 = m_selAnnotY0 + dy, nx1 = m_selAnnotX1 + dx, ny1 = m_selAnnotY1 + dy;
+            m_keepAnnotSel = true;
+            const bool ok = applyPageEdit(*tab, "Move annotation", Document::Right::Annotate,
+                                          [ref, nx0, ny0, nx1, ny1](Document& doc) { doc.setAnnotationRect(ref, nx0, ny0, nx1, ny1); });
+            m_keepAnnotSel = false;
+            if (ok) {
+                m_selAnnotX0 = nx0; m_selAnnotY0 = ny0; m_selAnnotX1 = nx1; m_selAnnotY1 = ny1;
+                tab->annotsPage = -1;
+            }
+            return true;
+        }
         const bool forward = key == VK_RIGHT || key == VK_DOWN;
         const bool across = key == VK_LEFT || key == VK_RIGHT;
         if (shift && ctrl && !across) {

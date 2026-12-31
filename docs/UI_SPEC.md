@@ -143,8 +143,9 @@ splitter. Dropping files anywhere shows a full-window veil "Drop to open the fil
   place. `Esc` clears the field first, then closes the bar; switching tabs closes it.
 * **Zoom and the wheel** (`WheelScheme::Scroll`, craft-libs `ui-canvas/navigate/wheel.rs`):
   plain wheel scrolls (100 pt a notch by the scroll speed, `canvas/scroll_speed.rs`; in paged
-  view at the end of a row it turns the page); `Shift` or `Ctrl` + wheel pans sideways; `Alt`
-  + wheel zooms about the pointer by 1.1 per notch; `Shift Alt` + wheel steps the zoom ladder
+  view at the end of a row it turns the page); `Ctrl` + wheel zooms about the pointer by 1.1
+  per notch (the Acrobat/browser convention, PDFbin build 30; `Alt` + wheel does the same);
+  `Shift` (or `Ctrl Shift`) + wheel pans sideways; `Shift Alt` + wheel steps the zoom ladder
   (`ZoomLadder`: 8, 12.5, 17, 25, 33, 50, 67, 100, 200, 300, 400, 500, 600, 700, 800, 1200,
   1600, 3200, 6400 % within PDFbin's range); the scrollbar is hidden until hovered.
   Space-drag pans with the hand cursor. 8 %–6400 %. Fit visible = the page's ink bounds (`Fit::None` + a `Rect`

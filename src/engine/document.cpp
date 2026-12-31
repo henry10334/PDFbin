@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstring>
 #include <functional>
+#include <set>
 
 namespace pdfbin {
 
@@ -19,6 +20,7 @@ using mupdf::PageRef;
 using mupdf::STextRef;
 using mupdf::LinkRef;
 using mupdf::PixmapRef;
+using mupdf::DeviceRef;
 
 Document::Document() : m_impl(std::make_unique<Impl>()) {}
 Document::~Document() = default;
@@ -286,6 +288,65 @@ std::string Document::metadata(const char* key) const
     return std::string(buf);
 }
 
+std::vector<PageTransitionInfo> Document::transitions()
+{
+    std::vector<PageTransitionInfo> out;
+    if (!isOpen()) return out;
+    guarded(m_impl->ctx->get(), [&](fz_context* c) {
+        pdf_document* docRaw = pdfOf(m_impl->doc.get());
+        const int count = pdf_count_pages(c, docRaw);
+        auto resolve = [&](pdf_obj* o) { return o ? pdf_resolve_indirect(c, o) : nullptr; };
+        auto nameOf = [&](pdf_obj* dict, const char* key, std::string& into) {
+            pdf_obj* v = resolve(pdf_dict_gets(c, dict, key));
+            if (v && pdf_is_name(c, v)) into = pdf_to_name(c, v);
+        };
+        auto realOf = [&](pdf_obj* dict, const char* key, float& value) {
+            pdf_obj* v = resolve(pdf_dict_gets(c, dict, key));
+            if (v && (pdf_is_int(c, v) || pdf_is_real(c, v)))
+                value = static_cast<float>(pdf_to_real(c, v));
+        };
+        for (int i = 0; i < count; ++i) {
+            pdf_obj* pageObj = resolve(pdf_lookup_page_obj(c, docRaw, i));
+            if (!pageObj) continue;
+            float dur = -1.0f;
+            realOf(pageObj, "Dur", dur);
+            const bool hasDur = dur >= 0.0f;
+            pdf_obj* trans = resolve(pdf_dict_gets(c, pageObj, "Trans"));
+            const bool hasTrans = trans && pdf_is_dict(c, trans);
+            if (!hasTrans && !hasDur) continue;
+            PageTransitionInfo t;
+            t.page = i;
+            t.hasDisplay = hasDur;
+            t.display = hasDur ? std::min(dur, 86400.0f) : 0.0f;
+            if (hasTrans) {
+                nameOf(trans, "S", t.style);
+                float d = 1.0f;
+                realOf(trans, "D", d);
+                t.duration = (d >= 0.0f && d < 1e30f) ? d : 1.0f;
+                std::string dm;
+                nameOf(trans, "Dm", dm);
+                t.horizontal = dm != "V";
+                std::string m;
+                nameOf(trans, "M", m);
+                t.inward = m != "O";
+                t.direction = 0;
+                pdf_obj* di = resolve(pdf_dict_gets(c, trans, "Di"));
+                if (di && pdf_is_name(c, di)) {
+                    if (std::string(pdf_to_name(c, di)) == "None") t.direction = -1;
+                } else if (di && (pdf_is_int(c, di) || pdf_is_real(c, di))) {
+                    const int dv = static_cast<int>(pdf_to_real(c, di));
+                    t.direction = (dv == 90 || dv == 180 || dv == 270 || dv == 315) ? dv : 0;
+                }
+                float ss = 1.0f;
+                realOf(trans, "SS", ss);
+                t.scale = ss > 0.0f ? ss : 1.0f;
+            }
+            out.push_back(t);
+        }
+    });
+    return out;
+}
+
 PageBitmap Document::renderPage(int pageIndex, double pixelsPerPoint, bool nightMode) const
 {
     if (!isOpen())
@@ -315,6 +376,85 @@ PageBitmap Document::renderPage(int pageIndex, double pixelsPerPoint, bool night
     bitmap.pixels.assign(pix->samples, pix->samples + static_cast<size_t>(pix->stride) * pix->h);
     if (nightMode)
         tintForNight(bitmap);
+    return bitmap;
+}
+
+PageBitmap Document::renderRegion(int pageIndex, const PageRect& rect, double pixelsPerPoint, bool nightMode) const
+{
+    if (!isOpen() || pixelsPerPoint <= 0 || rect.width() <= 0 || rect.height() <= 0)
+        return {};
+    fz_context* ctx = m_impl->ctx->get();
+    fz_document* doc = m_impl->doc.get();
+    fz_page* pageRaw = nullptr;
+    guarded(ctx, [&](fz_context* c) { pageRaw = fz_load_page(c, doc, pageIndex); });
+    PageRef page(ctx, pageRaw);
+
+    // The same recipe as MuPDF's fz_new_pixmap_from_page, clipped to the region: the pixmap
+    // bbox is the region in device pixels, the draw device carries the page scale, and
+    // fz_run_page (contents + annotations + widgets, exactly like renderPage) rasterises
+    // into it — the device clips, so only this region is drawn.
+    const fz_matrix ctm = fz_scale(static_cast<float>(pixelsPerPoint), static_cast<float>(pixelsPerPoint));
+    const fz_irect bbox = fz_round_rect(fz_transform_rect(fz_rect{ rect.x0, rect.y0, rect.x1, rect.y1 }, ctm));
+    const int pixW = bbox.x1 - bbox.x0, pixH = bbox.y1 - bbox.y0;
+    if (pixW <= 0 || pixH <= 0 || pixW > 65536 || pixH > 65536)
+        return {};
+    fz_pixmap* pixRaw = nullptr;
+    guarded(ctx, [&](fz_context* c) {
+        pixRaw = fz_new_pixmap_with_bbox(c, fz_device_bgr(c), bbox, nullptr, 1);
+    });
+    PixmapRef pix(ctx, pixRaw);
+    guarded(ctx, [&](fz_context* c) {
+        DeviceRef dev(c, fz_new_draw_device(c, ctm, pix.get()));
+        fz_clear_pixmap(c, pix.get());
+        fz_run_page(c, page.get(), dev.get(), fz_identity, nullptr);
+        fz_close_device(c, dev.get());
+    });
+    PageBitmap bitmap;
+    bitmap.width = pix->w;
+    bitmap.height = pix->h;
+    bitmap.stride = static_cast<int>(pix->stride);   // ptrdiff_t in MuPDF >= 1.24
+    bitmap.pixels.assign(pix->samples, pix->samples + static_cast<size_t>(pix->stride) * pix->h);
+    if (nightMode)
+        tintForNight(bitmap);
+    return bitmap;
+}
+
+PageBitmap Document::renderPageCmyk(int pageIndex, double pixelsPerPoint) const
+{
+    // The renderRegion recipe in a CMYK pixmap (the print-readiness ink check,
+    // build 49): samples are C, M, Y, K ink amounts at the pixmap's stride
+    // (no alpha plane), unlike the BGR renders elsewhere.
+    if (!isOpen() || pixelsPerPoint <= 0)
+        return {};
+    fz_context* ctx = m_impl->ctx->get();
+    fz_document* doc = m_impl->doc.get();
+    fz_page* pageRaw = nullptr;
+    guarded(ctx, [&](fz_context* c) { pageRaw = fz_load_page(c, doc, pageIndex); });
+    PageRef page(ctx, pageRaw);
+    const PageRect bounds = pageBounds(pageIndex);
+    if (bounds.width() <= 0 || bounds.height() <= 0)
+        return {};
+    const fz_matrix ctm = fz_scale(static_cast<float>(pixelsPerPoint), static_cast<float>(pixelsPerPoint));
+    const fz_irect bbox = fz_round_rect(fz_transform_rect(fz_rect{ bounds.x0, bounds.y0, bounds.x1, bounds.y1 }, ctm));
+    const int pixW = bbox.x1 - bbox.x0, pixH = bbox.y1 - bbox.y0;
+    if (pixW <= 0 || pixH <= 0 || pixW > 65536 || pixH > 65536)
+        return {};
+    fz_pixmap* pixRaw = nullptr;
+    guarded(ctx, [&](fz_context* c) {
+        pixRaw = fz_new_pixmap_with_bbox(c, fz_device_cmyk(c), bbox, nullptr, 0);
+    });
+    PixmapRef pix(ctx, pixRaw);
+    guarded(ctx, [&](fz_context* c) {
+        DeviceRef dev(c, fz_new_draw_device(c, ctm, pix.get()));
+        fz_clear_pixmap(c, pix.get());
+        fz_run_page(c, page.get(), dev.get(), fz_identity, nullptr);
+        fz_close_device(c, dev.get());
+    });
+    PageBitmap bitmap;
+    bitmap.width = pix->w;
+    bitmap.height = pix->h;
+    bitmap.stride = static_cast<int>(pix->stride);
+    bitmap.pixels.assign(pix->samples, pix->samples + static_cast<size_t>(pix->stride) * pix->h);
     return bitmap;
 }
 
@@ -590,6 +730,40 @@ std::vector<FieldInfo> Document::fields() const
     return out;
 }
 
+namespace {
+
+// Mirrors MuPDF's populate_ui (pdf-layer.c): strings in /Order become header rows,
+// references to OCGs listed in /OCGs become layer rows (unknown refs are skipped), arrays
+// recurse. The result pairs 1:1 with pdf_count_layer_config_ui entries of the default
+// configuration, giving each panel row its OCG identity for authoring edits.
+void layerUiWalk(fz_context* c, pdf_obj* order, const std::set<int>& ocgNums,
+                 std::set<int>& path, std::vector<std::pair<int, int>>& out)
+{
+    if (!order || !pdf_is_array(c, order))
+        return;
+    const int len = pdf_array_len(c, order);
+    for (int i = 0; i < len; ++i) {
+        pdf_obj* item = pdf_array_get(c, order, i);
+        if (pdf_is_array(c, item)) {
+            const int num = pdf_is_indirect(c, item) ? pdf_to_num(c, item) : 0;
+            if (num > 0 && !path.insert(num).second)
+                continue;                       // cyclic /Order: MuPDF stops here too
+            layerUiWalk(c, pdf_is_indirect(c, item) ? pdf_resolve_indirect(c, item) : item,
+                        ocgNums, path, out);
+            if (num > 0)
+                path.erase(num);
+        } else if (pdf_is_string(c, item)) {
+            out.push_back({ -1, 0 });
+        } else if (pdf_is_indirect(c, item)) {
+            const int num = pdf_to_num(c, item);
+            if (num > 0 && ocgNums.count(num))
+                out.push_back({ num, pdf_to_gen(c, item) });
+        }
+    }
+}
+
+} // namespace
+
 std::vector<LayerInfo> Document::layers() const
 {
     std::vector<LayerInfo> out;
@@ -606,8 +780,48 @@ std::vector<LayerInfo> Document::layers() const
                 l.uiName = info.text;
             l.name = l.uiName;
             l.visible = info.selected != 0;
+            l.locked = info.locked != 0;
+            l.header = info.type == PDF_LAYER_UI_LABEL;
+            l.depth = info.depth;
         });
         out.push_back(std::move(l));
+    }
+    // Authoring identity per row (see layerUiWalk). Only trusted when the walk and MuPDF's
+    // UI agree in length; otherwise rows stay unaddressed (ocgNum -1) and authoring skips them.
+    std::vector<std::pair<int, int>> uiOcg;
+    guarded(m_impl->ctx->get(), [&](fz_context* c) {
+        pdf_document* doc = pdfOf(m_impl->doc.get());
+        pdf_obj* props = pdf_dict_get(c, pdf_dict_get(c, pdf_trailer(c, doc), PDF_NAME(Root)), PDF_NAME(OCProperties));
+        if (!props)
+            return;
+        if (pdf_is_indirect(c, props))
+            props = pdf_resolve_indirect(c, props);
+        if (!pdf_is_dict(c, props))
+            return;
+        std::set<int> ocgNums;
+        pdf_obj* ocgs = pdf_dict_get(c, props, PDF_NAME(OCGs));
+        if (ocgs && pdf_is_indirect(c, ocgs))
+            ocgs = pdf_resolve_indirect(c, ocgs);
+        if (ocgs && pdf_is_array(c, ocgs)) {
+            for (int i = 0; i < pdf_array_len(c, ocgs); ++i) {
+                pdf_obj* ref = pdf_array_get(c, ocgs, i);
+                if (pdf_is_indirect(c, ref))
+                    ocgNums.insert(pdf_to_num(c, ref));
+            }
+        }
+        pdf_obj* config = pdf_dict_get(c, props, PDF_NAME(D));
+        if (config && pdf_is_indirect(c, config))
+            config = pdf_resolve_indirect(c, config);
+        if (!config || !pdf_is_dict(c, config))
+            return;
+        std::set<int> path;
+        layerUiWalk(c, pdf_dict_get(c, config, PDF_NAME(Order)), ocgNums, path, uiOcg);
+    });
+    if (uiOcg.size() == out.size()) {
+        for (size_t i = 0; i < out.size(); ++i) {
+            out[i].ocgNum = uiOcg[i].first;
+            out[i].ocgGen = uiOcg[i].second;
+        }
     }
     return out;
 }

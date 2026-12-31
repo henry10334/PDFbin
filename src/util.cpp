@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
+#include <vector>
 
 namespace pdfbin::util {
 
@@ -55,12 +56,19 @@ std::string wideToUtf8(const std::wstring& wide)
 
 std::wstring format(const wchar_t* fmt, ...)
 {
-    wchar_t buf[1024];
-    va_list args;
-    va_start(args, fmt);
-    _vsnwprintf_s(buf, sizeof buf / sizeof buf[0], _TRUNCATE, fmt, args);
-    va_end(args);
-    return std::wstring(buf);
+    // Grow on truncation instead of silently clipping long messages at a fixed buffer size.
+    std::vector<wchar_t> buf(1024);
+    for (;;) {
+        va_list args;
+        va_start(args, fmt);
+        const int n = _vsnwprintf_s(buf.data(), static_cast<unsigned int>(buf.size()), _TRUNCATE, fmt, args);
+        va_end(args);
+        if (n >= 0)
+            return std::wstring(buf.data(), static_cast<size_t>(n));
+        if (buf.size() >= (1u << 16))
+            return std::wstring(buf.data());   // give up: truncated, still NUL-terminated
+        buf.resize(buf.size() * 2);
+    }
 }
 
 float dpiForWindow(HWND hwnd)

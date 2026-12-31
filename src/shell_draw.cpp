@@ -26,6 +26,7 @@ const char* appearanceIconFor(ThemeChoice choice) noexcept
     case ThemeChoice::System: return "monitor";
     case ThemeChoice::Light:  return "sun";
     case ThemeChoice::Dark:   return "moon";
+    case ThemeChoice::Black:  return "circle";
     }
     return "monitor";
 }
@@ -73,11 +74,21 @@ void Shell::layout()
         right = right - kRailWidth - 1.0f;
     }
     m_pageArea = Ui::rect(left, y, std::max(1.0f, right - left), h - y);
+    ensureSplitTab();
+    m_splitArea = D2D_RECT_F{};
+    if (m_splitView) {
+        // Split view (build 47): the page area's right half is the second pane;
+        // the main pane (m_pageArea) keeps every input path unchanged.
+        const float fullW = Ui::width(m_pageArea);
+        const float halfW = std::max(1.0f, fullW * 0.5f);
+        m_splitArea = Ui::rect(m_pageArea.left + halfW, m_pageArea.top, std::max(1.0f, fullW - halfW), Ui::height(m_pageArea));
+        m_pageArea = Ui::rect(m_pageArea.left, m_pageArea.top, halfW, Ui::height(m_pageArea));
+    }
 
     // The floating palette sits 10 pt into the page area's left margin, 14 pt below the bar.
     const float pw = std::min(kPaletteWidth, Ui::width(m_pageArea) - 8.0f);
     const size_t toolCount = std::size(kQuickTools);
-    const float ph = 8.0f + static_cast<float>(toolCount) * 40.0f + 8.0f;
+    const float ph = 8.0f + static_cast<float>(toolCount) * 40.0f + 91.0f + 8.0f;   // + colour swatches (build 51)
     m_palette = Ui::rect(m_pageArea.left + std::min(m_paletteX, std::max(0.0f, Ui::width(m_pageArea) - pw - 4.0f)),
                          m_pageArea.top + m_paletteY, pw, ph);
 }
@@ -86,6 +97,13 @@ void Shell::layout()
 
 void Shell::render()
 {
+    if (m_rendering)
+        return;   // nested WM_PAINT (a WebView2 COM call pumped messages mid-frame): skip; BeginPaint/EndPaint keeps the region queued (build 53)
+    struct RenderingGuard {
+        bool& flag;
+        ~RenderingGuard() { flag = false; }
+    } guard{ m_rendering };   // RAII: reset even if drawing throws (build 53)
+    m_rendering = true;
     if (m_themeDirty) {
         m_themeDirty = false;
         applyTheme();
@@ -100,7 +118,7 @@ void Shell::render()
         m_graphics.end();
         m_ui->endFrame();
         m_input.endFrame();
-        return;
+        return;   // the RAII guard clears m_rendering
     }
     const HRESULT hr = m_graphics.end();
     if (hr == D2DERR_RECREATE_TARGET) {
@@ -113,10 +131,12 @@ void Shell::render()
     m_graphics.present();
     m_ui->endFrame();
     m_input.endFrame();
+    // m_rendering cleared by the RAII guard (build 53)
 }
 
 void Shell::renderError(const std::wstring& message)
 {
+    log::error(L"render", message);
     m_graphics.begin();
     const D2D_RECT_F full = Ui::rect(0, 0, m_width, m_height);
     m_ui->fill(full, m_theme.canvasBg);
@@ -521,9 +541,41 @@ void Shell::drawToolsPaneList()
 // The menu command a tool-pane item runs, for the tools whose engine half is already in
 // (pdfcraft `organize`: rotate / delete / duplicate / insert blank / reverse). None = the
 // item still toasts "not available in this build yet".
+// Routes a Tools-pane catalog item to its command. Order matters:
+//   1. per-group exact routes (the same label means different things in different groups:
+//      "Text" exports plain text, adds a text box, or adds a form text field),
+//   2. exact labels with one unambiguous target,
+//   3. the scan group's labels (wired separately, before the generic fallbacks existed),
+//   4. case-insensitive substring fallbacks for everything else.
+// Every non-planned catalog item must resolve here; planned items never reach this function.
 static CommandId commandForToolItem(const char* groupId, const char* label)
 {
     const std::string l = label ? label : "";
+    const std::string g = groupId ? groupId : "";
+    // Per-group disambiguation.
+    if (g == "export" && l == "Text")
+        return CommandId::ExportText;
+    if (g == "edit" && l == "Text")
+        return CommandId::ToolFreeText;   // Edit > Add content: place a text box
+    if (g == "form" && l == "Text")
+        return CommandId::FormAddText;
+    if (g == "form" && l == "Date")
+        return CommandId::FormAddDate;
+    if (g == "form" && l == "Digital signature")
+        return CommandId::SignAddField;
+    if (g == "form" && l == "Flatten")
+        return CommandId::FormFlatten;
+    if (g == "edit" && l == "Image")
+        return CommandId::EditAddImage;
+    if (g == "form" && l == "Image")
+        return CommandId::FormAddImage;
+    if (g == "fill_sign" && l == "Line")
+        return CommandId::FillSignLine;
+    if (g == "protect" && l == "Properties")
+        return CommandId::FileProperties;
+    if (g == "redact" && l == "Properties")
+        return CommandId::RedactProperties;
+    // Exact labels.
     if (l == "Rotate")
         return CommandId::PagesRotate;
     if (l == "Delete")
@@ -564,7 +616,216 @@ static CommandId commandForToolItem(const char* groupId, const char* label)
         return CommandId::ToolFreeText;
     if (l == "Flatten")
         return CommandId::AnnotFlatten;
-    (void)groupId;
+    // Exact labels the substring fallbacks used to miss or misroute.
+    if (l == "Tab order (column)")
+        return CommandId::FormTabColumn;
+    if (l == "Validate all signatures")
+        return CommandId::SignValidate;
+    if (l == "Certify invisible")
+        return CommandId::SignCertifyInvisible;
+    if (l == "Optimize scanned documents")
+        return CommandId::ScanEnhanceScanned;
+    if (l == "Change signature / initials")
+        return CommandId::SignChangeSignature;
+    if (l == "Link")
+        return CommandId::EditAddLink;
+    if (l == "Attach file")
+        return CommandId::EditAttach;
+    if (l == "Extract")
+        return CommandId::PagesExtract;
+    if (l == "Organize")
+        return CommandId::PagesOrganize;
+    if (l == "Replace")
+        return CommandId::PagesReplace;
+    if (l == "Page grid")
+        return CommandId::PagesOrganize;
+    if (l == "Page labels")
+        return CommandId::PagesLabels;
+    if (l == "Comment list")
+        return CommandId::ViewCommentsList;
+    if (l == "Remove hidden info")
+        return CommandId::RedactRemoveHidden;
+    if (l == "Remove security")
+        return CommandId::ProtectRemove;
+    if (l == "Mark text / images")
+        return CommandId::ToolRedactMark;
+    if (l == "Redact pages")
+        return CommandId::RedactApply;
+    if (l == "Find & redact")
+        return CommandId::RedactMarkText;
+    if (l == "Field list")
+        return CommandId::ViewFormFields;
+    if (l == "Clear fields")
+        return CommandId::EditClearForm;
+    if (l == "Button")
+        return CommandId::FormAddButton;
+    if (l == "Digitally sign")
+        return CommandId::SignDigital;
+    if (l == "Colour conversion")
+        return CommandId::ConvertCmyk;
+    if (l == "Info")
+        return CommandId::MeasureInfo;
+    if (l == "Export")
+        return CommandId::MeasureExport;
+    if (l == "Archive")
+        return CommandId::PdfAConvert;
+    if (l == "Check")
+        return CommandId::AccessibilityCheck;
+    if (l == "Report")
+        return CommandId::TagsReport;
+    if (l == "Tags panel")
+        return CommandId::TagsReport;
+    if (l == "PDF/A")
+        return CommandId::PdfACheck;
+    if (l == "Preflight")
+        return CommandId::PdfACheck;
+    if (l == "Standards")
+        return CommandId::PdfACheck;
+    if (l == "Single file")
+        return CommandId::FileNewFromFile;
+    if (l == "Separate PDFs")
+        return CommandId::CombineSeparate;
+    if (l == "Images")
+        return CommandId::FileNewImages;
+    if (l == "Alt text")
+        return CommandId::SetAltText;
+    if (l == "Sanitize")
+        return CommandId::RedactSanitize;
+    // Scan & OCR (the scan group): the items were placeholders until the OCR wiring landed.
+    if (g == "scan") {
+        if (l == "Recognize in this file")
+            return CommandId::ScanRecognize;
+        if (l == "Recognize in multiple files")
+            return CommandId::ScanRecognizeMultiple;
+        if (l == "Enhance scanned file")
+            return CommandId::ScanEnhanceScanned;
+        if (l == "Correct recognized text")
+            return CommandId::ScanOcrVerify;
+        if (l == "Enhance camera image")
+            return CommandId::ScanEnhanceImage;
+    }
+    // Case-insensitive substring fallbacks (needles lowercase, label lowered once): a catalog
+    // label's first word is capitalized but continuations are not, so case-sensitive needles
+    // silently missed ("…all images", "…scale", "…untagged").
+    {
+        std::string lt = l;
+        for (char& c : lt)
+            if (c >= 'A' && c <= 'Z')
+                c = static_cast<char>(c - 'A' + 'a');
+        const auto has = [&lt](const char* needle) { return lt.find(needle) != std::string::npos; };
+        if (has("booklet")) return CommandId::ImposeBooklet;
+        if (has("n-up") || has("nup")) return CommandId::ImposeNUp;
+        if (has("printer marks") && has("emove")) return CommandId::PrinterMarksRemove;
+        if (has("printer marks")) return CommandId::PrinterMarksAdd;
+        if (has("print readiness")) return CommandId::PrintReadiness;
+        if (has("cmyk")) return CommandId::ConvertCmyk;
+        if (has("hairline")) return CommandId::FixHairlines;
+        if (has("pdf/a") && has("heck")) return CommandId::PdfACheck;
+        if (has("pdf/a") && has("onvert")) return CommandId::PdfAConvert;
+        if (has("pdf/a") && has("emove")) return CommandId::PdfARemoveId;
+        if (has("pdf/x") && has("emove")) return CommandId::PdfXRemoveId;
+        if (has("export measurements")) return CommandId::MeasureExport;
+        if (has("distance")) return CommandId::MeasureDistance;
+        if (has("perimeter")) return CommandId::MeasurePerimeter;
+        if (has("area")) return CommandId::MeasureArea;
+        if (has("angle")) return CommandId::MeasureAngle;
+        if (has("radius")) return CommandId::MeasureRadius;
+        if (has("diameter")) return CommandId::MeasureDiameter;
+        if (has("snap")) return CommandId::MeasureSnap;
+        if (has("scale")) return CommandId::MeasureScale;
+        if (has("measurements") || has("measurement info") || has("measure info")) return CommandId::MeasureInfo;
+        if (has("extract pages")) return CommandId::PagesExtract;
+        if (has("split")) return CommandId::PagesSplit;
+        if (has("insert pages")) return CommandId::PagesInsert;
+        if (has("replace pages") || has("replace page")) return CommandId::PagesReplace;
+        if (has("move pages")) return CommandId::PagesMove;
+        if (has("rotate pages")) return CommandId::PagesRotateDialog;
+        if (has("page boxes")) return CommandId::PagesBoxes;
+        if (has("crop")) return CommandId::PagesCrop;
+        if (has("page properties") || has("page transitions")) return CommandId::PagesProperties;
+        if (has("initial view")) return CommandId::InitialViewEdit;
+        if (has("combine")) return CommandId::CombineMultiple;
+        if (has("blank")) return CommandId::FileNewBlank;
+        if (has("from text") || has("text document")) return CommandId::FileNewText;
+        if (has("from images")) return CommandId::FileNewImages;
+        if (has("clipboard")) return CommandId::FileNewClipboard;
+        if (has("multiple files")) return CommandId::FileNewMultiple;
+        if (has("from file")) return CommandId::FileNewFromFile;
+        if (has("text field")) return CommandId::FormAddText;
+        if (has("check box")) return CommandId::FormAddCheck;
+        if (has("radio")) return CommandId::FormAddRadio;
+        if (has("combo") || has("drop-down")) return CommandId::FormAddCombo;
+        if (has("list box")) return CommandId::FormAddList;
+        if (has("push button") || has("button field")) return CommandId::FormAddButton;
+        if (has("image field") || has("image button")) return CommandId::FormAddImage;
+        if (has("date field")) return CommandId::FormAddDate;
+        if (has("signature field")) return CommandId::SignAddField;
+        if (has("import") && has("data")) return CommandId::FormImportData;
+        if (has("export") && has("data")) return CommandId::FormExportData;
+        if (has("flatten")) return CommandId::FormFlatten;
+        if (has("detect")) return CommandId::FormDetect;
+        if (has("tab order")) return CommandId::FormTabRow;
+        if (has("calculation order")) return CommandId::FormCalcOrder;
+        if (has("field properties")) return CommandId::FormFieldProps;
+        if (has("xfa")) return CommandId::FormXfaInfo;
+        if (has("add image")) return CommandId::EditAddImage;
+        if (has("add link") || has("create link") || has("add hyperlink")) return CommandId::EditAddLink;
+        if (has("recolor")) return CommandId::EditRecolorText;
+        if (has("copy all text")) return CommandId::EditCopyAllText;
+        if (has("save embedded image") || has("save image")) return CommandId::EditSaveImage;
+        if (has("snapshot")) return CommandId::EditSnapshot;
+        if (has("column select")) return CommandId::EditColumnSelect;
+        if (has("advanced search")) return CommandId::EditAdvancedSearch;
+        if (has("cloud")) return CommandId::ToolDrawCloud;
+        if (has("stamp")) return CommandId::ToolStamp;
+        if (has("redact mark")) return CommandId::ToolRedactMark;
+        if (has("checkmark")) return CommandId::FillSignCheck;
+        if (has("cross")) return CommandId::FillSignCross;
+        if (has("initials")) return CommandId::FillSignInitials;
+        if (has("signature") && !has("clear")) return CommandId::FillSignSignature;
+        if (has("dot")) return CommandId::FillSignDot;
+        if (has("line")) return CommandId::FillSignLine;
+        if (has("date")) return CommandId::FillSignDate;
+        if (has("text")) return CommandId::FillSignText;
+        if (has("password") && has("emove")) return CommandId::ProtectRemove;
+        if (has("owner password") || has("unlock")) return CommandId::ProtectUnlockOwner;
+        if (has("clear signature")) return CommandId::SignClear;
+        if (has("certificate")) return CommandId::SignDigital;
+        if (has("certify")) return CommandId::SignCertify;
+        if (has("validate")) return CommandId::SignValidate;
+        if (has("digital signature") || has("sign document")) return CommandId::SignDigital;
+        if (has("password")) return CommandId::ProtectPassword;
+        if (has("console")) return CommandId::JavaScriptConsole;
+        if (has("document scripts") || has("scripts")) return CommandId::DocScripts;
+        if (has("wizard") || has("actions")) return CommandId::WizardRun;
+        if (has("compare")) return CommandId::CompareFiles;
+        if (has("audit space") || has("space audit")) return CommandId::SpaceAudit;
+        if (has("autotag") || has("make accessible")) return CommandId::Autotag;
+        if (has("tag form fields") || has("tag fields")) return CommandId::TagFields;
+        if (has("accessibility check")) return CommandId::AccessibilityCheck;
+        if (has("untagged")) return CommandId::UntaggedCount;
+        if (has("reading order") || has("reading options")) return CommandId::ReadingOptions;
+        if (has("alt text")) return CommandId::SetAltText;
+        if (has("tags report") || has("tag structure")) return CommandId::TagsReport;
+        if (has("optimi") && has("advanced")) return CommandId::OptimizeAdvanced;
+        if (has("optimi") || has("reduce file")) return CommandId::OptimizeReduce;
+        if (has("png")) return CommandId::ExportPng;
+        if (has("export") && (has("jpeg") || has("jpg"))) return CommandId::ExportJpeg;
+        if (has("all images")) return CommandId::ExportAllImages;
+        if (has("markdown")) return CommandId::ExportMarkdown;
+        if (has("rich text") || has("rtf")) return CommandId::ExportRtf;
+        if (has("powerpoint") || has("pptx")) return CommandId::ExportPptx;
+        if (has("word") || has("docx")) return CommandId::ExportDocx;
+        if (has("opendocument") || has("odt")) return CommandId::ExportOdt;
+        if (has("xhtml")) return CommandId::ExportXhtml;
+        if (has("html")) return CommandId::ExportHtml;
+        if (has("svg")) return CommandId::ExportSvg;
+        if (has("postscript") || has("eps")) return CommandId::ExportPs;
+        if (has("export") && has("text")) return CommandId::ExportText;
+        if (has("export bookmarks")) return CommandId::BookmarksExport;
+        if (has("import bookmarks")) return CommandId::BookmarksImport;
+        if (has("3d")) return CommandId::Annots3d;
+    }
     return CommandId::None;
 }
 

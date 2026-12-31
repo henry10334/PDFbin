@@ -1,6 +1,8 @@
 // Shared between shell.cpp / shell_draw.cpp / shell_page.cpp / shell_views.cpp.
 #pragma once
 #include "shell.h"
+#include "core/app_log.h"
+#include "core/crash_handler.h"
 
 namespace pdfbin {
 
@@ -18,5 +20,13 @@ const char* panelIcon(RightPanelKind kind) noexcept;
 const char* annotationIcon(AnnotationType type) noexcept;
 const char* annotationKind(AnnotationType type) noexcept;   // "Note", "Highlight" …
 const char* fieldIcon(const std::string& pdfType) noexcept;
+
+// Whole-file byte helpers over CreateFileW (a wstring path cannot go through std::fstream on
+// every platform, and the shell's hostcheck builds on Linux). Defined in shell.cpp.
+bool writeAllBytes(const std::wstring& path, const std::vector<uint8_t>& bytes);
+bool readAllBytes(const std::wstring& path, std::vector<uint8_t>& bytes);
+
+// The folder of the running PDFbin.exe (shell.cpp; beside it live tessdata\ for OCR).
+std::wstring executableDirectory();
 
 } // namespace pdfbin

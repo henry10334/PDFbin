@@ -1117,7 +1117,14 @@ bool Document::javaScriptSupported() const
     fz_context* ctx = ctxOf(*m_impl);
     pdf_document* doc = docOf(*m_impl);
     bool ok = false;
-    guarded(ctx, [&](fz_context* c) { ok = pdf_js_supported(c, doc) != 0; });
+    guarded(ctx, [&](fz_context* c) {
+        // MuPDF creates the MuJS interpreter lazily, and pdf_js_supported()
+        // only reports true once it exists (doc->js != NULL). Enabling first
+        // is idempotent; in builds compiled without FZ_ENABLE_JS the enable
+        // is a no-op and the probe correctly stays false.
+        pdf_enable_js(c, doc);
+        ok = pdf_js_supported(c, doc) != 0;
+    });
     return ok;
 }
 

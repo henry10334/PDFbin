@@ -33,6 +33,21 @@ namespace meta {
 }
 
 // One rendered page: premultiplied BGRA, rows top-down, `stride` bytes per row.
+/// One page's /Trans entry plus /Dur (ISO 32000-2 12.4.4), mirroring pdfcraft's
+/// PageTransition (crates/render/src/inspect/model.rs) and its lenient parse:
+/// each value outside the spec's choices falls back to that entry's default.
+struct PageTransitionInfo {
+    int page = -1;
+    std::string style;       // /Trans /S name; empty = the page has only /Dur
+    float duration = 1.0f;   // /Trans /D seconds (default 1)
+    bool horizontal = true;  // /Dm /H (true) or /V (Split, Blinds)
+    bool inward = true;      // /M /I (true) or /O (Split, Box, Fly)
+    int direction = 0;       // /Di degrees 0/90/180/270/315; -1 = /None (Fly only)
+    float scale = 1.0f;      // /Trans /SS, the Fly scale
+    bool hasDisplay = false; // /Dur present
+    float display = 0.0f;    // /Dur seconds the page shows before advancing
+};
+
 struct PageBitmap {
     int width = 0;
     int height = 0;
@@ -146,6 +161,11 @@ struct LayerInfo {
     std::string name;
     std::string uiName;
     bool visible = true;
+    int ocgNum = -1;        // the OCG's object number (authoring identity; -1 on header rows)
+    int ocgGen = 0;
+    bool locked = false;    // in the default configuration's /Locked (headers report locked)
+    bool header = false;    // an /Order label row, not a layer
+    int depth = 0;          // nesting depth within /Order
 };
 
 class Document {
@@ -205,7 +225,17 @@ public:
     // Rasterises page `pageIndex` at `pixelsPerPoint` into a premultiplied BGRA bitmap with a
     // transparent background (draw it over a white "paper" rectangle). Throws mupdf::Error.
     // `nightMode` maps the page to light text on a dark background (luminance-based, keeps alpha).
+    // /Trans + /Dur of every page that has either; pages with neither are skipped.
+    std::vector<PageTransitionInfo> transitions();
+
     PageBitmap renderPage(int pageIndex, double pixelsPerPoint, bool nightMode = false) const;
+    // Rasterises the part of page `pageIndex` inside `rect` (display page points, the space
+    // pageBounds reports) at `pixelsPerPoint` — the tile renderer's region draw (build 45).
+    // Same bitmap format as renderPage. An empty/out-of-range rect yields an empty bitmap.
+    PageBitmap renderRegion(int pageIndex, const PageRect& rect, double pixelsPerPoint, bool nightMode = false) const;
+    // The page in a CMYK pixmap (samples are C,M,Y,K ink amounts, row-strided):
+    // only the print-readiness ink-coverage check reads it (build 49).
+    PageBitmap renderPageCmyk(int pageIndex, double pixelsPerPoint) const;
 
     // The bounds of what is drawn on page `pageIndex` - anything not near white - as fractions
     // [u0, v0, u1, v1] of the page as displayed, from a rendering at `pixelsPerPoint` (pdfcraft
@@ -307,7 +337,12 @@ public:
         static BoxSpec margins(double left, double bottom, double right, double top) { return { Kind::Margins, left, bottom, right, top }; }
     };
     struct PageBoxes { std::array<double, 4> media, crop, bleed, trim, art; };   // effective, x0 y0 x1 y1
+    // Which boxes are actually defined on the page (vs inherited or defaulted).
+    struct PageBoxDefined { bool media = false, crop = false, bleed = false, trim = false, art = false; };
     std::vector<PageBoxes> pageBoxes() const;
+    // Per-page "actually defined on this page object" flags (MediaBox/CropBox inherited
+    // from the Pages tree count as not defined here).
+    std::vector<PageBoxDefined> pageBoxesDefined() const;
     void setPageBox(const std::vector<int>& pages, PageBox which, const BoxSpec& spec);
     // A page's transition and display time (ISO 32000-2 12.4.4): `style` "" = none.
     struct Transition {
@@ -451,6 +486,14 @@ public:
     void setLayerVisible(int index, bool visible);
     // Makes the layers' current visibility the document's default (an edit).
     void setLayerDefaultState();
+    // Layer authoring (build 43): structural edits to the /OCProperties dictionaries.
+    // Layers are addressed by OCG object number (LayerInfo::ocgNum/ocgGen) because /Order
+    // rows can repeat names or hide groups altogether. Each edit rebuilds MuPDF's cached
+    // layer descriptor afterwards so the panel and renderer see the new structure.
+    int createLayer(const std::string& name, bool visible);            // returns the new OCG number
+    void renameLayer(int ocgNum, int ocgGen, const std::string& name);
+    void setLayerLocked(int ocgNum, int ocgGen, bool locked);
+    void deleteLayer(int ocgNum, int ocgGen);
 
     // ---- the initial view (pdfcraft organize view.rs) -------------------------------------
     enum class Navigation : uint8_t { PageOnly, Bookmarks, Pages, Attachments, Layers };
@@ -557,7 +600,16 @@ public:
     // image's size at 72 dpi, upright (EXIF orientation applied).
     static std::unique_ptr<Document> fromImageBytes(const std::vector<uint8_t>& bytes, const std::string& name);
     // A document with one page per image file, in order.
+    // Place each image to fill a page sized by its resolution (dpi <= 0 = embedded size).
+    enum class ImagePageMode : uint8_t { Image, Fixed };
+    struct ImageOptions {
+        double dpi = 0.0;                                      // 0 = embedded resolution (or 72 when disabled)
+        bool embeddedResolution = true;
+        ImagePageMode pageMode = ImagePageMode::Image;
+        float fixedWidth = 595.0f, fixedHeight = 842.0f;       // A4 when Fixed
+    };
     static std::unique_ptr<Document> fromImages(const std::vector<std::wstring>& paths);
+    static std::unique_ptr<Document> fromImages(const std::vector<std::wstring>& paths, const ImageOptions& options);
     // A document with `text` set on pages of `width` x `height` points at `fontSize` (pdfcraft
     // create/src/lib.rs `from_text`: the default font, wrapped on word boundaries).
     static std::unique_ptr<Document> fromText(const std::string& utf8, double fontSize = 12.0,
@@ -587,17 +639,6 @@ public:
     // names kept apart (Rename), page labels, attachments and outline carried over.
     static std::unique_ptr<Document> combine(const std::vector<CombineSource>& sources);
 
-    // ---- rendering for snapshots (pdfcraft copy_image.rs, edit.snapshot) --------------------
-    // Renders the part of page `pageIndex` inside `rect` (page points as displayed) at
-    // `pixelsPerPoint` to a bitmap with an opaque white background (a snapshot, copy image).
-    PageBitmap renderRegion(int pageIndex, const PageRect& rect, double pixelsPerPoint, bool nightMode = false) const;
-    // The images drawn on a page that cover `point` (page points as displayed), largest first:
-    // their bounds and, for `copyImage`, their encoded bytes as the stored filter allows.
-    struct ImageOnPage { float x0, y0, x1, y1; int width = 0, height = 0; };
-    std::vector<ImageOnPage> imagesOnPage(int pageIndex) const;
-    // The image `index` of imagesOnPage as a PNG (MuPDF re-encodes when the stored bytes are not
-    // a PNG it can hand out as such).
-    std::vector<uint8_t> imagePng(int pageIndex, int index) const;
     // Encodes a bitmap as PNG (the clipboard's image formats).
     static std::vector<uint8_t> encodePng(const PageBitmap& bitmap);
 
@@ -654,6 +695,20 @@ public:
     void setAnnotationColor(AnnotRef ref, bool has, const float rgb[3]);
     void setAnnotationOpacity(AnnotRef ref, float opacity);
     void setAnnotationHidden(AnnotRef ref, bool hidden);
+    // Puts a comment on a layer by setting its /OC to the OCG (clears it when ocgNum < 0);
+    // annotationLayer reports the comment's current layer as (num, gen), (0, 0) when none
+    // (including an inline /OC dictionary that is not a registered OCG).
+    void setAnnotationLayer(AnnotRef ref, int ocgNum, int ocgGen);
+    std::pair<int, int> annotationLayer(AnnotRef ref) const;
+    // Move and/or resize an annotation to a new rectangle (page points as displayed). Geometry
+    // held outside /Rect (quad points, line ends, vertices, ink strokes) is mapped from the old
+    // rectangle to the new one; stamps and shapes keep their appearance (scaled into /Rect).
+    // Locked annotations refuse. Throws on failure (the undo wrapper reports it).
+    void setAnnotationRect(AnnotRef ref, float x0, float y0, float x1, float y1);
+    // The standard rubber-stamp names (ISO 32000-2 Table 184) with display label and colour,
+    // for the stamp palette and for drawing placed stamps' appearances.
+    struct StampStyle { const char* name; const char* label; float rgb[3]; };
+    static const StampStyle* standardStamps(int* count);
     // A reply is its own note annotation linked to the original with /IRT (ISO 32000-2).
     AnnotRef addAnnotationReply(AnnotRef parent, const std::string& text, const std::string& author);
     void flattenAnnotations();                                 // bake comments into the pages
@@ -717,6 +772,9 @@ public:
     // Marks are Redact annotations (addAnnotation with AnnotKind::RedactMark).
     int applyRedactions(const RedactOptions& options);    // marks applied, returns count
     int applyRedactions() { return applyRedactions(RedactOptions{}); }
+    // Removes the Fill & Sign review marks only (matched by the private /PBFillSign key,
+    // never by visible text). Returns how many were removed.
+    int removeFillSignMarks(const std::string& kind = "");
     void clearRedactionMarks();
     int markRedactionsForText(const std::string& needle, bool caseSensitive, int maxPages = -1);
     void sanitizeDocument();                                   // strip JavaScript, actions, embedded files
@@ -765,6 +823,33 @@ public:
     // folder must hold <language>.traineddata (tools/fetch_tessdata.cmd puts one next to the exe).
     std::unique_ptr<Document> ocrDocument(const OcrOptions& options) const;
     std::unique_ptr<Document> ocrDocument() const { return ocrDocument(OcrOptions{}); }
+    // Direct libtesseract recognition: the same engine MuPDF's pdfocr writer uses, called
+    // directly so the segmentation mode, resolution and per-word confidences are ours.
+    // Words come back in page points (top-left origin, y down) at the requested DPI.
+    struct OcrWord {
+        float x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+        float confidence = 0.0f;                 // 0..100 (Tesseract(-1) when none reported)
+        int block = 0, paragraph = 0, line = 0;  // reading-order grouping (estimated)
+        std::string text;                        // UTF-8
+    };
+    struct DirectOcrOptions {
+        std::string language = "eng";
+        std::string dataDir;                     // tessdata folder; "" = resolved like OcrOptions
+        int dpi = 300;
+        int pageSegMode = 3;                     // Tesseract PSM: 3 auto, 1 auto+OSD, 6 single block, 11 sparse, 4 single column
+    };
+    // Recognizes one page with the direct engine (no edit). Throws when no language data
+    // is found or Tesseract cannot initialise.
+    std::vector<OcrWord> ocrPageDirect(int page, const DirectOcrOptions& options) const;
+    // Recognizes one rectangle of a page (page points, same space as ocrPageDirect's words)
+    // with the direct engine, for the OCR Verify screen's region re-recognition. Words come
+    // back in the same page coordinates (offsets applied).
+    std::vector<OcrWord> ocrRegionDirect(int page, float x0, float y0, float x1, float y1, const DirectOcrOptions& options) const;
+    // Builds a searchable copy with the direct engine: each page is rendered, recognized
+    // and written back with an invisible text layer. `reviewed` (0-based page -> words)
+    // replaces recognition for those pages (the OCR Verify screen's corrections).
+    std::unique_ptr<Document> ocrDocumentDirect(const DirectOcrOptions& options,
+                                                const std::map<int, std::vector<OcrWord>>* reviewed = nullptr) const;
     // Enhances a scanned document page by page (deskew + contrast) as image pages.
     std::unique_ptr<Document> enhanceScannedDocument(int dpi = 300) const;
     // Enhances one camera/scanned image (any format MuPDF reads): grayscale, deskew, contrast.
@@ -773,10 +858,15 @@ public:
     bool ocrDataAvailable(const OcrOptions& options) const;
     bool ocrDataAvailable() const { return ocrDataAvailable(OcrOptions{}); }
 
-    enum class MeasureKind : uint8_t { Distance, Perimeter, Area };
+    enum class MeasureKind : uint8_t { Distance, Perimeter, Area, Angle, Radius, Diameter };
     struct MeasureSpec {
         MeasureKind kind = MeasureKind::Distance;
         std::vector<std::array<float, 2>> points;              // displayed points
+        // Anisotropic scale: points are scaled by (scaleX, scaleY) / scaleDenominator to
+        // reach `unit`. scaleY = 0 resolves to scaleX; area uses scaleX*scaleY*areaFactor.
+        // ratioNumerator/ratioDenominator are the legacy same scale (scaleX = ratioNumerator
+        // when scaleX still holds its default 1.0 and the ratio was changed).
+        double scaleX = 1.0, scaleY = 0.0, scaleDenominator = 1.0, areaFactor = 1.0;
         double ratioNumerator = 1.0, ratioDenominator = 1.0;   // page units per measure unit
         std::string unit = "pt";
     };
@@ -793,6 +883,21 @@ public:
     std::string measurementsCsv() const;
     static double measureValue(MeasureKind kind, const std::vector<std::array<float, 2>>& points,
                                double ratioNumerator, double ratioDenominator);
+    // Anisotropic reading: scaleX/scaleY per page unit, area multiplied by areaFactor.
+    // Angle ignores scale; Radius/Diameter fit a circle to the points (Kasa fit) and
+    // require scaleX == scaleY. Throws on too few points / mixed-axis radius.
+    static double measureValueScaled(const MeasureSpec& spec);
+    // Snap targets for the measure tool: glyph corners and midpoints from the text layer
+    // plus annotation vertex/rect points, in page space. Empty when nothing is findable.
+    std::vector<std::array<float, 2>> measureSnapTargets(int page) const;
+    // Redaction safety audit: finds unapplied marks, and text fully covered by marks.
+    struct RedactFinding {
+        std::string kind;            // "unapplied-mark" | "covered-text" | "already-covered"
+        int page = -1;
+        std::array<float, 4> rect = { 0, 0, 0, 0 };
+        std::string text;
+    };
+    std::vector<RedactFinding> auditRedactions() const;
 
     // =====================================================================================
     // Edit a PDF: content (pdfcraft edit; build 28)
@@ -937,6 +1042,10 @@ public:
     // Stamps the PDF/A identification and an OutputIntent (sRGB) so the verify above can pass
     // on the counts MuPDF can control; the caller saves the result to a new file.
     void convertToPdfA(int part = 2, const std::string& conformance = "B");
+    // Deep PDF/A verification: the identification rules plus the document-wide object-graph
+    // checks (metadata stream, title, language, actions, embedded files, device colour
+    // spaces, annotation/widget appearance streams).
+    PdfaReport verifyPdfA(int part = 2, const std::string& conformance = "B") const;
     struct PrinterMarksSpec {
         float margin = 36.0f;                                  // grown around every page
         bool cropMarks = true, registration = true, colourBars = true, infoText = true;
@@ -947,7 +1056,20 @@ public:
     int removePrinterMarkAnnots();
     // Converts a page's colours to CMYK (MuPDF's recolor pass). Returns pages converted.
     int convertColoursToCmyk(const std::vector<int>& pages = {});
-    int fixHairlines(double minimumPt = 0.25, const std::vector<int>& pages = {});
+    // The same recolor pass to Gray (numComp 1) or RGB (3); 4 is CMYK.
+    int convertColours(int numComp, const std::vector<int>& pages = {});
+    // Fix-hairlines parameters (build 49; pdfcraft's Hairlines): strokes narrower
+    // than `narrowerThan` points (zero-width always) become `width` points.
+    struct HairlinesSpec {
+        double narrowerThan = 0.216;
+        double width = 0.72;
+        bool type3 = false;
+        bool patterns = false;
+    };
+    // Strokes the spec would change (pagesHit: target pages among them); -1 invalid.
+    int countHairlines(const HairlinesSpec& spec, const std::vector<int>& pages = {}, int* pagesHit = nullptr);
+    int fixHairlines(const HairlinesSpec& spec, const std::vector<int>& pages = {});
+    int fixHairlines(double minimumPt, const std::vector<int>& pages = {});
     struct PrintReadinessIssue { std::string detail; };
     std::vector<PrintReadinessIssue> printReadiness() const;
 
@@ -964,6 +1086,10 @@ public:
     std::string imageAltText(int page, int imageIndex) const;
     struct TagEntry { std::string type; int page = -1; std::string title; int depth = 0; };
     std::vector<TagEntry> structureTree() const;
+    // The Tags panel's edits (build 48): set one tag's /S type or /T title by its
+    // index in structureTree()'s walk. False when the index or type is invalid.
+    bool setTagType(int index, const std::string& type);
+    bool setTagTitle(int index, const std::string& title);
     void setReadingOptions(const std::string& language, bool documentTitleShown);
 
     // =====================================================================================
@@ -972,10 +1098,20 @@ public:
     struct WizardStep { std::string tool, argument; };
     // Runs a wizard / batch script: one log line per step, failures reported not thrown.
     std::vector<std::string> runWizardSteps(const std::vector<WizardStep>& steps, const std::string& workDir);
-    struct XfaInfo { bool present = false; std::string datasetsXml; std::vector<std::string> fieldNames; };
+    struct XfaInfo { bool present = false; std::string datasetsXml; std::vector<std::string> fieldNames;
+                     std::vector<std::pair<std::string, int64_t>> packets; };   // (name, decoded bytes), build 50
     XfaInfo xfaInfo() const;
-    struct Annot3dInfo { int page = -1; std::string subtype, name; int64_t streamBytes = 0; };
+    // The decoded bytes of xfaInfo().packets[index]: false when the index is
+    // out of range, the stream is unreadable, or it decodes past 256 MiB.
+    bool xfaPacketData(int index, std::string& out) const;
+    struct Annot3dInfo { int page = -1; std::string subtype, name, kind; int64_t streamBytes = 0;
+                         double rect[4] = { 0, 0, 0, 0 }; bool hasRect = false; };
     std::vector<Annot3dInfo> annots3d() const;
+    // The decoded U3D/PRC model bytes of annots3d()[index] (the stream its
+    // /3DD names, 3DRef dictionaries followed; build 50): false when the index
+    // is out of range, the stream is missing, its /Subtype is neither U3D nor
+    // PRC, or it decodes past 256 MiB.
+    bool extractModel3d(int index, std::string& bytes) const;
     // Parses a GitHub latest-release JSON body ("tag_name") - the platform half (HTTP fetch)
     // lives in the shell (WinINet) and pdfbin-cli (curl).
     static std::string latestVersionFromReleaseJson(const std::string& json);

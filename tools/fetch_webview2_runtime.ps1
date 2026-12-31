@@ -7,9 +7,12 @@
 # the runtime folder out of the install location.
 #
 # Output: <OutDir>\<version>\ containing WebView2Loader.dll + msedgewebview2.exe.
-# installer\PDFbin.iss ships it as {app}\WebView2\<version>\ and src\webview2.cpp loads
-# the loader from there, so the in-app AI panel works even with no WebView2 runtime
-# installed on the machine.
+#
+# NOTE (build 56): PDFbin no longer scans for a bundled fixed-version runtime folder -
+# the overlay statically links Microsoft's loader and uses the Evergreen runtime only
+# (the WEBVIEW2_BROWSER_EXECUTABLE_FOLDER override still works through the loader).
+# This script is kept for side-by-side experiments only; nothing in the shipped
+# installer/portable uses its output any more.
 #
 # This script FAILS HARD (non-zero exit) if no runtime files were produced, so a CI run
 # or installer build can never silently ship without the bundled runtime.

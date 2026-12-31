@@ -26,8 +26,12 @@ licenses apply to the parts that derive from them.
 - Copyright (c) Microsoft Corporation.
 - License: Microsoft Software License Terms for the Microsoft Edge WebView2 Runtime
   (redistributable - Microsoft explicitly permits distributing the runtime with apps).
-- Use: bundled as a fixed-version runtime under `WebView2\` in the install folder and
-  loaded by `src/webview2.cpp` to render the in-app web/AI panel.
+- Use: the Evergreen runtime installed on the machine (Windows ships and updates it).
+  PDFbin ships only the SDK's loader DLL (`WebView2Loader.dll`) beside its exe, plus
+  Microsoft's ~2 MB Evergreen bootstrapper, which the installer runs only on PCs with no
+  runtime yet; `src/webview2.cpp` loads the loader to render the in-app web/AI panel.
+  (Installs before build 31 bundled a fixed-version runtime under `WebView2\` instead;
+  that layout is still recognized as a fallback.)
 
 ## Application icon
 

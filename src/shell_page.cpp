@@ -1,5 +1,6 @@
 // Shell: page area, tool palette, find bar, right panel, view rail. Part 3 of shell.cpp.
 #include "shell_internal.h"
+#include "transition_fx.h"
 #include "ui/catalog.h"
 #include "util.h"
 #include <algorithm>
@@ -23,7 +24,8 @@ float textWidth(Graphics& g, const wchar_t* s, float size, bool semibold = false
 inline bool isDrawTool(Tool t) noexcept
 {
     return t == Tool::DrawRect || t == Tool::DrawOval || t == Tool::DrawLine ||
-           t == Tool::DrawArrow || t == Tool::DrawInk || t == Tool::FreeText;
+           t == Tool::DrawArrow || t == Tool::DrawInk || t == Tool::FreeText ||
+           t == Tool::Cloud || t == Tool::Stamp || t == Tool::Measure || t == Tool::AddField;
 }
 // The find searches this many pages a frame (the search goes on over the frames, as pdfcraft's
 // does as pages' text arrives), and takes at most this many matches off a page.
@@ -536,20 +538,235 @@ void Shell::rebuildTabModel(DocumentTab& tab)
     tab.outline = tab.document->outline();
     tab.fields = tab.document->fields();
     tab.layers = tab.document->layers();
+    tab.tags = tab.document->structureTree();   // the Tags panel (build 48)
+    tab.models3d = tab.document->annots3d();      // the 3D models panel (build 50)
+    if (tab.tagSel >= static_cast<int>(tab.tags.size()))
+        tab.tagSel = -1;
     tab.sizes.clear();
     tab.sizesRotation = -1;
-    // pdfcraft's notice banner: "This document contains N interactive form fields." …
-    m_bannerDismissed = false;
-    m_showBanner = !tab.fields.empty();
-    if (m_showBanner)
-        m_bannerText = util::format(L"This document contains %d interactive form fields.", static_cast<int>(tab.fields.size()));
+    // pdfcraft's notice banner, per tab: "This document contains N interactive form fields." …
+    // A tagged PDF carries a structure tree (MarkInfo/Marked): screen readers follow its reading
+    // order and headings instead of guessing from the page geometry, which is purely good news -
+    // the banner says so in those words rather than "is tagged", which reads like a problem.
+    // A dismissal survives the rebuilds an edit causes (same text), resetting only when the
+    // notice itself changes.
+    std::wstring banner;
+    if (!tab.fields.empty())
+        banner = util::format(L"This document contains %d interactive form fields.", static_cast<int>(tab.fields.size()));
     else if (tab.document->isEncrypted())
-        m_showBanner = true, m_bannerText = L"This document is encrypted.";
+        banner = L"This document is encrypted.";
     else if (tab.document->isTagged())
-        m_showBanner = true, m_bannerText = L"This document is tagged.";
+        banner = L"Tagged PDF \u2014 a reading order for screen readers is available.";
+    if (banner != tab.bannerText) {
+        tab.bannerText = banner;
+        tab.bannerDismissed = false;
+    }
+}
+
+bool Shell::bannerVisible() const noexcept
+{
+    const DocumentTab* tab = activeTab();
+    return tab && !tab->bannerText.empty() && !tab->bannerDismissed;
+}
+
+D2D_RECT_F Shell::bannerRect() const noexcept
+{
+    if (!bannerVisible())
+        return D2D_RECT_F{};
+    const float areaW = Ui::width(m_pageArea);
+    const float bw = std::min(640.0f, std::max(1.0f, areaW - 80.0f));
+    return Ui::rect(m_pageArea.left + (areaW - bw) * 0.5f, m_pageArea.top + 12, bw, 36);
 }
 
 // ---- page area ----------------------------------------------------------------------------
+
+bool Shell::drawTurnPage(DocumentTab& tab, int pageIndex, const D2D_RECT_F& pageRect,
+                             const PageTransitionInfo& info, float progress, float ppp)
+{
+    using namespace transition;
+    ID2D1DeviceContext* dc = m_graphics.dc();
+    if (!dc || m_turnFrame.empty()) return false;
+    // The outgoing snapshot as a D2D bitmap (same conversion as PageCache::insert),
+    // rebuilt when the turn's origin page changes.
+    if (!m_turnBitmap || m_turnBitmapPage != m_turnFromPage) {
+        const D2D1_BITMAP_PROPERTIES1 props = D2D1::BitmapProperties1(
+            D2D1_BITMAP_OPTIONS_NONE, D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), 96.0f, 96.0f);
+        m_turnBitmap.Reset();
+        if (FAILED(dc->CreateBitmap(D2D1::SizeU(static_cast<UINT32>(m_turnFrame.width), static_cast<UINT32>(m_turnFrame.height)),
+                                    m_turnFrame.pixels.data(), static_cast<UINT32>(m_turnFrame.stride), &props, &m_turnBitmap)))
+            return false;
+        m_turnBitmapPage = m_turnFromPage;
+    }
+    ID2D1Bitmap1* incoming = m_pages.get(dc, *tab.document, pageIndex, ppp);
+    if (!incoming) return false;
+    const EffectParams params{ info.horizontal, info.inward, info.direction, info.scale };
+    const Frame fr = frame(effectFromStyle(info.style.c_str(), params), params, progress);
+    const float boxX = pageRect.left, boxY = pageRect.top;
+    const float boxW = pageRect.right - pageRect.left, boxH = pageRect.bottom - pageRect.top;
+    if (boxW <= 0.0f || boxH <= 0.0f) return false;
+    auto drawPieces = [&](const std::vector<Piece>& pieces, ID2D1Bitmap1* bmp) {
+        const auto px = bmp->GetPixelSize();
+        for (const Piece& pc : pieces) {
+            const D2D_RECT_F src{ pc.src[0] * static_cast<float>(px.width), pc.src[1] * static_cast<float>(px.height),
+                                  pc.src[2] * static_cast<float>(px.width), pc.src[3] * static_cast<float>(px.height) };
+            const D2D_RECT_F dst{ boxX + pc.dst[0] * boxW, boxY + pc.dst[1] * boxH,
+                                  boxX + pc.dst[2] * boxW, boxY + pc.dst[3] * boxH };
+            if (dst.right - dst.left <= 0.0f || dst.bottom - dst.top <= 0.0f) continue;
+            dc->PushAxisAlignedClip(&dst, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+            dc->DrawBitmap(bmp, &dst, pc.alpha, D2D1_INTERPOLATION_MODE_LINEAR, &src, nullptr);
+            dc->PopAxisAlignedClip();
+        }
+    };
+    drawPieces(fr.outgoing, m_turnBitmap.Get());
+    drawPieces(fr.incoming, incoming);
+    return true;
+}
+
+void Shell::drawPagesFor(DocumentTab& tab, const D2D_RECT_F& area, bool interactive)
+{
+    Ui& ui = *m_ui;
+    if (!tab.document || !tab.document->isOpen()) return;
+    const int count = tab.document->pageCount();
+    if (count == 0) return;
+    // Pages (pdfcraft draws the row's pages that show; the rest are off the view).
+    // Preferences > Rendering: page bitmap resolution (100 / 150 / 200 %).
+    const float ppp = tab.zoom * 96.0f / 72.0f * m_scale * (static_cast<float>(m_settings.renderScale) / 100.0f);   // bitmap pixels per point
+    ui.fill(area, m_theme.canvasBg);
+    const float ox = area.left - tab.scrollX, oy = area.top - tab.scrollY;
+    const bool showShadow = tab.pageGaps;
+    ui.pushClip(area);
+    for (int p = 0; p < count; ++p) {
+        const layout::Rect& r = tab.placed.rects[static_cast<size_t>(p)];
+        const D2D_RECT_F pageRect = Ui::rect(ox + static_cast<float>(r.x0), oy + static_cast<float>(r.y0),
+                                             static_cast<float>(r.width()), static_cast<float>(r.height()));
+        if (pageRect.bottom < area.top || pageRect.top > area.bottom)
+            continue;
+        if (showShadow)
+            ui.shadow(pageRect, 1.0f);
+        ui.fill(pageRect, m_settings.nightMode ? rgb(0x1F1F1F) : m_theme.paper);
+        // Tiles when the page raster would exceed pdfcraft's 4096px threshold (build 45):
+        // only the tiles in view are rendered, so deep zoom never allocates a whole-page
+        // pixmap. Rasters at or under the threshold keep the whole-page bitmap below.
+        const geom::PageRect bounds = tab.document->pageBounds(p);
+        const double rasterMax = std::max(bounds.width() * ppp, bounds.height() * ppp);
+        // Presenter: while a /Trans turn plays on the current page, its pieces
+        // replace the page bitmap (build 46, pdfcraft's presenter::frame).
+        bool drewTurn = false;
+        if (interactive && p == tab.page) {
+            PageTransitionInfo tinfo;
+            float tprog = -1.0f;
+            if (presenterTurnInfo(tinfo, tprog))
+                drewTurn = drawTurnPage(tab, p, pageRect, tinfo, tprog, ppp);
+        }
+        if (drewTurn) {
+            // The turn's pieces are on the paper already.
+        } else if (bounds.width() > 0 && rasterMax > 4096.0) {
+            const float k = Ui::width(pageRect) / static_cast<float>(bounds.width());   // screen px per point
+            // The visible part of the slot, in page points: with the view rotated the slot
+            // stays unrotated (the content rotates in place), so inverse-rotate the visible
+            // corners about the page centre and take their box, one tile of margin over it.
+            D2D_RECT_F vis = pageRect;
+            vis.left = std::max(vis.left, area.left);
+            vis.top = std::max(vis.top, area.top);
+            vis.right = std::min(vis.right, area.right);
+            vis.bottom = std::min(vis.bottom, area.bottom);
+            float vLeft = vis.left, vTop = vis.top, vRight = vis.right, vBottom = vis.bottom;
+            if (tab.rotation != 0) {
+                const float theta = static_cast<float>(tab.rotation) * 3.14159265f / 180.0f;
+                const float cs = std::cos(theta), sn = std::sin(theta);
+                const float ccx = (pageRect.left + pageRect.right) * 0.5f, ccy = (pageRect.top + pageRect.bottom) * 0.5f;
+                vLeft = vTop = std::numeric_limits<float>::max();
+                vRight = vBottom = -std::numeric_limits<float>::max();
+                const float corners[4][2] = { { vis.left, vis.top }, { vis.right, vis.top },
+                                              { vis.right, vis.bottom }, { vis.left, vis.bottom } };
+                for (const auto& q : corners) {
+                    const float dx = q[0] - ccx, dy = q[1] - ccy;
+                    const float rx = ccx + dx * cs + dy * sn;    // inverse rotation (-theta)
+                    const float ry = ccy - dx * sn + dy * cs;
+                    vLeft = std::min(vLeft, rx);
+                    vRight = std::max(vRight, rx);
+                    vTop = std::min(vTop, ry);
+                    vBottom = std::max(vBottom, ry);
+                }
+            }
+            const double ts = PageCache::kTilePx / ppp;         // tile side in points
+            const double visX0 = bounds.x0 + (vLeft - pageRect.left) / k;
+            const double visY0 = bounds.y0 + (vTop - pageRect.top) / k;
+            const double visX1 = bounds.x0 + (vRight - pageRect.left) / k;
+            const double visY1 = bounds.y0 + (vBottom - pageRect.top) / k;
+            const int tx0 = std::max(0, static_cast<int>(std::floor((visX0 - bounds.x0) / ts)) - 1);
+            const int ty0 = std::max(0, static_cast<int>(std::floor((visY0 - bounds.y0) / ts)) - 1);
+            const int txMax = static_cast<int>(std::ceil(bounds.width() / ts)) - 1;
+            const int tyMax = static_cast<int>(std::ceil(bounds.height() / ts)) - 1;
+            const int tx1 = std::min(txMax, static_cast<int>(std::floor((visX1 - bounds.x0) / ts)) + 1);
+            const int ty1 = std::min(tyMax, static_cast<int>(std::floor((visY1 - bounds.y0) / ts)) + 1);
+            const bool rot = tab.rotation != 0;
+            D2D1_MATRIX_3X2_F prev = D2D1::IdentityMatrix();
+            if (rot) {
+                m_graphics.dc()->GetTransform(&prev);
+                const float cx = (pageRect.left + pageRect.right) * 0.5f, cy = (pageRect.top + pageRect.bottom) * 0.5f;
+                const D2D1_MATRIX_3X2_F t = D2D1::Matrix3x2F::Rotation(static_cast<FLOAT>(tab.rotation), D2D1::Point2F(cx, cy));
+                m_graphics.dc()->SetTransform(t * prev);
+            }
+            for (int ty = ty0; ty <= ty1; ++ty) {
+                for (int tx = tx0; tx <= tx1; ++tx) {
+                    geom::PageRect tr;
+                    if (ID2D1Bitmap1* tb = m_pages.tile(m_graphics.dc(), *tab.document, p, ppp, tx, ty, tr)) {
+                        const D2D_RECT_F dest = Ui::rect(pageRect.left + (tr.x0 - bounds.x0) * k,
+                                                         pageRect.top + (tr.y0 - bounds.y0) * k,
+                                                         (tr.x1 - tr.x0) * k, (tr.y1 - tr.y0) * k);
+                        m_graphics.dc()->DrawBitmap(tb, &dest, 1.0f, D2D1_INTERPOLATION_MODE_LINEAR, nullptr, nullptr);
+                    }
+                }
+            }
+            if (rot)
+                m_graphics.dc()->SetTransform(prev);
+        } else if (ID2D1Bitmap1* bmp = m_pages.get(m_graphics.dc(), *tab.document, p, ppp)) {
+            D2D_RECT_F dest = pageRect;
+            if (tab.rotation != 0) {
+                // Draw rotated: D2D's DrawBitmap takes an axis-aligned rect, so rotate the
+                // context about the page centre and swap w/h for 90/270.
+                D2D1_MATRIX_3X2_F prev = D2D1::IdentityMatrix();
+                m_graphics.dc()->GetTransform(&prev);
+                const float cx = (pageRect.left + pageRect.right) * 0.5f, cy = (pageRect.top + pageRect.bottom) * 0.5f;
+                const D2D1_MATRIX_3X2_F t = D2D1::Matrix3x2F::Rotation(static_cast<FLOAT>(tab.rotation), D2D1::Point2F(cx, cy));
+                m_graphics.dc()->SetTransform(t * prev);
+                const float bw = static_cast<float>(bmp->GetPixelSize().width) / m_scale * (96.0f / 96.0f);
+                const float bh = static_cast<float>(bmp->GetPixelSize().height) / m_scale;
+                const D2D_RECT_F unrot = Ui::rect(cx - bw * 0.5f, cy - bh * 0.5f, bw, bh);
+                m_graphics.dc()->DrawBitmap(bmp, &unrot, 1.0f, D2D1_INTERPOLATION_MODE_LINEAR, nullptr, nullptr);
+                m_graphics.dc()->SetTransform(prev);
+            } else {
+                m_graphics.dc()->DrawBitmap(bmp, &dest, 1.0f, D2D1_INTERPOLATION_MODE_LINEAR, nullptr, nullptr);
+            }
+        }
+        // Search hits on this page (page points through the page's mapping, view rotation applied).
+        if (interactive && m_findOpen && p < static_cast<int>(m_findMatches.size())) {
+            const std::vector<SearchHit>& hits = m_findMatches[static_cast<size_t>(p)];
+            if (!hits.empty()) {
+                const PageMap map = pageMapFor(tab, p, pageRect);
+                const std::optional<find::FindMatchRef> current = m_find.current();
+                for (size_t idx = 0; idx < hits.size(); ++idx) {
+                    const SearchHit& hit = hits[idx];
+                    const bool isCurrent = current && current->page == p && current->index == static_cast<int>(idx);
+                    ui.fill(viewRectToScreen(map, hit.x0, hit.y0, hit.x1, hit.y1), isCurrent ? m_theme.searchHitCurrent : m_theme.searchHit, 2.0f);
+                }
+            }
+        }
+        // The Select tool's text selection on this page (pdfcraft `paint_marks`).
+        if (interactive && tab.selection)
+            paintSelection(ui, tab, p, pageMapFor(tab, p, pageRect));
+        if (interactive && m_selImagePage == p)                       // the Edit-text tool's selected image
+            drawSelectedImage(ui, tab, p, pageMapFor(tab, p, pageRect));
+        if (interactive && annotSelectionValid(tab) && m_selAnnot.page == p)
+            drawSelectedAnnot(ui, tab, p, pageMapFor(tab, p, pageRect));
+        if (interactive && m_drawing && p == m_drawPage)   // build 51: see the shape while dragging
+            drawLiveDrawing(ui, tab, p, pageMapFor(tab, p, pageRect));
+        if (interactive && p == tab.page)
+            m_pageRect = pageRect;
+    }
+    ui.popClip();
+}
 
 void Shell::drawPageArea()
 {
@@ -560,17 +777,18 @@ void Shell::drawPageArea()
         m_selMenuVisible = false;
         return;
     }
-    const int count = tab->document->pageCount();
-    const float areaW = Ui::width(m_pageArea), areaH = Ui::height(m_pageArea);
+    const float areaH = Ui::height(m_pageArea);
     // The layout at the view's fit or zoom (view.rs `Geometry::build`).
     rebuildLayout(*tab);
 
     // Wheel over the page area (not over the find bar), as pdfcraft's canvas (craft-libs
     // navigate/wheel.rs, `WheelScheme::Scroll`, the reader's): a plain wheel scrolls (the wheel
-    // line, 100 points a notch, by the scroll speed); Shift or Ctrl + wheel scrolls sideways; Alt +
-    // wheel zooms 1.1 a notch about the pointer (Ctrl may join the Alt); Shift + Alt + wheel steps
-    // the zoom ladder a rung a notch about the pointer, the part of a notch a trackpad has not
-    // finished kept for the next (`snap`). Not continuous, a plain wheel at the row's edge turns
+    // line, 100 points a notch, by the scroll speed); Ctrl + wheel zooms 1.1 a notch about the
+    // pointer, as in Acrobat and the browsers (Alt + wheel does the same, pdfcraft's scheme, and
+    // the two may join); Shift + wheel - and Ctrl + Shift + wheel - scrolls sideways; Shift + Alt
+    // + wheel steps the zoom ladder a rung a notch about the pointer, the part of a notch a
+    // trackpad has not finished kept for the next (`snap`). Not continuous, a plain wheel at the
+    // row's edge turns
     // the page instead (`wheel_turn` over `edge_ahead`, read at the offset the frame starts with:
     // a share that pans a long page to its edge does not also turn), a whole notch at a time.
     if (!m_findOpen || !ui.inside(findBarRect())) {
@@ -593,6 +811,10 @@ void Shell::drawPageArea()
                     const float factor = std::pow(1.1f, wheel);
                     zoomAbout(factor, true);
                 }
+            } else if (ctrl && !shift) {
+                // Ctrl + wheel: zoom about the pointer (wheel up zooms in), 1.1 a notch.
+                tab->wheelCarry = 0.0f;
+                zoomAbout(std::pow(1.1f, wheel), true);
             } else if (shift || ctrl) {
                 tab->wheelCarry = 0.0f;
                 tab->scrollX -= wheel * wheelLine();
@@ -629,7 +851,13 @@ void Shell::drawPageArea()
     // nothing drawn later acts on the same click - except the cards floating over the canvas (the
     // tool palette, the find bar), which are drawn after the pages and take their own input.
     const bool paletteShown = m_mode != Mode::Read && !m_fullScreen;
+    // The notice banner floats over the page too: the page area must not take the press meant
+    // for its × (or its "Highlight fields"), or the press is consumed here and the banner's
+    // button never becomes the active widget - the × looked dead. bannerRect() is {} when no
+    // banner shows, and inside({}) is never true.
+    const D2D_RECT_F banner = bannerRect();
     const bool overFloater = (paletteShown && ui.inside(m_palette)) || (m_findOpen && ui.inside(findBarRect()))
+                             || ui.inside(banner) || (m_webViewPopup && ui.inside(m_webEmbedRect))
                              || (m_selMenuVisible && ui.inside(m_selMenu)) || (m_aiPopup && ui.inside(m_aiPopupRect));
     D2D_RECT_F pointerRect{};
     const int pointerPage = overFloater ? -1 : pageUnder(*tab, m_input.x, m_input.y, pointerRect);
@@ -656,20 +884,56 @@ void Shell::drawPageArea()
             }
         }
     }
+    // Annotation hover (move/resize): what is under the pointer feeds the cursor and the
+    // press branch below. The Select tool grabs any annotation; the Hand tool only the
+    // already-selected one (anything else stays a pan).
+    m_overAnnotHandle = -1;
+    if (pointerPage >= 0 && !m_tbActive && !m_annotDrag && (m_tool == Tool::Select || m_tool == Tool::Hand)) {
+        ensureAnnotCache(*tab, pointerPage);
+        Document::AnnotRef href;
+        int hhandle = 0;
+        if (annotHitTest(*tab, pointerPage, pageMapFor(*tab, pointerPage, pointerRect), m_input.x, m_input.y, href, hhandle))
+            m_overAnnotHandle = hhandle;
+    }
     const bool panTool = m_tool == Tool::Hand || m_spaceHeld;
     const bool onLink = m_overLink && m_overLinkIndex >= 0 && m_overLinkIndex < static_cast<int>(tab->links.size());
-    if (m_tbActive && m_tool != Tool::EditText && ui.pressedOn("tbaway", m_pageArea))
+    if (m_tbActive && m_tool != Tool::EditText && !overFloater && ui.pressedOn("tbaway", m_pageArea))
         commitTextBox();                              // a press with any other tool commits the box
     else if (overFloater) {
         if (tab->gesture.active && !m_input.down)
             selectRelease(*tab);                   // a drag that ends over a floating card still settles
     } else if (onLink && ui.pressedOn("pagelink", m_pageArea)) {
         openLink(tab->links[static_cast<size_t>(m_overLinkIndex)]);
+    } else if (!panTool && m_tool == Tool::Select && m_overAnnotHandle >= 0 && ui.pressedOn("pageannot", m_pageArea)) {
+        // Build 51: a double-click on the already-selected annotation opens its
+        // properties (colour included); a plain click selects and drags as before.
+        Document::AnnotRef href;
+        int hhandle = 0;
+        if (m_clickCount >= 2 && annotSelectionValid(*tab) && m_selAnnot.page == pointerPage
+            && annotHitTest(*tab, pointerPage, pageMapFor(*tab, pointerPage, pointerRect), m_input.x, m_input.y, href, hhandle)
+            && href.page == m_selAnnot.page && href.index == m_selAnnot.index) {
+            openAnnotProps(m_selAnnot);
+        } else {
+            annotPress(*tab, pointerPage, pointerRect, m_input.x, m_input.y);
+        }
+    } else if (panTool && m_tool == Tool::Hand && !m_spaceHeld && m_overAnnotHandle >= 0 && ui.pressedOn("pageannot", m_pageArea)) {
+        annotPress(*tab, pointerPage, pointerRect, m_input.x, m_input.y);
+    } else if (m_fullScreen && m_settings.pageTransitions && !m_splitView && !panTool && ui.pressedOn("pagepresent", m_pageArea)) {
+        // Presenter click (build 46): a plain click turns forward, Shift back,
+        // deferred 300 ms so a double-click's second click can still cancel it
+        // (pdfcraft's click_turn). Links and annotation handles above keep theirs.
+        noteClick();
+        if (m_clickCount < 2) {
+            m_presentPendingAtMs = GetTickCount64() + 300;
+            m_presentPendingForward = (GetKeyState(VK_SHIFT) & 0x8000) == 0;
+        } else {
+            m_presentPendingAtMs = 0;
+        }
     } else if (!panTool && (m_tool == Tool::Select || m_tool == Tool::Highlight || m_tool == Tool::RedactMark)
                && ui.pressedOn("pagesel", m_pageArea)) {
         noteClick();
         selectPress(*tab, pointerPage, pointerPage >= 0 ? pageMapFor(*tab, pointerPage, pointerRect) : PageMap{},
-                    (GetKeyState(VK_MENU) & 0x8000) != 0, (GetKeyState(VK_SHIFT) & 0x8000) != 0, m_clickCount);
+                    ((GetKeyState(VK_MENU) & 0x8000) != 0 || m_columnSelect), (GetKeyState(VK_SHIFT) & 0x8000) != 0, m_clickCount);
     } else if (!panTool && m_tool == Tool::Comment && ui.pressedOn("pagecomment", m_pageArea)) {
         // Sticky note: click places a comment (the dialog takes its text).
         if (pointerPage >= 0) {
@@ -677,6 +941,15 @@ void Shell::drawPageArea()
             float vx = 0, vy = 0;
             screenToView(map, m_input.x, m_input.y, vx, vy);
             openAnnotNoteDialog(pointerPage, vx, vy);
+        }
+    } else if (!panTool && m_tool == Tool::Marquee && ui.pressedOn("pagemarquee", m_pageArea)) {
+        // Marquee zoom: drag a rectangle; the release turns the view rect onto it
+        // (the same rectPage mechanism Fit content uses).
+        if (pointerPage >= 0) {
+            const PageMap map = pageMapFor(*tab, pointerPage, pointerRect);
+            float vx = 0, vy = 0;
+            screenToView(map, m_input.x, m_input.y, vx, vy);
+            drawToolPress(*tab, pointerPage, vx, vy);
         }
     } else if (!panTool && isDrawTool(m_tool) && ui.pressedOn("pagedraw", m_pageArea)) {
         if (pointerPage >= 0) {
@@ -736,6 +1009,20 @@ void Shell::drawPageArea()
             m_imgDragging = false;
             commitImageMove(*tab);                     // dropped: move the image, one undo step
         }
+    } else if (m_annotDrag) {
+        if (m_input.down) {
+            D2D_RECT_F overRect{};
+            const int over = pageUnder(*tab, m_input.x, m_input.y, overRect);
+            if (over >= 0 && over == m_selAnnot.page) {
+                const PageMap map = pageMapFor(*tab, over, overRect);
+                float vx = 0, vy = 0;
+                screenToView(map, m_input.x, m_input.y, vx, vy);
+                annotDragTo(vx, vy);
+            }
+        } else {
+            m_annotDrag = false;
+            commitAnnotDrag(*tab);                     // dropped: move/resize the annotation, one undo step
+        }
     } else if (m_drawing) {
         D2D_RECT_F overRect{};
         const int over = pageUnder(*tab, m_input.x, m_input.y, overRect);
@@ -750,7 +1037,24 @@ void Shell::drawPageArea()
             const PageMap map = pageMapFor(*tab, over, overRect);
             float vx = 0, vy = 0;
             screenToView(map, m_input.x, m_input.y, vx, vy);
-            drawToolRelease(*tab, over, vx, vy);
+            if (m_tool == Tool::Marquee) {
+                m_drawing = false;
+                const float rx0 = std::min(m_drawSX, vx), ry0 = std::min(m_drawSY, vy);
+                const float rx1 = std::max(m_drawSX, vx), ry1 = std::max(m_drawSY, vy);
+                if (rx1 - rx0 >= 6.0f && ry1 - ry0 >= 6.0f) {
+                    if (((tab->rotation % 360) + 360) % 360 == 0) {
+                        tab->rectPage = over;
+                        tab->rectX0 = rx0; tab->rectY0 = ry0; tab->rectX1 = rx1; tab->rectY1 = ry1;
+                        tab->fit = layout::Fit::None;
+                        m_pages.clear(); m_thumbs.clear();
+                        invalidate();
+                    } else {
+                        toast(L"Marquee zoom needs the view rotation at 0\u00B0.");
+                    }
+                }
+                m_tool = Tool::Select;
+            } else
+                drawToolRelease(*tab, over, vx, vy);
         } else
             m_drawing = false;
     } else if (tab->gesture.active) {
@@ -787,62 +1091,39 @@ void Shell::drawPageArea()
     tab->scrollY = std::clamp(tab->scrollY, static_cast<float>(tab->range.y0), static_cast<float>(tab->range.y1));
 
     // Pages (pdfcraft draws the row's pages that show; the rest are off the view).
-    // Preferences > Rendering: page bitmap resolution (100 / 150 / 200 %).
-    const float ppp = tab->zoom * 96.0f / 72.0f * m_scale * (static_cast<float>(m_settings.renderScale) / 100.0f);   // bitmap pixels per point
-    ui.fill(m_pageArea, m_theme.canvasBg);
-    const float ox = m_pageArea.left - tab->scrollX, oy = m_pageArea.top - tab->scrollY;
-    const bool showShadow = tab->pageGaps;
-    ui.pushClip(m_pageArea);
-    for (int p = 0; p < count; ++p) {
-        const layout::Rect& r = tab->placed.rects[static_cast<size_t>(p)];
-        const D2D_RECT_F pageRect = Ui::rect(ox + static_cast<float>(r.x0), oy + static_cast<float>(r.y0),
-                                             static_cast<float>(r.width()), static_cast<float>(r.height()));
-        if (pageRect.bottom < m_pageArea.top || pageRect.top > m_pageArea.bottom)
-            continue;
-        if (showShadow)
-            ui.shadow(pageRect, 1.0f);
-        ui.fill(pageRect, m_settings.nightMode ? rgb(0x1F1F1F) : m_theme.paper);
-        if (ID2D1Bitmap1* bmp = m_pages.get(m_graphics.dc(), *tab->document, p, ppp)) {
-            D2D_RECT_F dest = pageRect;
-            if (tab->rotation != 0) {
-                // Draw rotated: D2D's DrawBitmap takes an axis-aligned rect, so rotate the
-                // context about the page centre and swap w/h for 90/270.
-                D2D1_MATRIX_3X2_F prev = D2D1::IdentityMatrix();
-                m_graphics.dc()->GetTransform(&prev);
-                const float cx = (pageRect.left + pageRect.right) * 0.5f, cy = (pageRect.top + pageRect.bottom) * 0.5f;
-                const D2D1_MATRIX_3X2_F t = D2D1::Matrix3x2F::Rotation(static_cast<FLOAT>(tab->rotation), D2D1::Point2F(cx, cy));
-                m_graphics.dc()->SetTransform(t * prev);
-                const float bw = static_cast<float>(bmp->GetPixelSize().width) / m_scale * (96.0f / 96.0f);
-                const float bh = static_cast<float>(bmp->GetPixelSize().height) / m_scale;
-                const D2D_RECT_F unrot = Ui::rect(cx - bw * 0.5f, cy - bh * 0.5f, bw, bh);
-                m_graphics.dc()->DrawBitmap(bmp, &unrot, 1.0f, D2D1_INTERPOLATION_MODE_LINEAR, nullptr, nullptr);
-                m_graphics.dc()->SetTransform(prev);
-            } else {
-                m_graphics.dc()->DrawBitmap(bmp, &dest, 1.0f, D2D1_INTERPOLATION_MODE_LINEAR, nullptr, nullptr);
-            }
-        }
-        // Search hits on this page (page points through the page's mapping, view rotation applied).
-        if (m_findOpen && p < static_cast<int>(m_findMatches.size())) {
-            const std::vector<SearchHit>& hits = m_findMatches[static_cast<size_t>(p)];
-            if (!hits.empty()) {
-                const PageMap map = pageMapFor(*tab, p, pageRect);
-                const std::optional<find::FindMatchRef> current = m_find.current();
-                for (size_t idx = 0; idx < hits.size(); ++idx) {
-                    const SearchHit& hit = hits[idx];
-                    const bool isCurrent = current && current->page == p && current->index == static_cast<int>(idx);
-                    ui.fill(viewRectToScreen(map, hit.x0, hit.y0, hit.x1, hit.y1), isCurrent ? m_theme.searchHitCurrent : m_theme.searchHit, 2.0f);
+    drawPagesFor(*tab, m_pageArea, true);
+
+    // Split view's second pane (build 47): another tab's pages, view-only.
+    // The wheel scrolls/zooms it; a click there swaps it into the main pane.
+    if (m_splitView) {
+        if (DocumentTab* other = splitTab()) {
+            const D2D_RECT_F savedArea = m_pageArea;
+            m_pageArea = m_splitArea;                 // rebuildLayout sizes to the pane
+            rebuildLayout(*other);
+            const float wheel2 = ui.wheelNotchesOver(m_splitArea);
+            if (wheel2 != 0.0f) {
+                if ((GetKeyState(VK_CONTROL) & 0x8000) != 0) {
+                    other->fit = layout::Fit::None;
+                    other->zoom = std::clamp(other->zoom * std::pow(1.1f, wheel2), 0.01f, 64.0f);
+                    rebuildLayout(*other);            // re-centres on the zoom (its own logic)
+                } else {
+                    other->scrollY -= wheel2 * wheelLine();
+                    other->scrollX = std::clamp(other->scrollX, static_cast<float>(other->range.x0), static_cast<float>(other->range.x1));
+                    other->scrollY = std::clamp(other->scrollY, static_cast<float>(other->range.y0), static_cast<float>(other->range.y1));
                 }
             }
+            m_pageArea = savedArea;
+            if (ui.pressedOn("splitpane", m_splitArea)) {
+                for (size_t k = 0; k < m_tabs.size(); ++k)
+                    if (&m_tabs[k] == other) { m_active = static_cast<int>(k); break; }
+                m_splitDoc = tab->document.get();     // the old main becomes the second pane
+                invalidate();
+                return;                               // redraw with the panes swapped
+            }
+            drawPagesFor(*other, m_splitArea, false);
+            ui.fill(Ui::rect(m_splitArea.left - 1.0f, m_splitArea.top, 1.0f, Ui::height(m_splitArea)), m_theme.border);
         }
-        // The Select tool's text selection on this page (pdfcraft `paint_marks`).
-        if (tab->selection)
-            paintSelection(ui, *tab, p, pageMapFor(*tab, p, pageRect));
-        if (m_selImagePage == p)                       // the Edit-text tool's selected image
-            drawSelectedImage(ui, *tab, p, pageMapFor(*tab, p, pageRect));
-        if (p == tab->page)
-            m_pageRect = pageRect;
     }
-    ui.popClip();
     drawSelectionMenu();   // the selection's floating mini-menu (icon buttons), if any
     drawTextBoxEditor();  // the inline add-text box while typing, if any
     drawAiPopup();         // the web/AI search fallback popup, when shown
@@ -874,13 +1155,12 @@ void Shell::drawPageArea()
         ui.fill(Ui::rect(m_pageArea.right - 10, y, 6, thumb), c, 3.0f);
     }
 
-    // Notice banner.
-    if (m_showBanner && !m_bannerDismissed) {
-        const float bw = std::min(640.0f, areaW - 80.0f);
-        const D2D_RECT_F banner = Ui::rect(m_pageArea.left + (areaW - bw) * 0.5f, m_pageArea.top + 12, bw, 36);
+    // Notice banner (its tab's text; bannerRect() already accounted for the dismissal).
+    if (bannerVisible()) {
         ui.fill(banner, m_theme.bannerBg, 8.0f);
         ui.stroke(banner, m_theme.bannerBorder, 1.0f, 8.0f);
-        ui.text(m_bannerText.c_str(), Ui::rect(banner.left + 14, banner.top, bw - 160, 36), 12.0f, m_theme.bannerText);
+        const float bw = Ui::width(banner);
+        ui.text(tab->bannerText.c_str(), Ui::rect(banner.left + 14, banner.top, bw - (!tab->fields.empty() ? 160.0f : 60.0f), 36), 12.0f, m_theme.bannerText);
         if (!tab->fields.empty()) {
             const D2D_RECT_F hl = Ui::rect(banner.right - 150, banner.top + 6, 104, 24);
             ui.text(L"Highlight fields", hl, 12.0f, m_theme.link, true, DWRITE_TEXT_ALIGNMENT_CENTER);
@@ -889,7 +1169,7 @@ void Shell::drawPageArea()
         }
         const D2D_RECT_F dismiss = Ui::rect(banner.right - 36, banner.top + 6, 24, 24);
         if (ui.iconButton("bannerx", "x", dismiss, m_theme.bannerText, false, 14.0f, 4.0f))
-            m_bannerDismissed = true;
+            tab->bannerDismissed = true;
     }
 
     // Field highlight overlay (Highlight fields): outline every widget's rect.
@@ -1144,12 +1424,125 @@ void Shell::drawToolPalette()
         }
         y += kPaletteButton;
     }
+    // Colour swatches (build 51): the current markup colour for the draw tools.
+    // Picking one also recolours the selected annotation, when there is one.
+    y += 4.0f;
+    ui.fill(Ui::rect(m_palette.left + 8, y, Ui::width(m_palette) - 16, 1.0f), m_theme.border, 0.0f);
+    y += 6.0f;
+    const uint32_t cols[] = { 0xFFD700, 0xF23325, 0x33BF66, 0x4073F5, 0xA659D9, 0xFF8C1A, 0x0DB3A6, 0x222222 };
+    for (size_t i = 0; i < std::size(cols); ++i) {
+        const D2D_RECT_F sw = Ui::rect(m_palette.left + 6 + static_cast<float>(i % 2) * 20.0f,
+                                       y + static_cast<float>(i / 2) * 20.0f, 16, 16);
+        ui.fill(sw, ui::rgb(cols[i]), 3.0f);
+        const float cr = static_cast<float>((cols[i] >> 16) & 0xFF) / 255.0f;
+        const float cg = static_cast<float>((cols[i] >> 8) & 0xFF) / 255.0f;
+        const float cb = static_cast<float>(cols[i] & 0xFF) / 255.0f;
+        if (std::fabs(cr - m_markupColor[0]) < 0.02f && std::fabs(cg - m_markupColor[1]) < 0.02f
+            && std::fabs(cb - m_markupColor[2]) < 0.02f)
+            ui.stroke(sw, m_theme.accent, 2.0f, 3.0f);
+        if (ui.clicked(("palcolor:" + std::to_string(i)).c_str(), sw)) {
+            m_markupColor[0] = cr; m_markupColor[1] = cg; m_markupColor[2] = cb;
+            if (DocumentTab* tab = activeTab(); tab && tab->document && annotSelectionValid(*tab)) {
+                const Document::AnnotRef ref = m_selAnnot;
+                const float rgb[3] = { cr, cg, cb };
+                m_keepAnnotSel = true;
+                applyPageEdit(*tab, "Annotation colour", Document::Right::Annotate,
+                              [ref, rgb](Document& doc) { doc.setAnnotationColor(ref, true, rgb); });
+                m_keepAnnotSel = false;
+            }
+        }
+    }
 }
 
 // ---- drawing tools (pdfcraft annot create.rs; engine addAnnotation) ----------------------------
 
+namespace {
+
+// Nearest snap target (glyph corners/midpoints, annotation points) within `radius`
+// view units of (x, y); the point itself when nothing is close.
+std::array<float, 2> snapToMeasureTarget(Document& doc, int page, float x, float y, float radius)
+{
+    float best = radius * radius;
+    std::array<float, 2> found{ x, y };
+    for (const auto& t : doc.measureSnapTargets(page)) {
+        const float dx = t[0] - x, dy = t[1] - y;
+        const float d2 = dx * dx + dy * dy;
+        if (d2 < best) {
+            best = d2;
+            found = t;
+        }
+    }
+    return found;
+}
+
+bool isMultiClickMeasure(Document::MeasureKind kind)
+{
+    return kind == Document::MeasureKind::Angle || kind == Document::MeasureKind::Radius ||
+           kind == Document::MeasureKind::Diameter;
+}
+
+} // namespace
+
 void Shell::drawToolPress(DocumentTab& tab, int page, float vx, float vy)
 {
+    // Angle / Radius / Diameter accumulate clicks (the drag tools place two points).
+    if (m_tool == Tool::Measure && tab.document && isMultiClickMeasure(m_measureKind)) {
+        float px = vx, py = vy;
+        if (m_measureSnapOn) {
+            const float radius = 10.0f / std::max(tab.zoom, 0.01f);
+            const auto snapped = snapToMeasureTarget(*tab.document, page, px, py, radius);
+            px = snapped[0];
+            py = snapped[1];
+        }
+        if (m_measurePtsPage != page) {
+            m_measurePts.clear();
+            m_measurePtsPage = page;
+        }
+        m_measurePts.push_back({ px, py });
+        const size_t n = m_measurePts.size();
+        bool finish = false;
+        if (m_measureKind == Document::MeasureKind::Angle) {
+            if (n < 3) {
+                toast(util::format(L"Angle point %d of 3.", static_cast<int>(n)));
+                return;
+            }
+            finish = n == 3;
+        } else {
+            if (m_clickCount < 2) {
+                toast(util::format(L"%d point(s) on the circle \u2014 double-click to finish.", static_cast<int>(n)));
+                return;
+            }
+            if (n < 3) {
+                toast(L"A radius needs at least three points on the circle.");
+                return;
+            }
+            finish = true;
+        }
+        if (!finish)
+            return;
+        Document::MeasureSpec ms;
+        ms.kind = m_measureKind;
+        ms.points = m_measurePts;
+        ms.scaleX = m_measureNum;
+        ms.scaleY = m_measureY;
+        ms.scaleDenominator = m_measureDen;
+        ms.areaFactor = m_measureAreaFactor;
+        ms.unit = util::wideToUtf8(m_measureUnit.empty() ? L"pt" : m_measureUnit);
+        const int from = page;
+        m_measurePts.clear();
+        m_measurePtsPage = -1;
+        if (applyPageEdit(tab, "Add measurement", Document::Right::Annotate,
+                          [from, ms](Document& doc) { doc.addMeasurement(from, ms); }))
+            toast(L"Measurement added. View > Measurements > Measurement info lists it.");
+        rebuildTabModel(tab);
+        return;
+    }
+    if (m_tool == Tool::Measure && tab.document && m_measureSnapOn) {
+        const float radius = 10.0f / std::max(tab.zoom, 0.01f);
+        const auto snapped = snapToMeasureTarget(*tab.document, page, vx, vy, radius);
+        vx = snapped[0];
+        vy = snapped[1];
+    }
     m_drawing = true;
     m_drawPage = page;
     m_drawSX = m_drawCX = vx;
@@ -1188,8 +1581,85 @@ void Shell::drawToolRelease(DocumentTab& tab, int page, float vx, float vy)
     m_inkPts.clear();
     if (tool == Tool::FreeText && x1 - x0 < 8.0f && y1 - y0 < 8.0f)
         return;                                  // a click, not a box: nothing to place
+    if (tool == Tool::Measure) {
+        if (isMultiClickMeasure(m_measureKind))
+            return;                                   // accumulated clicks finish in drawToolPress
+        if (m_measureSnapOn && tab.document) {
+            const float radius = 10.0f / std::max(tab.zoom, 0.01f);
+            const auto snapped = snapToMeasureTarget(*tab.document, from, vx, vy, radius);
+            vx = snapped[0];
+            vy = snapped[1];
+        }
+        Document::MeasureSpec ms;
+        ms.kind = m_measureKind;
+        ms.scaleX = m_measureNum;
+        ms.scaleY = m_measureY;
+        ms.scaleDenominator = m_measureDen;
+        ms.areaFactor = m_measureAreaFactor;
+        ms.ratioNumerator = m_measureDen > 0.0 ? m_measureNum : 1.0;
+        ms.ratioDenominator = m_measureDen > 0.0 ? m_measureDen : 1.0;
+        ms.unit = util::wideToUtf8(m_measureUnit.empty() ? L"pt" : m_measureUnit);
+        if (ms.kind == Document::MeasureKind::Distance)
+            ms.points = { { m_drawSX, m_drawSY }, { vx, vy } };
+        else
+            ms.points = { { std::min(m_drawSX, vx), std::min(m_drawSY, vy) },
+                          { std::max(m_drawSX, vx), std::min(m_drawSY, vy) },
+                          { std::max(m_drawSX, vx), std::max(m_drawSY, vy) },
+                          { std::min(m_drawSX, vx), std::max(m_drawSY, vy) } };
+        if (applyPageEdit(tab, "Add measurement", Document::Right::Annotate,
+                          [from, ms](Document& doc) { doc.addMeasurement(from, ms); }))
+            toast(L"Measurement added. View > Measurements > Measurement info lists it.");
+        rebuildTabModel(tab);
+        return;
+    }
+    if (tool == Tool::AddField) {
+        if (x1 - x0 < 4.0f || y1 - y0 < 4.0f) {
+            toast(L"Drag a rectangle on the page to place the field.");
+            return;
+        }
+        const Document::FieldKind fk = m_pendingFieldKind;
+        std::string fname = util::wideToUtf8(m_pendingFieldName);
+        std::vector<std::string> fopts;
+        {
+            const std::wstring& src = m_pendingFieldOptions;
+            std::wstring cur;
+            const auto flush = [&]() {
+                size_t a = 0, b = cur.size();
+                while (a < b && cur[a] == L' ') ++a;
+                while (b > a && cur[b - 1] == L' ') --b;
+                if (b > a)
+                    fopts.push_back(util::wideToUtf8(cur.substr(a, b - a)));
+                cur.clear();
+            };
+            for (const wchar_t c : src) {
+                if (c == L',') flush();
+                else cur += c;
+            }
+            flush();
+        }
+        if (applyPageEdit(tab, "Add form field", Document::Right::Modify,
+                          [from, x0, y0, x1, y1, fk, fname, fopts](Document& doc) {
+                              std::string name = fname;
+                              if (name.empty()) {
+                                  int n = 1;
+                                  for (;;) {
+                                      name = "field" + std::to_string(n);
+                                      bool used = false;
+                                      for (const auto& d : doc.fieldDetails())
+                                          if (d.name == name) { used = true; break; }
+                                      if (!used) break;
+                                      ++n;
+                                  }
+                              }
+                              doc.addField(from, std::array<float, 4>{ x0, y0, x1, y1 }, fk, name, fopts);
+                          }))
+            toast(L"Form field added.");
+        rebuildTabModel(tab);
+        return;
+    }
     const std::array<float, 3> col{ m_markupColor[0], m_markupColor[1], m_markupColor[2] };
-    applyPageEdit(tab, "Draw annotation", Document::Right::Annotate, [tool, from, x0, y0, x1, y1, ink, col](Document& doc) {
+    const std::string stampText = util::wideToUtf8(m_stampName.empty() ? L"Approved" : m_stampName);
+    applyPageEdit(tab, "Draw annotation", Document::Right::Annotate, [tool, from, x0, y0, x1, y1, ink, col, stampText](Document& doc) {
         Document::AnnotSpec spec;
         switch (tool) {
         case Tool::DrawRect:  spec.kind = Document::AnnotKind::Square; break;
@@ -1198,9 +1668,28 @@ void Shell::drawToolRelease(DocumentTab& tab, int page, float vx, float vy)
         case Tool::DrawArrow: spec.kind = Document::AnnotKind::Arrow; break;
         case Tool::DrawInk:   spec.kind = Document::AnnotKind::Ink; break;
         case Tool::FreeText:  spec.kind = Document::AnnotKind::FreeText; spec.fontSize = 12.0; break;
+        case Tool::Cloud:     spec.kind = Document::AnnotKind::Cloud; break;
+        case Tool::Stamp: {
+            // A stamp lands centred on the drag, at a fixed readable size, clamped to the page.
+            spec.kind = Document::AnnotKind::Stamp;
+            spec.contents = stampText;
+            spec.name = stampText;
+            const auto pb = doc.pageBounds(from);
+            const float wdt = 120.0f, hgt = 40.0f;
+            const float cx = (x0 + x1) * 0.5f, cy = (y0 + y1) * 0.5f;
+            const float maxX = std::max(static_cast<float>(pb.x0), static_cast<float>(pb.x1) - wdt);
+            const float maxY = std::max(static_cast<float>(pb.y0), static_cast<float>(pb.y1) - hgt);
+            spec.x0 = std::clamp(cx - wdt * 0.5f, static_cast<float>(pb.x0), maxX);
+            spec.y0 = std::clamp(cy - hgt * 0.5f, static_cast<float>(pb.y0), maxY);
+            spec.x1 = spec.x0 + wdt;
+            spec.y1 = spec.y0 + hgt;
+            break;
+        }
         default: return;
         }
-        spec.x0 = x0; spec.y0 = y0; spec.x1 = x1; spec.y1 = y1;
+        if (tool != Tool::Stamp) {
+            spec.x0 = x0; spec.y0 = y0; spec.x1 = x1; spec.y1 = y1;
+        }
         spec.color[0] = col[0]; spec.color[1] = col[1]; spec.color[2] = col[2];
         spec.hasColor = true;
         if (tool == Tool::DrawLine || tool == Tool::DrawArrow)
@@ -1243,7 +1732,9 @@ void Shell::drawRightPanel()
     const int count = m_rightPanel == RightPanelKind::Comments ? static_cast<int>(tab->annotations.size())
                    : m_rightPanel == RightPanelKind::Bookmarks ? static_cast<int>(tab->outline.size())
                    : m_rightPanel == RightPanelKind::Fields ? static_cast<int>(tab->fields.size())
-                   : m_rightPanel == RightPanelKind::Layers ? static_cast<int>(tab->layers.size()) : 0;
+                   : m_rightPanel == RightPanelKind::Layers ? static_cast<int>(tab->layers.size())
+                   : m_rightPanel == RightPanelKind::Tags ? static_cast<int>(tab->tags.size())
+                   : m_rightPanel == RightPanelKind::Models3d ? static_cast<int>(tab->models3d.size()) : 0;
     const D2D_RECT_F title = Ui::rect(m_rightPanelRect.left + 16, m_rightPanelRect.top + 12, w - 64, 26);
     ui.text(panelTitle(m_rightPanel), title, 13.0f, m_theme.text, true);
     if (count > 0) {
@@ -1285,19 +1776,17 @@ void Shell::drawRightPanel()
                         std::wstring dest;
                         if (pickSavePath(dest, L"Export annotations", L"*.xfdf", L"xfdf")) {
                             const std::string xfdf = t2->document->exportAnnotationsXfdf();
-                            std::ofstream f(dest, std::ios::binary);
-                            if (f) {
-                                f.write(xfdf.data(), static_cast<std::streamsize>(xfdf.size()));
+                            if (writeAllBytes(dest, std::vector<uint8_t>(xfdf.begin(), xfdf.end())))
                                 toast(util::format(L"Exported annotations to %s", util::fileNamePart(dest).c_str()));
-                            } else
+                            else
                                 toast(L"Could not write that file.");
                         }
                     } else if (sid == "annimport") {
                         std::wstring path;
                         if (pickFileAny(path, L"Import annotations (XFDF)")) {
-                            std::ifstream f(path, std::ios::binary);
-                            if (f) {
-                                const std::string xfdf((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+                            std::vector<uint8_t> bytes;
+                            if (readAllBytes(path, bytes)) {
+                                const std::string xfdf(bytes.begin(), bytes.end());
                                 int added = 0;
                                 applyPageEdit(*t2, "Import annotations", Document::Right::Annotate,
                                               [&](Document& doc) { added = doc.importAnnotationsXfdf(xfdf); });
@@ -1375,16 +1864,19 @@ void Shell::drawRightPanel()
             }
             ui.text(meta.c_str(), Ui::rect(nameRect.left, row.top + 19, Ui::width(nameRect), 16), 10.5f, m_theme.textSecondary);
             if (!a.contents.empty())
-                ui.text(util::fromUtf8(a.contents).c_str(), Ui::rect(nameRect.left, row.top + 36, Ui::width(nameRect) - 78, h - 36), 12.0f, m_theme.text,
+                ui.text(util::fromUtf8(a.contents).c_str(), Ui::rect(nameRect.left, row.top + 36, Ui::width(nameRect) - 104, h - 36), 12.0f, m_theme.text,
                         false, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, true);
-            if (r - 1 < static_cast<int>(details.size())) {
+            if (r > 0 && r - 1 < details.size()) {   // r counts rows shown so far; details line up by index
                 const Document::AnnotRef ref = details[r - 1].ref;
-                const D2D_RECT_F rep = Ui::rect(row.right - 76, row.top + 3, 24, 24);
+                const D2D_RECT_F rep = Ui::rect(row.right - 102, row.top + 3, 24, 24);
                 if (ui.iconButton(("annrep" + std::to_string(r)).c_str(), "message-circle-reply", rep, m_theme.textSecondary, false, 13.0f, 3.0f))
                     openAnnotNoteDialog(ref, true);
-                const D2D_RECT_F edt = Ui::rect(row.right - 50, row.top + 3, 24, 24);
+                const D2D_RECT_F edt = Ui::rect(row.right - 76, row.top + 3, 24, 24);
                 if (ui.iconButton(("annedit" + std::to_string(r)).c_str(), "pencil", edt, m_theme.textSecondary, false, 13.0f, 3.0f))
                     openAnnotNoteDialog(ref, false);
+                const D2D_RECT_F prop = Ui::rect(row.right - 50, row.top + 3, 24, 24);
+                if (ui.iconButton(("annprop" + std::to_string(r)).c_str(), "settings-2", prop, m_theme.textSecondary, false, 13.0f, 3.0f))
+                    openAnnotProps(ref);   // prefilled comment properties (build 51)
                 const D2D_RECT_F del = Ui::rect(row.right - 24, row.top + 3, 24, 24);
                 if (ui.iconButton(("anndel" + std::to_string(r)).c_str(), "trash-2", del, m_theme.textSecondary, false, 13.0f, 3.0f)) {
                     applyPageEdit(*tab, "Delete comment", Document::Right::Annotate,
@@ -1431,6 +1923,23 @@ void Shell::drawRightPanel()
                 if (ui.iconButton(("bmren" + std::to_string(index)).c_str(), "pencil", ren, m_theme.textSecondary, false, 13.0f, 3.0f)) {
                     m_bmPath = bms[static_cast<size_t>(index)].path;
                     m_dialog.field1 = util::fromUtf8(bms[static_cast<size_t>(index)].title);
+                    // Bookmark properties (build 44), prefilled from the panel entry.
+                    m_bmBold = e.bold;
+                    m_bmItalic = e.italic;
+                    m_bmOpen = e.open;
+                    m_bmPage = e.page >= 0 ? std::to_wstring(e.page + 1) : L"";
+                    m_bmColor.clear();
+                    if (e.hasColor) {
+                        auto hex2 = [](float v) {
+                            const int n = static_cast<int>(std::clamp(v, 0.0f, 1.0f) * 255.0f + 0.5f);
+                            const wchar_t* digits = L"0123456789ABCDEF";
+                            std::wstring s;
+                            s += digits[(n >> 4) & 0xF];
+                            s += digits[n & 0xF];
+                            return s;
+                        };
+                        m_bmColor = hex2(e.color[0]) + hex2(e.color[1]) + hex2(e.color[2]);
+                    }
                     openDialog(DialogKind::BookmarkTitle);
                 }
                 const D2D_RECT_F del = Ui::rect(row.right - 30, row.top + 3, 24, 26);
@@ -1478,25 +1987,158 @@ void Shell::drawRightPanel()
         break;
     }
     case RightPanelKind::Layers: {
-        float y = body.top;
-        for (size_t i = 0; i < tab->layers.size() && y < body.bottom - 32; ++i) {
-            const D2D_RECT_F row = Ui::rect(m_rightPanelRect.left + 8, y, w - 16, 32);
+        // Layer authoring (build 43): the /Order tree with eye toggles (view state, as
+        // before), lock toggles, and structural edits addressed by OCG object number.
+        // A selected comment can be put on a layer from its row (annot /OC).
+        if (tab->selLayerUi >= static_cast<int>(tab->layers.size()))
+            tab->selLayerUi = -1;
+        const bool hasAnnotSel = tab->document && m_selAnnot.page >= 0 && m_selAnnotTab >= 0 &&
+                                 m_selAnnotTab < static_cast<int>(m_tabs.size()) &&
+                                 &m_tabs[static_cast<size_t>(m_selAnnotTab)] == tab;
+        const std::pair<int, int> annotLayer = hasAnnotSel ? tab->document->annotationLayer(m_selAnnot)
+                                                           : std::pair<int, int>{ 0, 0 };
+        auto selectedLayer = [&]() -> const LayerInfo* {
+            if (tab->selLayerUi < 0 || tab->selLayerUi >= static_cast<int>(tab->layers.size()))
+                return nullptr;
+            const LayerInfo& l = tab->layers[static_cast<size_t>(tab->selLayerUi)];
+            return l.header || l.ocgNum < 0 ? nullptr : &l;
+        };
+
+        float top = body.top;
+        // Toolbar: new / rename / delete the selected layer, then save-as-default.
+        const D2D_RECT_F newB = Ui::rect(m_rightPanelRect.left + 10, top, 26, 26);
+        if (ui.iconButton("layernew", "plus", newB, m_theme.textSecondary, false, 15.0f, 4.0f)) {
+            m_layerEditIsNew = true;
+            m_layerEditVisible = true;
+            m_layerEditNum = -1;
+            m_layerEditGen = 0;
+            m_dialog.field1.clear();
+            openDialog(DialogKind::LayerEdit);
+        }
+        const D2D_RECT_F renB = Ui::rect(newB.right + 4, top, 26, 26);
+        if (ui.iconButton("layerren", "pencil", renB, m_theme.textSecondary, false, 14.0f, 4.0f)) {
+            if (const LayerInfo* l = selectedLayer()) {
+                m_layerEditIsNew = false;
+                m_layerEditNum = l->ocgNum;
+                m_layerEditGen = l->ocgGen;
+                m_dialog.field1 = util::fromUtf8(l->name);
+                openDialog(DialogKind::LayerEdit);
+            } else {
+                toast(L"Select a layer first.");
+            }
+        }
+        const D2D_RECT_F delB = Ui::rect(renB.right + 4, top, 26, 26);
+        if (ui.iconButton("layerdel", "trash-2", delB, m_theme.textSecondary, false, 14.0f, 4.0f)) {
+            if (const LayerInfo* l = selectedLayer()) {
+                const std::string name = l->name;
+                const int num = l->ocgNum, gen = l->ocgGen;
+                tab->selLayerUi = -1;
+                if (applyPageEdit(*tab, "Delete layer", Document::Right::Modify,
+                                  [num, gen](Document& doc) { doc.deleteLayer(num, gen); }))
+                    toast(util::format(L"Layer \u201C%s\u201D deleted (Ctrl+Z to undo).",
+                                       util::fromUtf8(name).c_str()).c_str());
+            } else {
+                toast(L"Select a layer first.");
+            }
+        }
+        if (ui.textButton("layerdefault", L"Save visibility as default",
+                          Ui::rect(m_rightPanelRect.right - 196, top, 186, 26), 11.5f, true)) {
+            if (applyPageEdit(*tab, "Change layer defaults", Document::Right::Modify,
+                              [](Document& doc) { doc.setLayerDefaultState(); }))
+                toast(L"Current visibility is now the document default.");
+        }
+        top += 32.0f;
+        if (hasAnnotSel) {
+            ui.text(annotLayer.first > 0 ? L"Selected comment: click another layer to move it there."
+                                         : L"Selected comment: click a layer to put it there.",
+                    Ui::rect(m_rightPanelRect.left + 10, top + 2, m_rightPanelRect.right - 20, 20),
+                    11.0f, m_theme.textSecondary);
+            top += 24.0f;
+        }
+
+        const D2D_RECT_F listArea = Ui::rect(body.left, top, w, body.bottom - top);
+        float contentH = 0.0f;
+        for (const LayerInfo& l : tab->layers)
+            contentH += l.header ? 24.0f : 32.0f;
+        m_rightPanelScroll = std::clamp(m_rightPanelScroll, 0.0f, std::max(0.0f, contentH - Ui::height(listArea)));
+        m_rightPanelScroll -= ui.wheelOver(listArea);
+        m_rightPanelScroll = std::clamp(m_rightPanelScroll, 0.0f, std::max(0.0f, contentH - Ui::height(listArea)));
+        ui.pushClip(listArea);
+        float ly = listArea.top - m_rightPanelScroll;
+        for (size_t i = 0; i < tab->layers.size(); ++i) {
+            const LayerInfo& l = tab->layers[i];
+            const float indent = std::min(6, std::max(0, l.depth)) * 14.0f;
+            if (l.header) {
+                ui.text(util::fromUtf8(l.uiName.empty() ? l.name : l.uiName).c_str(),
+                        Ui::rect(m_rightPanelRect.left + 12 + indent, ly, w - 24 - indent, 24),
+                        11.5f, m_theme.textSecondary, true);
+                ly += 24.0f;
+                continue;
+            }
+            const D2D_RECT_F row = Ui::rect(m_rightPanelRect.left + 6, ly, w - 12, 32);
             const std::string id = "layer:" + std::to_string(i);
-            const bool checked = tab->layers[i].visible;
-            const D2D_RECT_F box = Ui::rect(row.left + 8, row.top + 8, 16, 16);
+            const bool isSel = static_cast<int>(i) == tab->selLayerUi;
+            const bool onThis = annotLayer.first > 0 && annotLayer.first == l.ocgNum;
+            if (ui.listRow(id.c_str(), row, isSel)) {
+                tab->selLayerUi = static_cast<int>(i);
+                if (l.ocgNum >= 0 && !l.locked) {
+                    tab->layers[i].visible = !tab->layers[i].visible;
+                    // A view choice, not an edit (pdfcraft layers.rs): no unsaved mark.
+                    if (tab->document)
+                        tab->document->setLayerVisible(static_cast<int>(i), tab->layers[i].visible);
+                    invalidate();
+                } else if (l.locked) {
+                    toast(L"This layer is locked (unlock it with the lock button).");
+                }
+            }
+            const D2D_RECT_F box = Ui::rect(row.left + 8 + indent, row.top + 8, 16, 16);
+            const bool checked = l.visible;
             ui.stroke(box, checked ? m_theme.accent : m_theme.textSecondary, 1.5f, 4.0f);
             if (checked)
                 ui.icon("check", box, m_theme.accent, 12.0f);
-            ui.text(util::fromUtf8(tab->layers[i].uiName.empty() ? tab->layers[i].name : tab->layers[i].uiName).c_str(), Ui::rect(row.left + 32, row.top, Ui::width(row) - 36, 32), 13.0f, m_theme.text);
-            if (ui.clicked(id.c_str(), row)) {
-                tab->layers[i].visible = !tab->layers[i].visible;
-                // A view choice, not an edit (pdfcraft layers.rs): no unsaved mark.
-                if (tab->document)
-                    tab->document->setLayerVisible(static_cast<int>(i), tab->layers[i].visible);
-                invalidate();
+            const float textX = row.left + 32 + indent;
+            float textW = row.right - textX - 34.0f;
+            if (hasAnnotSel && l.ocgNum >= 0)
+                textW -= 28.0f;
+            ui.text(util::fromUtf8(l.uiName.empty() ? l.name : l.uiName).c_str(),
+                    Ui::rect(textX, row.top, textW, 32), 13.0f,
+                    onThis ? m_theme.accent : m_theme.text, onThis);
+            if (l.ocgNum >= 0) {
+                const D2D_RECT_F lockB = Ui::rect(row.right - 30, row.top + 3, 24, 26);
+                if (ui.iconButton(("layerlock" + std::to_string(i)).c_str(), l.locked ? "lock" : "lock-open",
+                                  lockB, l.locked ? m_theme.accent : m_theme.textSecondary, false, 13.0f, 3.0f)) {
+                    const int num = l.ocgNum, gen = l.ocgGen;
+                    const bool nowLocked = !l.locked;
+                    applyPageEdit(*tab, nowLocked ? "Lock layer" : "Unlock layer", Document::Right::Modify,
+                                  [num, gen, nowLocked](Document& doc) { doc.setLayerLocked(num, gen, nowLocked); });
+                }
             }
-            y += 32.0f;
+            if (hasAnnotSel && l.ocgNum >= 0) {
+                const D2D_RECT_F putB = Ui::rect(row.right - 58, row.top + 3, 24, 26);
+                if (ui.iconButton(("layerput" + std::to_string(i)).c_str(), onThis ? "check" : "move-right",
+                                  putB, onThis ? m_theme.accent : m_theme.textSecondary, false, 13.0f, 3.0f)) {
+                    const Document::AnnotRef ref = m_selAnnot;
+                    const int num = l.ocgNum, gen = l.ocgGen;
+                    const std::string layerName = l.name;   // applyPageEdit rebuilds tab->layers
+                    if (onThis) {
+                        applyPageEdit(*tab, "Remove comment from layer", Document::Right::Annotate,
+                                      [ref](Document& doc) { doc.setAnnotationLayer(ref, -1, 0); });
+                    } else if (applyPageEdit(*tab, "Put comment on layer", Document::Right::Annotate,
+                                             [ref, num, gen](Document& doc) { doc.setAnnotationLayer(ref, num, gen); })) {
+                        toast(util::format(L"Comment put on layer \u201C%s\u201D.",
+                                           util::fromUtf8(layerName).c_str()).c_str());
+                    }
+                }
+            }
+            ly += 32.0f;
         }
+        if (tab->layers.empty())
+            ui.text(L"No layers in this document yet \u2014 use + to add one.",
+                    Ui::rect(m_rightPanelRect.left + 12, listArea.top + 6, w - 24, 40),
+                    12.0f, m_theme.textSecondary, false, DWRITE_TEXT_ALIGNMENT_LEADING,
+                    DWRITE_PARAGRAPH_ALIGNMENT_NEAR, true);
+        ui.popClip();
+        ui.endScroll(listArea, contentH, m_rightPanelScroll);
         break;
     }
     case RightPanelKind::Attachments: {
@@ -1521,6 +2163,12 @@ void Shell::drawRightPanel()
             if (!a.mimeType.empty())
                 meta = (meta.empty() ? L"" : meta + L" · ") + util::fromUtf8(a.mimeType);
             ui.text(meta.c_str(), Ui::rect(row.left + 34, row.top + 19, Ui::width(row) - 100, 16), 10.5f, m_theme.textSecondary);
+            const D2D_RECT_F descB = Ui::rect(row.right - 86, row.top + 7, 24, 26);
+            if (ui.iconButton(("attdesc" + std::to_string(index)).c_str(), "info", descB, m_theme.textSecondary, false, 13.0f, 3.0f)) {
+                m_attKey = util::fromUtf8(a.key);
+                openDialog(DialogKind::AttachmentDesc);   // clears field1 ...
+                m_dialog.field1 = util::fromUtf8(a.description);   // ... so pre-fill after opening
+            }
             const D2D_RECT_F save = Ui::rect(row.right - 58, row.top + 7, 24, 26);
             if (ui.iconButton(("attsave" + std::to_string(index)).c_str(), "file-down", save, m_theme.textSecondary, false, 13.0f, 3.0f)) {
                 const std::string key = a.key;
@@ -1528,11 +2176,9 @@ void Shell::drawRightPanel()
                 if (pickSavePath(dest, L"Save attachment", L"*.*", nullptr)) {
                     try {
                         const std::vector<uint8_t> bytes = tab->document->attachmentContents(key);
-                        std::ofstream f(dest, std::ios::binary);
-                        if (f) {
-                            f.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+                        if (writeAllBytes(dest, bytes))
                             toast(util::format(L"Saved %s", util::fileNamePart(dest).c_str()));
-                        } else
+                        else
                             toast(L"Could not write that file.");
                     } catch (...) {
                         toast(L"Could not read the attachment.");
@@ -1552,6 +2198,125 @@ void Shell::drawRightPanel()
             ui.text(L"No attachments. Use + to attach a file.", Ui::rect(m_rightPanelRect.left + 16, body.top, w - 32, 24), 12.0f, m_theme.textTertiary);
         ui.popClip();
         ui.endScroll(body, contentH, m_rightPanelScroll);
+        break;
+    }
+    case RightPanelKind::Tags: {
+        // The structure tree (build 48): the tab's tag cache as indented rows;
+        // the filter keeps matches and their ancestors; a click selects the tag
+        // and jumps to its page. The pencil on the selected row edits /S + /T.
+        const D2D_RECT_F filterRect = Ui::rect(m_rightPanelRect.left + 12, body.top + 4, w - 24, 28);
+        ui.textField("tagfilter", filterRect, tab->tagFilter, L"Find a tag");
+        const std::vector<Document::TagEntry>& tags = tab->tags;
+        const D2D_RECT_F listBody = Ui::rect(body.left, filterRect.bottom + 8, Ui::width(body), body.bottom - filterRect.bottom - 8);
+        if (tags.empty()) {
+            ui.text(L"This document has no tag structure.", Ui::rect(filterRect.left, filterRect.bottom + 16, w - 24, 44), 12.5f, m_theme.textSecondary);
+            break;
+        }
+        // Visible rows: all, or the filter matches plus their ancestors.
+        std::vector<int> visible;
+        if (tab->tagFilter.empty()) {
+            for (int i = 0; i < static_cast<int>(tags.size()); ++i)
+                visible.push_back(i);
+        } else {
+            const std::wstring needle = util::lower(tab->tagFilter);
+            std::vector<int> parent(tags.size(), -1);
+            std::vector<int> stack;
+            for (int i = 0; i < static_cast<int>(tags.size()); ++i) {
+                while (!stack.empty() && tags[static_cast<size_t>(stack.back())].depth >= tags[static_cast<size_t>(i)].depth)
+                    stack.pop_back();
+                parent[static_cast<size_t>(i)] = stack.empty() ? -1 : stack.back();
+                stack.push_back(i);
+            }
+            std::vector<char> keep(tags.size(), 0);
+            for (int i = 0; i < static_cast<int>(tags.size()); ++i) {
+                const std::wstring hay = util::lower(util::fromUtf8(tags[static_cast<size_t>(i)].type + " " + tags[static_cast<size_t>(i)].title));
+                if (hay.find(needle) != std::wstring::npos)
+                    for (int j = i; j >= 0 && !keep[static_cast<size_t>(j)]; j = parent[static_cast<size_t>(j)])
+                        keep[static_cast<size_t>(j)] = 1;
+            }
+            for (int i = 0; i < static_cast<int>(tags.size()); ++i)
+                if (keep[static_cast<size_t>(i)])
+                    visible.push_back(i);
+        }
+        if (visible.empty()) {
+            ui.text(L"No tags match.", Ui::rect(filterRect.left, filterRect.bottom + 16, w - 24, 24), 12.5f, m_theme.textSecondary);
+            break;
+        }
+        const bool truncated = tags.size() >= 1000;   // walkStruct's cap
+        const float contentH = 32.0f * static_cast<float>(visible.size()) + (truncated ? 24.0f : 0.0f);
+        m_rightPanelScroll = std::clamp(m_rightPanelScroll, 0.0f, std::max(0.0f, contentH - Ui::height(listBody)));
+        m_rightPanelScroll -= ui.wheelOver(body);
+        m_rightPanelScroll = std::clamp(m_rightPanelScroll, 0.0f, std::max(0.0f, contentH - Ui::height(listBody)));
+        ui.pushClip(listBody);
+        float y = listBody.top - m_rightPanelScroll;
+        for (int idx : visible) {
+            const Document::TagEntry& e = tags[static_cast<size_t>(idx)];
+            const bool selected = tab->tagSel == idx;
+            const D2D_RECT_F row = Ui::rect(m_rightPanelRect.left + 8 + static_cast<float>(e.depth) * 16.0f, y, w - 16 - static_cast<float>(e.depth) * 16.0f, 32);
+            const std::string id = "tag:" + std::to_string(idx);
+            if (ui.listRow(id.c_str(), row, selected)) {
+                tab->tagSel = idx;
+                if (e.page >= 0)
+                    goToPage(e.page);
+            }
+            std::string label = e.type;
+            if (!e.title.empty())
+                label += " - " + e.title;
+            const float rightPad = selected ? 36.0f : 8.0f;
+            ui.text(util::fromUtf8(label).c_str(), Ui::rect(row.left + 6, row.top, Ui::width(row) - rightPad - 58, 32), 13.0f, m_theme.text);
+            if (e.page >= 0 && e.page < static_cast<int>(tab->labels.size()))
+                ui.text(util::fromUtf8(tab->labels[static_cast<size_t>(e.page)]).c_str(),
+                        Ui::rect(row.right - rightPad - 52, row.top, 52, 32), 11.5f, m_theme.textSecondary, false, DWRITE_TEXT_ALIGNMENT_TRAILING);
+            if (selected) {
+                const D2D_RECT_F ren = Ui::rect(row.right - 30, row.top + 3, 24, 26);
+                if (ui.iconButton(("tagren" + std::to_string(idx)).c_str(), "pencil", ren, m_theme.textSecondary, false, 13.0f, 3.0f)) {
+                    m_tagEditIndex = idx;
+                    m_dialog.field1 = util::fromUtf8(e.type);
+                    m_dialog.field2 = util::fromUtf8(e.title);
+                    openDialog(DialogKind::TagEdit);
+                }
+            }
+            y += 32.0f;
+        }
+        if (truncated)
+            ui.text(L"\u2026and more (first 1000 shown)", Ui::rect(m_rightPanelRect.left + 12, y + 4, w - 24, 20), 11.5f, m_theme.textSecondary);
+        ui.popClip();
+        break;
+    }
+    case RightPanelKind::Models3d: {
+        // The document's 3D models (build 50; pdfcraft's model3d list): page,
+        // name and format per annotation; a click jumps to the page, the save
+        // button extracts the U3D/PRC stream to a file. MuPDF does not render
+        // 3D, so the page shows the annotation's appearance (if any) as usual.
+        const std::vector<Document::Annot3dInfo>& models = tab->models3d;
+        if (models.empty()) {
+            ui.text(L"No 3D annotations in this document.", Ui::rect(m_rightPanelRect.left + 12, body.top + 2, w - 24, 44), 12.5f, m_theme.textSecondary);
+            break;
+        }
+        const float contentH = 44.0f * static_cast<float>(models.size());
+        m_rightPanelScroll = std::clamp(m_rightPanelScroll, 0.0f, std::max(0.0f, contentH - Ui::height(body)));
+        m_rightPanelScroll -= ui.wheelOver(body);
+        m_rightPanelScroll = std::clamp(m_rightPanelScroll, 0.0f, std::max(0.0f, contentH - Ui::height(body)));
+        ui.pushClip(body);
+        float y = body.top - m_rightPanelScroll;
+        for (int i = 0; i < static_cast<int>(models.size()); ++i) {
+            const Document::Annot3dInfo& m = models[static_cast<size_t>(i)];
+            const D2D_RECT_F row = Ui::rect(m_rightPanelRect.left + 8, y, w - 16, 44);
+            if (ui.listRow(("mdl:" + std::to_string(i)).c_str(), row, false))
+                goToPage(m.page);
+            const std::wstring title = m.name.empty() ? L"3D model" : util::fromUtf8(m.name);
+            ui.text(title.c_str(), Ui::rect(row.left + 6, row.top + 3, Ui::width(row) - 44, 18), 13.0f, m_theme.text);
+            std::wstring sub = util::format(L"Page %d", m.page + 1);
+            if (!m.kind.empty())
+                sub += std::wstring(L" \u00B7 ") + util::fromUtf8(m.kind);
+            sub += util::format(L" \u00B7 %lld KB", static_cast<long long>(m.streamBytes / 1024));
+            ui.text(sub.c_str(), Ui::rect(row.left + 6, row.top + 22, Ui::width(row) - 44, 16), 11.5f, m_theme.textSecondary);
+            const D2D_RECT_F saveBtn = Ui::rect(row.right - 30, row.top + 9, 24, 26);
+            if (ui.iconButton(("mdlsave" + std::to_string(i)).c_str(), "save", saveBtn, m_theme.textSecondary, false, 13.0f, 3.0f))
+                extractModel3dRow(*tab, i);
+            y += 44.0f;
+        }
+        ui.popClip();
         break;
     }
     case RightPanelKind::Signatures: {
@@ -1816,7 +2581,7 @@ void Shell::beginTextBox(int page, float vx, float vy)
     invalidate();
 }
 
-void Shell::commitTextBox()
+void Shell::commitTextBox(bool handToSelect)
 {
     if (!m_tbActive)
         return;
@@ -1829,10 +2594,34 @@ void Shell::commitTextBox()
     m_tbText.clear();
     if (!tab || !tab->document || page < 0 || text.empty())
         return;
-    applyPageEdit(*tab, "Add text box", Document::Right::Modify, [page, ax, ay, w, h, text](Document& doc) {
-        doc.addTextBox(page, { ax, ay, ax + w, ay + h }, text);
+    // A FreeText annotation, not page content (build 51): like a Word text box,
+    // it stays movable, resizable, editable and deletable after Enter - never
+    // burned into the page. Enter also selects it and hands back the Select
+    // tool, so it can be dragged at once (the user's issue 4).
+    Document::AnnotRef created{ page, -1 };
+    m_keepAnnotSel = true;
+    const bool ok = applyPageEdit(*tab, "Add text box", Document::Right::Annotate,
+                                  [&created, page, ax, ay, w, h, text](Document& doc) {
+        Document::AnnotSpec spec;
+        spec.kind = Document::AnnotKind::FreeText;
+        spec.x0 = ax; spec.y0 = ay; spec.x1 = ax + w; spec.y1 = ay + h;
+        spec.contents = text;
+        spec.fontSize = 12.0;
+        spec.color[0] = spec.color[1] = spec.color[2] = 0.0f;   // black, as the box showed
+        spec.hasColor = true;
+        created = doc.addAnnotation(page, spec);
     });
+    m_keepAnnotSel = false;
     rebuildTabModel(*tab);
+    if (ok && created.index >= 0) {
+        m_selAnnot = created;
+        m_selAnnotTab = m_active;
+        m_selAnnotX0 = ax; m_selAnnotY0 = ay; m_selAnnotX1 = ax + w; m_selAnnotY1 = ay + h;
+        m_annotLiveX0 = m_selAnnotX0; m_annotLiveY0 = m_selAnnotY0;
+        m_annotLiveX1 = m_selAnnotX1; m_annotLiveY1 = m_selAnnotY1;
+        if (handToSelect)
+            m_tool = Tool::Select;
+    }
     invalidate();
 }
 
@@ -1859,7 +2648,7 @@ void Shell::drawTextBoxEditor()
     const bool enter = ui.textField("textboxedit", Ui::rect(r.left + 6, r.top + 3, Ui::width(r) - 12, Ui::height(r) - 6),
                                      m_tbText, L"Type text\u2026");
     if (enter)
-        commitTextBox();
+        commitTextBox(true);   // Enter: select the box and hand back the Select tool
 }
 
 } // namespace pdfbin

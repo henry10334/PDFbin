@@ -28,13 +28,13 @@ enum class CommandId : uint32_t {
     ViewFitWidthScrolling, ViewFitOnePage,
     ViewThemeSystem, ViewThemeLight, ViewThemeDark,
     ViewSidePanel, ViewPageThumbnails, ViewToolsPane, ViewSplit, ViewCommentsList, ViewFormFields, ViewDockReset,
-    ViewAttachments, ViewLayers, ViewSignatures,
+    ViewAttachments, ViewLayers, ViewSignatures, ViewTags,
     ViewFullScreen, ViewReadMode,
     ViewNextPage, ViewPreviousPage, ViewZoomIn, ViewZoomOut, ViewFitToggle, ViewRailLeft, ViewRailRight,
     ViewPalette,
     // Pages
     PagesOrganize, PagesInsertBlank, PagesInsert, PagesReplace, PagesExtract, PagesSplit, PagesDuplicate, PagesDelete,
-    PagesRotate, PagesRotateBack, PagesRotateDialog, PagesReverse, PagesCrop, PagesBoxes, PagesNumber, PagesProperties,
+    PagesRotate, PagesRotateBack, PagesRotateDialog, PagesReverse, PagesCrop, PagesBoxes, PagesNumber, PagesLabels, PagesProperties,
     PagesBookmarkAdd, PagesBookmarkFromStructure, PagesBookmarkFromTextStyles,
     // Sign
     SignChangeSignature, SignChangeInitials, SignRemoveSignature, SignRemoveInitials, SignDigital, SignCertify,
@@ -52,9 +52,39 @@ enum class CommandId : uint32_t {
     RedactMarkText, RedactApply, RedactClear, RedactSanitize, RedactRemoveHidden, RedactAudit,
     // Stamps (pdfcraft edit marks.rs): header/footer, watermark, background, Bates numbering
     EditHeaderFooter, EditWatermark, EditBackground, EditBates,
+    // Scan & OCR (pdfcraft ocr): Tesseract recognition through MuPDF's pdfocr writer
+    ScanRecognize, ScanRecognizeMultiple, ScanEnhanceScanned, ScanEnhanceImage, ScanOcrVerify,
     // Title bar / tab strip
     TabOpen, TabClose, TabSelect, HomeOpen, AppearanceCycle, SettingsOpen, CommentsToggle, PagesToggle,
     CommentsClose, BookmarksToggle,
+    // Export (engine export)
+    ExportPng, ExportJpeg, ExportAllImages, ExportText, ExportMarkdown, ExportRtf,
+    ExportDocx, ExportOdt, ExportXhtml, ExportHtml, ExportSvg, ExportPs, ExportPptx,
+    // Protection (engine protect)
+    ProtectPassword, ProtectRemove, ProtectUnlockOwner,
+    // Content editing extras (engine edit_content)
+    EditAddImage, EditAddLink, EditRecolorText, EditCopyAllText, EditSaveImage,
+    // Fill & Sign marks (engine addFillSignMark)
+    FillSignText, FillSignCheck, FillSignCross, FillSignDot, FillSignLine, FillSignDate,
+    FillSignSignature, FillSignInitials,
+    // Drawing tools
+    ToolDrawCloud, ToolStamp, ToolRedactMark,
+    // Forms (engine forms)
+    FormAddText, FormAddCheck, FormAddRadio, FormAddCombo, FormAddList, FormAddButton,
+    FormAddImage, FormAddDate, FormImportData, FormExportData, FormFlatten, FormDetect,
+    FormTabRow, FormTabColumn, FormTabStructure, FormCalcOrder, FormFieldProps, FormXfaInfo,
+    // Measure (engine measure)
+    MeasureDistance, MeasurePerimeter, MeasureArea, MeasureAngle, MeasureRadius, MeasureDiameter, MeasureScale, MeasureSnap, MeasureExport, MeasureInfo,
+    // Standards & print production (engine preflight / print)
+    PdfACheck, PdfAConvert, PdfARemoveId, PdfXRemoveId, PrinterMarksAdd, PrinterMarksRemove,
+    PrintReadiness, ConvertCmyk, FixHairlines, ImposeBooklet, ImposeNUp,
+    // Automation & inspection
+    CompareFiles, SpaceAudit, JavaScriptConsole, DocScripts, WizardRun,
+    // Accessibility (engine a11y)
+    Autotag, TagFields, AccessibilityCheck, UntaggedCount, ReadingOptions, SetAltText, TagsReport,
+    // Remaining engine surfaces
+    Annots3d, SignClear, PagesMove, InitialViewEdit, FileNewText, BookmarksExport, BookmarksImport,
+    RedactProperties, ViewThemeBlack,
 };
 
 struct MenuItem {
@@ -65,6 +95,7 @@ struct MenuItem {
     bool disabled = false;
     bool bold = false;                 // default action
     const wchar_t* recentPath = nullptr; // for File ▸ Open recent entries
+    std::wstring dynamicLabel;           // decorated per open (e.g. "Undo Add layer"); empty = label
     std::vector<MenuItem> submenu;
 };
 

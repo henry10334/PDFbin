@@ -98,6 +98,7 @@ if errorlevel 1 exit 1</Command>
     <ClCompile Include="find_matches_tests.cpp" />
     <ClCompile Include="place_tests.cpp" />
     <ClCompile Include="field_edit_tests.cpp" />
+    <ClCompile Include="svg_tests.cpp" />
     <ClCompile Include="..\src\core\text\text_page.cpp" />
     <ClCompile Include="..\src\core\text\field_edit.cpp" />
     <ClCompile Include="..\src\core\layout\page_layout.cpp" />
@@ -107,6 +108,7 @@ if errorlevel 1 exit 1</Command>
     <ClCompile Include="..\src\core\model\page_attributes.cpp" />
     <ClCompile Include="..\src\core\settings.cpp" />
     <ClCompile Include="..\src\core\app_settings.cpp" />
+    <ClCompile Include="..\src\ui\svg_shapes.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="..\src\core\geom\geom.h" />

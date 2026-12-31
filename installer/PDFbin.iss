@@ -13,14 +13,16 @@
 ;   - Start Menu shortcut (plus an optional desktop icon),
 ;   - registers PDFbin as a *candidate* PDF viewer (it shows up in "Open with" and in
 ;     Settings > Default apps); it never changes the user's current default,
-;   - adds an entry to Apps & Features with the version, icon and an uninstaller.
+;   - adds an entry to Apps & Features with the version, icon and an uninstaller,
+;   - and asks at uninstall time whether to keep or delete the settings.ini /
+;     history.ini files it finds in {app} (see [Code] below).
 ;
 ; Keep MyVersion / MyBuild in sync with src\version.h.
 
 #define MyName      "PDFbin"
 #define MyPublisher "PDFbin contributors"
 #define MyVersion   "1.0.0"
-#define MyBuild     "29"
+#define MyBuild   "65"
 #define MyExe       "..\build\x64\Release\PDFbin.exe"
 
 [Setup]
@@ -81,12 +83,23 @@ Source: "..\NOTICE.md"; DestDir: "{app}"; DestName: "NOTICE.txt"; Flags: ignorev
 Source: "..\CHANGELOG.md"; DestDir: "{app}"; DestName: "CHANGELOG.txt"; Flags: ignoreversion skipifsourcedoesntexist
 ; MuPDF's own licence text (AGPL-3.0), shipped with the program as the AGPL requires.
 Source: "..\third_party\mupdf\COPYING"; DestDir: "{app}"; DestName: "MuPDF-LICENSE.txt"; Flags: ignoreversion skipifsourcedoesntexist
-; Bundled fixed-version WebView2 runtime (build\webview2\<version>\, fetched by
-; tools\fetch_webview2_runtime.ps1). Microsoft permits redistributing the runtime with
-; the app, so the in-app AI panel works on PCs with no WebView2 runtime installed.
-; The app loads it from {app}\WebView2\<version>\WebView2Loader.dll (see src\webview2.cpp).
-; No skipifsourcedoesntexist: the installer build must FAIL if the runtime was not fetched.
-Source: "..\build\webview2\**"; DestDir: "{app}\WebView2"; Flags: recursesubdirs ignoreversion
+; WebView2 in Evergreen mode (build 57+): PDFbin's own loader (src\webview2_loader.cpp,
+; the SumatraPDF/wry technique) is compiled into PDFbin.exe, so the installer ships
+; NO WebView2Loader.dll any more (builds <= 55 did; [UninstallDelete] below removes a
+; leftover copy on upgrade). The loader finds the machine's shared Evergreen runtime
+; itself - Windows 11 ships it and Microsoft updates it in place - so the in-app
+; AI/search overlay needs no bundled runtime.
+; Microsoft's ~2 MB Evergreen Bootstrapper, run post-install ONLY on machines with no
+; WebView2 runtime (see [Code] below). It downloads the runtime from Microsoft, so those
+; installs need internet access; run from this elevated setup it installs per-machine.
+; Optional at install time: without it, a runtime-less machine simply keeps the overlay
+; unavailable and the app falls back to the external browser.
+Source: "..\build\webview2\MicrosoftEdgeWebview2Setup.exe"; DestDir: "{app}"; DestName: "WebView2Bootstrapper.exe"; Flags: ignoreversion skipifsourcedoesntexist
+; OCR language data (tessdata, e.g. eng.traineddata from the tesseract-ocr tessdata_best
+; project), fetched into build\tessdata by tools\fetch_tessdata.ps1. The MuPDF pdfocr writer
+; is pointed at {app}\tessdata by the shell (see src\shell_cmds.cpp). Optional at install
+; time: without it, OCR still runs when a tessdata folder is found or chosen by the user.
+Source: "..\build\tessdata\**"; DestDir: "{app}\tessdata"; Flags: recursesubdirs ignoreversion skipifsourcedoesntexist
 
 [Icons]
 Name: "{group}\{#MyName}"; Filename: "{app}\{#MyName}.exe"; Comment: "PDF reader and editor"
@@ -108,4 +121,76 @@ Root: HKLM; Subkey: "Software\{#MyName}\Capabilities\FileAssociations"; ValueTyp
 Root: HKLM; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueName: "{#MyName}"; ValueData: "Software\{#MyName}\Capabilities"; Flags: uninsdeletevalue; Tasks: register
 
 [Run]
+; Evergreen WebView2 runtime, only when the machine has none (NeedsWebView2Bootstrapper
+; in [Code]): run the ~2 MB bootstrapper silently (it fetches the runtime from Microsoft),
+; then delete it - it is the installer's tool, not part of the installed app. On machines
+; that already have the runtime (Windows 11, most Windows 10) both entries are skipped
+; and [UninstallDelete] still removes a leftover bootstrapper if setup was interrupted.
+Filename: "{app}\WebView2Bootstrapper.exe"; Parameters: "/silent /install"; Flags: runhidden waituntilterminated; Check: NeedsWebView2Bootstrapper
+Filename: "{cmd}"; Parameters: "/C del /F /Q ""{app}\WebView2Bootstrapper.exe"""; Flags: runhidden; Check: BootstrapperPresent
 Filename: "{app}\{#MyName}.exe"; Description: "{cm:LaunchProgram,{#StringChange(MyName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent
+
+[InstallDelete]
+; Pre-build-31 installs carried a >250 MB fixed-version WebView2 runtime in
+; {app}\WebView2\. Evergreen installs use the system runtime instead, so reclaim
+; the space on upgrade: Inno Setup does not remove unknown files by itself.
+Type: filesandordirs; Name: "{app}\WebView2"
+
+[UninstallDelete]
+Type: files; Name: "{app}\WebView2Bootstrapper.exe"
+; Leftover from builds <= 55 (the dynamic loader beside the exe; build 56+ links the
+; loader statically): reclaim it on upgrade/uninstall.
+Type: files; Name: "{app}\WebView2Loader.dll"
+
+[Code]
+function EdgeUpdatePv(RootKey: Integer; Subkey: String): Boolean;
+var
+  Pv: String;
+begin
+  Result := RegQueryStringValue(RootKey, Subkey, 'pv', Pv) and (Pv <> '');
+end;
+
+function BootstrapperPresent: Boolean;
+begin
+  Result := FileExists(ExpandConstant('{app}\WebView2Bootstrapper.exe'));
+end;
+
+{ True when no Evergreen WebView2 runtime is registered (per-machine HKLM - the native
+  view for this 64-bit setup, plus the WOW6432Node view - or per-user HKCU) AND the
+  bootstrapper was bundled. When both are false/true the [Run] entries above do nothing:
+  a machine that already has the runtime never touches the network. }
+function NeedsWebView2Bootstrapper: Boolean;
+begin
+  Result := not EdgeUpdatePv(HKLM, 'SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}') and
+            not EdgeUpdatePv(HKLM, 'SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}') and
+            not EdgeUpdatePv(HKCU, 'SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}') and
+            BootstrapperPresent;
+end;
+
+{ Uninstall data prompt. settings.ini / history.ini are created at run time next to
+  PDFbin.exe, so the uninstaller does not know them and used to leave them behind in
+  the install folder. When either file exists, a confirmation dialog at the start of
+  uninstallation (CurUninstallStepChanged, usUninstall) asks whether to keep them;
+  they are removed only if the user chooses to delete. The default answer (and the
+  one a silent uninstall effectively gets) is Keep. A wizard page cannot be used
+  here instead: the uninstaller has no page sequence, and custom pages cannot be
+  created in the uninstall stub. }
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+begin
+  if CurUninstallStep = usUninstall then
+  begin
+    if FileExists(ExpandConstant('{app}\settings.ini')) or
+       FileExists(ExpandConstant('{app}\history.ini')) then
+    begin
+      if MsgBox('Keep your PDFbin settings and history files?' #13#13 +
+                'PDFbin created settings.ini and history.ini in the installation folder. ' +
+                'Choose Yes to keep them (a future install into the same folder will pick them up ' +
+                'again), or No to delete them as part of the uninstall.',
+                mbConfirmation, MB_YESNO) = idNo then
+      begin
+        DeleteFile(ExpandConstant('{app}\settings.ini'));
+        DeleteFile(ExpandConstant('{app}\history.ini'));
+      end;
+    end;
+  end;
+end;

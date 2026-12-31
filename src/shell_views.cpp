@@ -64,7 +64,8 @@ void popupSize(const std::vector<MenuItem>& items, Graphics& g, float minWidth, 
             h += 9.0f;
         else {
             h += 32.0f;
-            w = std::max(w, textWidth(g, it.label, 13.0f) + (it.shortcut ? 110.0f : 56.0f));
+            w = std::max(w, textWidth(g, it.dynamicLabel.empty() ? it.label : it.dynamicLabel.c_str(), 13.0f) +
+                               (it.shortcut ? 110.0f : 56.0f));
         }
     }
 }
@@ -188,6 +189,27 @@ void Shell::drawHomeView()
             // Roomy text boxes: a 13 pt line needs ~20 px for its descenders, an 11 pt line ~18.
             ui.text(util::fileNamePart(path).c_str(), Ui::rect(row.left + 44, row.top + 1, columnW - 200, 22), 13.0f, m_theme.text, false, DWRITE_TEXT_ALIGNMENT_LEADING);
             ui.text(path.c_str(), Ui::rect(row.left + 44, row.top + 24, columnW - 200, 18), 11.0f, m_theme.textSecondary, false, DWRITE_TEXT_ALIGNMENT_LEADING);
+            y += 50.0f;
+        }
+    }
+    // Pinned folders (File > Open > Pin folder\u2026): a click browses that folder.
+    ui.text(L"Pinned folders", Ui::rect(x, y, columnW, 22), 15.0f, m_theme.text, true, DWRITE_TEXT_ALIGNMENT_LEADING);
+    y += 30.0f;
+    if (m_pinnedFolders.empty()) {
+        ui.text(L"Pin a folder from File > Open > Pin folder\u2026 and it will be listed here.", Ui::rect(x, y, columnW, 22), 12.5f, m_theme.textTertiary, false, DWRITE_TEXT_ALIGNMENT_LEADING);
+        y += 32.0f;
+    } else {
+        for (size_t i = 0; i < m_pinnedFolders.size(); ++i) {
+            const std::wstring& folder = m_pinnedFolders[i];
+            const D2D_RECT_F row = Ui::rect(x - 8, y, columnW + 16, 46);
+            const std::string id = "pinned:" + std::to_string(i);
+            if (ui.listRow(id.c_str(), row, false)) {
+                openInFolder(folder);
+                return;
+            }
+            ui.icon("files", Ui::rect(row.left + 16, row.top, 18, 46), m_theme.textSecondary, 18.0f);
+            ui.text(util::fileNamePart(folder).c_str(), Ui::rect(row.left + 44, row.top + 1, columnW - 200, 22), 13.0f, m_theme.text, false, DWRITE_TEXT_ALIGNMENT_LEADING);
+            ui.text(folder.c_str(), Ui::rect(row.left + 44, row.top + 24, columnW - 200, 18), 11.0f, m_theme.textSecondary, false, DWRITE_TEXT_ALIGNMENT_LEADING);
             y += 50.0f;
         }
     }
@@ -410,7 +432,8 @@ void Shell::drawPopup(Popup& popup, std::vector<D2D_RECT_F>& openRects, bool roo
         const Colour fg = it.disabled ? m_theme.textTertiary : m_theme.text;
         if (it.checked)
             ui.icon("check", Ui::rect(row.left + 6, row.top, 20, 32), fg, 14.0f);
-        ui.text(it.label, Ui::rect(row.left + 30, row.top, Ui::width(row) - 30 - (it.shortcut ? 100 : 30) - (it.submenu.empty() ? 0 : 20), 32), 13.0f, fg, it.bold);
+        ui.text(it.dynamicLabel.empty() ? it.label : it.dynamicLabel.c_str(),
+                Ui::rect(row.left + 30, row.top, Ui::width(row) - 30 - (it.shortcut ? 100 : 30) - (it.submenu.empty() ? 0 : 20), 32), 13.0f, fg, it.bold);
         if (it.shortcut)
             ui.text(it.shortcut, Ui::rect(row.right - 106, row.top, 96, 32), 11.5f, it.disabled ? m_theme.textTertiary : m_theme.textSecondary, false, DWRITE_TEXT_ALIGNMENT_TRAILING);
         if (!it.submenu.empty())

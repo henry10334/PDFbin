@@ -98,6 +98,144 @@ bool destGoesTo(fz_context* ctx, pdf_obj* dest, const std::set<int>& gone)
     return result;
 }
 
+// Drops MuPDF's cached optional-content descriptor and rebuilds it from the current
+// /OCProperties dictionaries (MuPDF's own invalidation pattern in pdf-layer.c). Needed
+// after structural layer edits, and after undo/redo whose journal replay restores the
+// dictionaries behind the cache's back. Plain C calls only: call inside guarded().
+void refreshLayerConfig(fz_context* c, pdf_document* doc)
+{
+    pdf_drop_ocg(c, doc);
+    doc->ocg = nullptr;
+    pdf_select_layer_config(c, doc, -1);
+}
+
+void refreshLayerConfigOf(const Document::Impl& impl)
+{
+    fz_context* ctx = impl.ctx->get();
+    pdf_document* doc = pdfOf(impl.doc.get());
+    guardedIgnore(ctx, [&](fz_context* c) { refreshLayerConfig(c, doc); });
+}
+
+// The catalog's /OCProperties dict, resolved; created when missing and `create`.
+// Plain C calls only: call inside guarded().
+pdf_obj* layerOcProperties(fz_context* c, pdf_document* doc, bool create)
+{
+    pdf_obj* root = catalog(c, doc);
+    pdf_obj* props = pdf_dict_get(c, root, PDF_NAME(OCProperties));
+    if (props && pdf_is_indirect(c, props))
+        props = pdf_resolve_indirect(c, props);
+    if (props && pdf_is_dict(c, props))
+        return props;
+    if (!create)
+        return nullptr;
+    pdf_obj* nd = pdf_new_dict(c, doc, 3);
+    pdf_dict_put_drop(c, root, PDF_NAME(OCProperties), nd);
+    props = pdf_dict_get(c, root, PDF_NAME(OCProperties));
+    if (props && pdf_is_indirect(c, props))
+        props = pdf_resolve_indirect(c, props);
+    return props;
+}
+
+// A dict member of `parent`, resolved; a fresh dict is stored when missing or not a dict.
+pdf_obj* layerDictMember(fz_context* c, pdf_document* doc, pdf_obj* parent, const char* key)
+{
+    pdf_obj* value = pdf_dict_gets(c, parent, key);
+    if (value && pdf_is_indirect(c, value))
+        value = pdf_resolve_indirect(c, value);
+    if (value && pdf_is_dict(c, value))
+        return value;
+    pdf_obj* nd = pdf_new_dict(c, doc, 4);
+    pdf_dict_puts_drop(c, parent, key, nd);
+    value = pdf_dict_gets(c, parent, key);
+    if (value && pdf_is_indirect(c, value))
+        value = pdf_resolve_indirect(c, value);
+    return value;
+}
+
+// An array member of `parent`, resolved; a fresh array is stored when missing or not an array.
+pdf_obj* layerArrayMember(fz_context* c, pdf_document* doc, pdf_obj* parent, const char* key)
+{
+    pdf_obj* value = pdf_dict_gets(c, parent, key);
+    if (value && pdf_is_indirect(c, value))
+        value = pdf_resolve_indirect(c, value);
+    if (value && pdf_is_array(c, value))
+        return value;
+    pdf_obj* na = pdf_new_array(c, doc, 4);
+    pdf_dict_puts_drop(c, parent, key, na);
+    value = pdf_dict_gets(c, parent, key);
+    if (value && pdf_is_indirect(c, value))
+        value = pdf_resolve_indirect(c, value);
+    return value;
+}
+
+// Removes references to object `num` from an array in place, recursing into nested arrays
+// when `nested` (/Order trees). Indirect arrays on the current path are not re-entered.
+void removeOcgFromArray(fz_context* c, pdf_obj* arr, int num, bool nested, std::vector<int>& path)
+{
+    if (!arr || !pdf_is_array(c, arr))
+        return;
+    for (int i = pdf_array_len(c, arr) - 1; i >= 0; --i) {
+        pdf_obj* item = pdf_array_get(c, arr, i);
+        if (pdf_is_indirect(c, item) && pdf_to_num(c, item) == num) {
+            pdf_array_delete(c, arr, i);
+        } else if (nested) {
+            pdf_obj* resolved = pdf_is_indirect(c, item) ? pdf_resolve_indirect(c, item) : item;
+            if (pdf_is_array(c, resolved)) {
+                const int anum = pdf_is_indirect(c, item) ? pdf_to_num(c, item) : 0;
+                if (anum > 0) {
+                    if (std::find(path.begin(), path.end(), anum) != path.end())
+                        continue;
+                    path.push_back(anum);
+                    removeOcgFromArray(c, resolved, num, nested, path);
+                    path.pop_back();
+                } else {
+                    removeOcgFromArray(c, resolved, num, nested, path);
+                }
+            }
+        }
+    }
+}
+
+// Takes one OCG (by object number) out of a layer configuration dict: the /ON, /OFF and
+// /Locked lists, the /Order tree, and the /RBGroups (empty groups go; the key goes when
+// no group survives). Content that referenced the OCG keeps its (now dangling) /OC.
+void cleanConfigOcg(fz_context* c, pdf_document* doc, pdf_obj* config, int num)
+{
+    (void)doc;
+    pdf_obj* on = pdf_dict_get(c, config, PDF_NAME(ON));
+    if (on && pdf_is_indirect(c, on))
+        on = pdf_resolve_indirect(c, on);
+    std::vector<int> path;
+    removeOcgFromArray(c, on, num, false, path);
+    pdf_obj* off = pdf_dict_get(c, config, PDF_NAME(OFF));
+    if (off && pdf_is_indirect(c, off))
+        off = pdf_resolve_indirect(c, off);
+    removeOcgFromArray(c, off, num, false, path);
+    pdf_obj* locked = pdf_dict_get(c, config, PDF_NAME(Locked));
+    if (locked && pdf_is_indirect(c, locked))
+        locked = pdf_resolve_indirect(c, locked);
+    removeOcgFromArray(c, locked, num, false, path);
+    pdf_obj* order = pdf_dict_get(c, config, PDF_NAME(Order));
+    if (order && pdf_is_indirect(c, order))
+        order = pdf_resolve_indirect(c, order);
+    removeOcgFromArray(c, order, num, true, path);
+    pdf_obj* rb = pdf_dict_get(c, config, PDF_NAME(RBGroups));
+    if (rb && pdf_is_indirect(c, rb))
+        rb = pdf_resolve_indirect(c, rb);
+    if (rb && pdf_is_array(c, rb)) {
+        for (int i = pdf_array_len(c, rb) - 1; i >= 0; --i) {
+            pdf_obj* group = pdf_array_get(c, rb, i);
+            if (group && pdf_is_indirect(c, group))
+                group = pdf_resolve_indirect(c, group);
+            removeOcgFromArray(c, group, num, false, path);
+            if (group && pdf_is_array(c, group) && pdf_array_len(c, group) == 0)
+                pdf_array_delete(c, rb, i);
+        }
+        if (pdf_array_len(c, rb) == 0)
+            pdf_dict_del(c, config, PDF_NAME(RBGroups));
+    }
+}
+
 // A destination or GoTo action that names a dead named destination (its name is in `deadNames`).
 bool namesADeadDest(fz_context* ctx, pdf_obj* dest, const std::vector<std::string>& deadNames)
 {
@@ -559,6 +697,7 @@ void Document::undo()
     if (!canUndo())
         fail("nothing to undo");
     guarded(m_impl->ctx->get(), [&](fz_context* c) { pdf_undo(c, pdfOf(m_impl->doc.get())); });
+    refreshLayerConfigOf(*m_impl);   // the journal restored dicts behind MuPDF's layer cache
     m_impl->textCache.clear();
     syncProtectionPassword(*m_impl, undoState().position);
 }
@@ -568,6 +707,7 @@ void Document::redo()
     if (!canRedo())
         fail("nothing to redo");
     guarded(m_impl->ctx->get(), [&](fz_context* c) { pdf_redo(c, pdfOf(m_impl->doc.get())); });
+    refreshLayerConfigOf(*m_impl);
     m_impl->textCache.clear();
     syncProtectionPassword(*m_impl, undoState().position);
 }
@@ -764,6 +904,30 @@ std::vector<Document::PageBoxes> Document::pageBoxes() const
         boxes.trim = child("TrimBox");
         boxes.art = child("ArtBox");
         out.push_back(boxes);
+    }
+    return out;
+}
+
+std::vector<Document::PageBoxDefined> Document::pageBoxesDefined() const
+{
+    std::vector<PageBoxDefined> out;
+    if (!isOpen())
+        return out;
+    fz_context* ctx = m_impl->ctx->get();
+    pdf_document* doc = pdfOf(m_impl->doc.get());
+    const std::vector<int> pages = pageNumbers(ctx, doc);
+    for (int num : pages) {
+        PageBoxDefined defined;
+        guarded(ctx, [&](fz_context* c) {
+            ObjRef pageRef = refTo(c, doc, num);
+            pdf_obj* page = pageRef.get();
+            defined.media = pdf_dict_get(c, page, PDF_NAME(MediaBox)) != nullptr;
+            defined.crop = pdf_dict_get(c, page, PDF_NAME(CropBox)) != nullptr;
+            defined.bleed = pdf_dict_get(c, page, PDF_NAME(BleedBox)) != nullptr;
+            defined.trim = pdf_dict_get(c, page, PDF_NAME(TrimBox)) != nullptr;
+            defined.art = pdf_dict_get(c, page, PDF_NAME(ArtBox)) != nullptr;
+        });
+        out.push_back(defined);
     }
     return out;
 }
@@ -1345,6 +1509,153 @@ void Document::setLayerDefaultState()
         pdf_document* doc = pdfOf(m_impl->doc.get());
         guarded(ctx, [&](fz_context* c) { pdf_set_layer_config_as_default(c, doc); });
     });
+    // MuPDF's write also clears /Locked and /AS in /D: rebuild the descriptor so the
+    // panel's lock flags and states match the file (states are unchanged by construction).
+    refreshLayerConfigOf(*m_impl);
+}
+
+int Document::createLayer(const std::string& name, bool visible)
+{
+    checkOpen(*m_impl);
+    if (name.empty())
+        fail("the layer name is empty");
+    fz_context* ctx = m_impl->ctx->get();
+    pdf_document* doc = pdfOf(m_impl->doc.get());
+    int num = 0;
+    runEdit("Add layer", Right::Modify, [&] {
+        num = organize::reserveObject(ctx, doc);
+        pdf_obj* dict = nullptr;
+        guarded(ctx, [&](fz_context* c) {
+            dict = pdf_new_dict(c, doc, 3);
+            pdf_dict_put_name(c, dict, PDF_NAME(Type), "OCG");
+            pdf_dict_put_drop(c, dict, PDF_NAME(Name), pdf_new_text_string(c, name.c_str()));
+        });
+        organize::setObject(ctx, doc, num, dict);
+        guarded(ctx, [&](fz_context* c) {
+            pdf_drop_obj(c, dict);
+            pdf_obj* props = layerOcProperties(c, doc, true);
+            pdf_obj* d = layerDictMember(c, doc, props, "D");
+            if (!pdf_dict_get(c, d, PDF_NAME(BaseState)))
+                pdf_dict_put_name(c, d, PDF_NAME(BaseState), "ON");
+            // /Order first, seeded from the existing /OCGs when absent so layers that were
+            // unreachable in the panel stay reachable; the new layer goes last everywhere.
+            pdf_obj* order = pdf_dict_get(c, d, PDF_NAME(Order));
+            if (order && pdf_is_indirect(c, order))
+                order = pdf_resolve_indirect(c, order);
+            if (!order || !pdf_is_array(c, order)) {
+                order = layerArrayMember(c, doc, d, "Order");
+                pdf_obj* ocgs = pdf_dict_get(c, props, PDF_NAME(OCGs));
+                if (ocgs && pdf_is_indirect(c, ocgs))
+                    ocgs = pdf_resolve_indirect(c, ocgs);
+                if (ocgs && pdf_is_array(c, ocgs)) {
+                    for (int i = 0; i < pdf_array_len(c, ocgs); ++i)
+                        pdf_array_push(c, order, pdf_array_get(c, ocgs, i));
+                }
+            }
+            pdf_array_push_drop(c, order, pdf_new_indirect(c, doc, num, 0));
+            pdf_array_push_drop(c, layerArrayMember(c, doc, props, "OCGs"), pdf_new_indirect(c, doc, num, 0));
+            pdf_array_push_drop(c, layerArrayMember(c, doc, d, visible ? "ON" : "OFF"),
+                                pdf_new_indirect(c, doc, num, 0));
+        });
+    });
+    refreshLayerConfigOf(*m_impl);
+    return num;
+}
+
+void Document::renameLayer(int ocgNum, int ocgGen, const std::string& name)
+{
+    checkOpen(*m_impl);
+    if (name.empty())
+        fail("the layer name is empty");
+    fz_context* ctx = m_impl->ctx->get();
+    pdf_document* doc = pdfOf(m_impl->doc.get());
+    pdf_obj* dict = nullptr;
+    guarded(ctx, [&](fz_context* c) {
+        pdf_obj* ref = pdf_new_indirect(c, doc, ocgNum, ocgGen);
+        dict = pdf_resolve_indirect(c, ref);
+        pdf_drop_obj(c, ref);
+    });
+    if (!dict)
+        fail("the layer was not found");
+    runEdit("Rename layer", Right::Modify, [&] {
+        guarded(ctx, [&](fz_context* c) {
+            pdf_dict_put_drop(c, dict, PDF_NAME(Name), pdf_new_text_string(c, name.c_str()));
+        });
+    });
+    refreshLayerConfigOf(*m_impl);
+}
+
+void Document::setLayerLocked(int ocgNum, int ocgGen, bool locked)
+{
+    checkOpen(*m_impl);
+    fz_context* ctx = m_impl->ctx->get();
+    pdf_document* doc = pdfOf(m_impl->doc.get());
+    runEdit(locked ? "Lock layer" : "Unlock layer", Right::Modify, [&] {
+        guarded(ctx, [&](fz_context* c) {
+            pdf_obj* props = layerOcProperties(c, doc, false);
+            if (!props)
+                fail("the document has no layers");
+            pdf_obj* d = layerDictMember(c, doc, props, "D");
+            if (locked) {
+                pdf_obj* arr = layerArrayMember(c, doc, d, "Locked");
+                bool present = false;
+                for (int i = 0; i < pdf_array_len(c, arr); ++i) {
+                    pdf_obj* item = pdf_array_get(c, arr, i);
+                    if (pdf_is_indirect(c, item) && pdf_to_num(c, item) == ocgNum)
+                        present = true;
+                }
+                if (!present)
+                    pdf_array_push_drop(c, arr, pdf_new_indirect(c, doc, ocgNum, ocgGen));
+            } else {
+                pdf_obj* arr = pdf_dict_get(c, d, PDF_NAME(Locked));
+                if (arr && pdf_is_indirect(c, arr))
+                    arr = pdf_resolve_indirect(c, arr);
+                std::vector<int> path;
+                removeOcgFromArray(c, arr, ocgNum, false, path);
+            }
+        });
+    });
+    refreshLayerConfigOf(*m_impl);
+}
+
+void Document::deleteLayer(int ocgNum, int ocgGen)
+{
+    (void)ocgGen;
+    checkOpen(*m_impl);
+    fz_context* ctx = m_impl->ctx->get();
+    pdf_document* doc = pdfOf(m_impl->doc.get());
+    runEdit("Delete layer", Right::Modify, [&] {
+        guarded(ctx, [&](fz_context* c) {
+            pdf_obj* props = layerOcProperties(c, doc, false);
+            if (!props)
+                fail("the document has no layers");
+            pdf_obj* ocgs = pdf_dict_get(c, props, PDF_NAME(OCGs));
+            if (ocgs && pdf_is_indirect(c, ocgs))
+                ocgs = pdf_resolve_indirect(c, ocgs);
+            std::vector<int> path;
+            removeOcgFromArray(c, ocgs, ocgNum, false, path);
+            // Every configuration that lists the OCG (the default /D and any /Configs):
+            // state lists, /Order tree, /RBGroups.
+            pdf_obj* d = pdf_dict_get(c, props, PDF_NAME(D));
+            if (d && pdf_is_indirect(c, d))
+                d = pdf_resolve_indirect(c, d);
+            if (d && pdf_is_dict(c, d))
+                cleanConfigOcg(c, doc, d, ocgNum);
+            pdf_obj* configs = pdf_dict_get(c, props, PDF_NAME(Configs));
+            if (configs && pdf_is_indirect(c, configs))
+                configs = pdf_resolve_indirect(c, configs);
+            if (configs && pdf_is_array(c, configs)) {
+                for (int i = 0; i < pdf_array_len(c, configs); ++i) {
+                    pdf_obj* config = pdf_array_get(c, configs, i);
+                    if (config && pdf_is_indirect(c, config))
+                        config = pdf_resolve_indirect(c, config);
+                    if (config && pdf_is_dict(c, config))
+                        cleanConfigOcg(c, doc, config, ocgNum);
+                }
+            }
+        });
+    });
+    refreshLayerConfigOf(*m_impl);
 }
 
 // =========================================================================================
@@ -1544,6 +1855,20 @@ void Document::setInitialView(const InitialView& v)
                 pdf_dict_puts_drop(c, root, "PageMode", pdf_new_name(c, mode));
             else
                 pdf_dict_dels(c, root, "PageMode");
+            // The mode in effect when the viewer leaves full-screen (only meaningful with
+            // /FullScreen, but stored as chosen).
+            const char* nfsMode = nullptr;
+            switch (v.nonFullScreen) {
+            case Navigation::PageOnly: nfsMode = nullptr; break;
+            case Navigation::Bookmarks: nfsMode = "UseOutlines"; break;
+            case Navigation::Pages: nfsMode = "UseThumbs"; break;
+            case Navigation::Attachments: nfsMode = "UseAttachments"; break;
+            case Navigation::Layers: nfsMode = "UseOC"; break;
+            }
+            if (nfsMode)
+                pdf_dict_puts_drop(c, root, "NonFullScreenPageMode", pdf_new_name(c, nfsMode));
+            else
+                pdf_dict_dels(c, root, "NonFullScreenPageMode");
             const char* layout = nullptr;
             switch (v.layout) {
             case Layout::Default: layout = nullptr; break;

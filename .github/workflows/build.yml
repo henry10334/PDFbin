@@ -7,7 +7,10 @@
 # VS 2022 image) so the same workflow builds on either.
 #
 # Artifacts: the installer (build\installer\PDFbin-Setup-*.exe) on every run, plus a
-# GitHub Release with the installer attached when a v* tag is pushed.
+# GitHub Release with the installer attached when a v* tag is pushed. Branch builds
+# additionally publish a per-build prerelease (tag build-<version>) carrying the
+# installer .exe as a direct download - Actions artifacts always arrive wrapped in a
+# ZIP, release assets do not (see "Publish build installer" below).
 
 name: Build PDFbin
 
@@ -28,8 +31,8 @@ concurrency:
 
 jobs:
   build:
-    runs-on: windows-latest
-    timeout-minutes: 60
+    runs-on: windows-2025   # pinned (build 62): 'latest' drifting under us broke builds before
+    timeout-minutes: 120
     env:
       CONFIGURATION: Release
       PLATFORM: x64
@@ -67,27 +70,126 @@ jobs:
             if ($u -ne $t) { [IO.File]::WriteAllText($f, $u) }
           }
 
+      # Cache the built MuPDF libraries. Building libmupdf + friends from source compiles
+      # ~2,700 files and dominates every run; when the vendored MuPDF sources are unchanged
+      # the exact-hash hit below skips that step entirely. The hash is taken after toolset
+      # alignment, so a runner VS change (v143 <-> v145) also changes the key and rebuilds.
+      - name: Cache MuPDF libraries
+        id: mupdf-cache
+        uses: actions/cache@v5
+        with:
+          path: |
+            third_party/mupdf/platform/win32/x64/Release
+            third_party/mupdf/thirdparty/openssl
+          key: mupdf-${{ env.PLATFORM }}-${{ env.CONFIGURATION }}-${{ hashFiles('third_party/mupdf/**') }}
+
+      # libpkcs7 (PDF signing) compiles against OpenSSL: headers under
+      # thirdparty\openssl\include and a static libcrypto.lib. Upstream MuPDF expects
+      # both pre-dropped there; they are build outputs, not committed sources, so CI
+      # downloads OpenSSL 3.5.1, builds it static (no-shared, no-asm) and installs it
+      # (the cache above then carries it across runs). Skipped when the cache restored it.
+      - name: Provide OpenSSL libcrypto (build static if missing)
+        shell: pwsh
+        run: |
+          $dest = 'third_party\mupdf\thirdparty\openssl'
+          $lib = Join-Path $dest 'lib\libcrypto.lib'
+          if (Test-Path $lib) {
+            Write-Host "libcrypto.lib present - skipping the OpenSSL build"
+            exit 0
+          }
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vsPath) { throw "vswhere found no Visual Studio with VC x64 tools." }
+          $vcvars = Join-Path $vsPath 'VC\Auxiliary\Build\vcvars64.bat'
+          $tag = 'openssl-3.5.1'
+          $tgz = Join-Path $env:RUNNER_TEMP "openssl-$tag.tar.gz"
+          curl.exe -sSL -o $tgz "https://codeload.github.com/openssl/openssl/tar.gz/refs/tags/$tag"
+          if ($LASTEXITCODE -ne 0) { throw "Downloading OpenSSL $tag failed." }
+          $srcDir = Join-Path $env:RUNNER_TEMP 'openssl-src'
+          New-Item -ItemType Directory -Force $srcDir | Out-Null
+          tar -xzf $tgz -C $srcDir
+          if ($LASTEXITCODE -ne 0) { throw "Extracting the OpenSSL tarball failed." }
+          $root = (Get-ChildItem $srcDir -Directory | Select-Object -First 1).FullName
+          Push-Location $root
+          cmd /c "call `"$vcvars`" && perl Configure VC-WIN64A no-shared no-asm no-tests && nmake build_sw"
+          $code = $LASTEXITCODE
+          Pop-Location
+          if ($code -ne 0) { throw "The OpenSSL build failed with exit code $code." }
+          New-Item -ItemType Directory -Force (Join-Path $dest 'include') | Out-Null
+          New-Item -ItemType Directory -Force (Join-Path $dest 'lib') | Out-Null
+          Copy-Item -Recurse (Join-Path $root 'include\openssl') (Join-Path $dest 'include\openssl') -Force
+          $crypto = Get-ChildItem $root -Filter 'libcrypto*.lib' | Select-Object -First 1
+          if (-not $crypto) { throw "The OpenSSL build produced no libcrypto*.lib." }
+          Copy-Item $crypto.FullName $lib -Force
+          Write-Host "Installed $($crypto.Name) as $lib"
+
       - name: Build MuPDF libraries (libmupdf and friends, Release x64)
+        if: steps.mupdf-cache.outputs.cache-hit != 'true'
         shell: pwsh
         run: msbuild third_party\mupdf\platform\win32\mupdf.sln /m /p:Configuration=$env:CONFIGURATION /p:Platform=$env:PLATFORM /t:libmupdf /v:m /nologo
 
-      - name: Build PDFbin (Release x64)
-        shell: pwsh
-        run: msbuild PDFbin.sln /m /p:Configuration=$env:CONFIGURATION /p:Platform=$env:PLATFORM /v:m /nologo
-
-      - name: Bundle the WebView2 fixed-version runtime (required)
+      # Fail loudly here rather than with a wall of unresolved externals at link time if a
+      # cache restore was ever incomplete. (Keep in sync with $(MuPdfLibs) in src/PDFbin.vcxproj.)
+      - name: Verify MuPDF libraries
         shell: pwsh
         run: |
-          # Hard-fails the build if the runtime cannot be fetched - we never ship silently without it.
-          pwsh -NoProfile -File tools/fetch_webview2_runtime.ps1 -OutDir build/webview2 2>&1 | Tee-Object -FilePath wv2-fetch.log
-          Write-Host "build\webview2 contents:"
-          if (Test-Path build/webview2) { Get-ChildItem build/webview2 -Recurse | Select-Object -First 30 | ForEach-Object FullName } else { Write-Host "(missing)" }
-          if (-not (Test-Path 'build/webview2/*/WebView2Loader.dll')) {
-            throw "Bundled WebView2 runtime missing after fetch step."
+          $dir = "third_party\mupdf\platform\win32\$env:PLATFORM\$env:CONFIGURATION"
+          $libs = @('libmupdf.lib', 'libthirdparty.lib', 'libharfbuzz.lib', 'libextract.lib',
+                    'libmubarcode.lib', 'libzxing.lib', 'libpkcs7.lib', 'libresources.lib',
+                    'libtesseract.lib', 'libleptonica.lib')
+          foreach ($l in $libs) {
+            if (-not (Test-Path (Join-Path $dir $l))) {
+              throw "MuPDF library $l missing in $dir (incomplete cache restore, or the MuPDF build failed)."
+            }
           }
-          Get-ChildItem build/webview2 -Recurse -File | Measure-Object -Property Length -Sum | ForEach-Object {
-            Write-Host ("Bundled WebView2 runtime: {0:N1} MB in build\webview2" -f ($_.Sum / 1MB))
+          Write-Host "MuPDF libraries present in $dir"
+          if (-not (Test-Path 'third_party\mupdf\thirdparty\openssl\lib\libcrypto.lib')) {
+            throw "libcrypto.lib missing in third_party\mupdf\thirdparty\openssl\lib (the OpenSSL step did not run, or the cache restore was incomplete)."
           }
+          Write-Host "libcrypto.lib present (PDF signing enabled)"
+
+      - name: Build PDFbin (Release x64)
+        shell: pwsh
+        run: |
+          msbuild PDFbin.sln /m /p:Configuration=$env:CONFIGURATION /p:Platform=$env:PLATFORM /v:m /nologo 2>&1 | Tee-Object -FilePath msbuild.log
+          $code = $LASTEXITCODE
+          if ($code -ne 0) {
+            # Surface compiler/linker errors as annotations (job logs are not always readable).
+            Get-Content msbuild.log | ForEach-Object {
+              if ($_ -match '^(.*)\((\d+)(?:,\d+)?\):\s*(error.*)$') {
+                Write-Output "::error file=$($matches[1].Trim()),line=$($matches[2])::$($matches[3].Trim())"
+              } elseif ($_ -match 'error (?:C|MSB|LNK)\d+') {
+                Write-Output "::error::$($_)"
+              }
+            }
+            exit $code
+          }
+
+      - name: Run core tests
+        shell: pwsh
+        run: |
+          # The solution build already compiles tests\geom_tests.vcxproj (core + SVG icon
+          # suites); run it so regressions there fail the build instead of shipping quietly.
+          $exe = "build\tests\x64\$env:CONFIGURATION\geom_tests.exe"
+          if (-not (Test-Path $exe)) { throw "Test executable not found: $exe" }
+          & $exe
+          if ($LASTEXITCODE -ne 0) { throw "Core tests failed with exit code $LASTEXITCODE" }
+
+      - name: Fetch the Evergreen bootstrapper + OCR language data (tessdata_best)
+        shell: pwsh
+        run: |
+          # Bootstrapper (~2 MB): the installer runs it only on machines with no WebView2
+          # runtime yet. Build 57: the loader is compiled into PDFbin.exe from source
+          # (src\webview2_loader.cpp, the SumatraPDF/wry technique; only the SDK headers
+          # are vendored), so no WebView2Loader.dll is fetched or shipped any more.
+          pwsh -NoProfile -File tools/fetch_webview2_evergreen.ps1 -OutDir build/webview2 2>&1 | Tee-Object -FilePath wv2-fetch.log
+          # OCR language data (tessdata_best eng.traineddata): hard-fails if unusable.
+          pwsh -NoProfile -File tools/fetch_tessdata.ps1 -OutDir build\tessdata 2>&1 | Tee-Object -FilePath tessdata-fetch.log
+          if (-not (Test-Path 'build/tessdata/eng.traineddata')) {
+            throw "eng.traineddata missing after fetch step."
+          }
+          # Portable artifact: tessdata beside the exe (the shell looks in <exe>\tessdata).
+          Copy-Item -Recurse -Force build\tessdata build\x64\Release\tessdata
 
       - name: Install Inno Setup 6
         shell: pwsh
@@ -103,9 +205,72 @@ jobs:
           )
           $iscc = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
           if (-not $iscc) { throw "ISCC.exe (Inno Setup 6) not found after the chocolatey install." }
-          & $iscc installer\PDFbin.iss
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $output = & $iscc installer\PDFbin.iss 2>&1 | Out-String
+          $code = $LASTEXITCODE
+          # Surface ISCC errors as annotations (visible without downloading the full log).
+          # ISCC prints the detail on the line after "Error on line N...", so include it.
+          $isccLines = @(($output -split "`n") | ForEach-Object { $_.TrimEnd("`r") })
+          for ($i = 0; $i -lt $isccLines.Count; $i++) {
+            if ($isccLines[$i] -match '(?i)\berror\b') {
+              $msg = $isccLines[$i].Trim()
+              if (($i + 1) -lt $isccLines.Count) { $msg += ' ' + $isccLines[$i + 1].Trim() }
+              Write-Host "::error title=Inno Setup compile::$msg"
+            }
+          }
+          if ($code -ne 0) {
+            Write-Host "--- ISCC output (tail) ---"
+            Write-Host (($output -split "`n" | Select-Object -Last 15) -join "`n")
+            exit $code
+          }
           Get-ChildItem build\installer\*.exe | Select-Object Name, Length
+
+      - name: Check exe/installer version consistency
+        shell: pwsh
+        run: |
+          # src\version.h drives PDFbin.exe's FileVersion (via PDFbin.rc); installer\PDFbin.iss
+          # (MyBuild) drives the installer file name and therefore the release tag. They must
+          # agree - bump both together (build 62).
+          $exe = Get-Item 'build\x64\Release\PDFbin.exe' -ErrorAction SilentlyContinue
+          if (-not $exe) { $exe = Get-ChildItem -Recurse -Filter PDFbin.exe build\x64 | Select-Object -First 1 }
+          if (-not $exe) { throw "PDFbin.exe not found under build\x64 - the version check cannot run." }
+          $fileVer = $exe.VersionInfo.FileVersion
+          $inst = Get-ChildItem 'build\installer\PDFbin-Setup-*.exe' | Select-Object -First 1
+          if (-not $inst) { throw "Installer exe not found in build\installer - the version check cannot run." }
+          $instVer = $inst.BaseName -replace '^PDFbin-Setup-', ''
+          if ($fileVer -ne $instVer) {
+            throw "Version drift: PDFbin.exe FileVersion '$fileVer' != installer version '$instVer'. Bump src\version.h and installer\PDFbin.iss (MyBuild) together."
+          }
+          Write-Host "Version check ok: exe FileVersion $fileVer == installer $instVer"
+
+      - name: Sign exe and installer (only when a certificate secret is configured)
+        shell: pwsh
+        env:
+          PDFBIN_SIGN_PFX: ${{ secrets.PDFBIN_SIGN_PFX }}
+          PDFBIN_SIGN_PASSWORD: ${{ secrets.PDFBIN_SIGN_PASSWORD }}
+        run: |
+          # Optional (build 62): with no PDFBIN_SIGN_PFX secret (base64 .pfx) the build stays
+          # unsigned, exactly as before. Configure PDFBIN_SIGN_PFX + PDFBIN_SIGN_PASSWORD to sign.
+          if (-not $env:PDFBIN_SIGN_PFX) {
+            Write-Host "No PDFBIN_SIGN_PFX secret configured - skipping code signing."
+            exit 0
+          }
+          $pfx = Join-Path $env:RUNNER_TEMP 'pdfbin-sign.pfx'
+          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:PDFBIN_SIGN_PFX))
+          try {
+            $signTool = Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe' |
+              Sort-Object FullName -Descending | Select-Object -First 1
+            if (-not $signTool) { throw "signtool.exe not found on this runner." }
+            $targets = @((Get-Item 'build\x64\Release\PDFbin.exe').FullName) +
+              (Get-ChildItem 'build\installer\PDFbin-Setup-*.exe').FullName
+            foreach ($t in $targets) {
+              & $signTool.FullName sign /fd SHA256 /f $pfx /p $env:PDFBIN_SIGN_PASSWORD `
+                /tr http://timestamp.digicert.com /td SHA256 $t
+              if ($LASTEXITCODE -ne 0) { throw "signtool failed for $t (exit $LASTEXITCODE)." }
+              Write-Host "Signed $t"
+            }
+          } finally {
+            Remove-Item $pfx -Force -ErrorAction SilentlyContinue
+          }
 
       - name: Upload installer artifact
         uses: actions/upload-artifact@v7
@@ -121,8 +286,39 @@ jobs:
           path: |
             build/x64/Release/PDFbin.exe
             build/x64/Release/*.dll
-            build/webview2
+            build/x64/Release/tessdata
           if-no-files-found: warn
+
+      # GitHub Actions artifacts are always delivered as a ZIP, so the installer exe
+      # can only be downloaded bare from a Release. Publish each branch build as its
+      # own prerelease (tag build-<version>, taken from the installer file name) with
+      # the .exe attached; re-running the same build replaces the asset in place.
+      # (Tag pushes keep using the version Release below; PR builds publish nothing.)
+      - name: Determine the build tag
+        if: github.event_name != 'pull_request' && !startsWith(github.ref, 'refs/tags/')
+        id: buildver
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem 'build\installer\PDFbin-Setup-*.exe' | Select-Object -First 1
+          if (-not $exe) { throw "Installer exe not found in build\installer (the Inno Setup step above did not produce it)." }
+          $ver = $exe.BaseName -replace '^PDFbin-Setup-', ''
+          "ver=$ver" >> $env:GITHUB_OUTPUT
+
+      - name: Publish build installer as a direct download (Release)
+        if: github.event_name != 'pull_request' && !startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: build-${{ steps.buildver.outputs.ver }}
+          name: PDFbin build ${{ steps.buildver.outputs.ver }}
+          target_commitish: ${{ github.sha }}
+          prerelease: true
+          body: |
+            Automated build ${{ steps.buildver.outputs.ver }} from commit ${{ github.sha }} (branch `${{ github.ref_name }}`).
+
+            - **PDFbin-Setup-${{ steps.buildver.outputs.ver }}.exe** - installer, direct download (not wrapped in a ZIP like Actions artifacts).
+            - Portable build: take the `PDFbin-portable-x64` artifact from the workflow run (ZIP).
+          files: build/installer/*.exe
+          fail_on_unmatched_files: true
 
       - name: Attach installer to a GitHub Release (tags only)
         if: startsWith(github.ref, 'refs/tags/')
@@ -130,3 +326,14 @@ jobs:
         with:
           files: build/installer/*.exe
           generate_release_notes: true
+
+  # Build 62: the Linux host syntax/type gate (tools/hostcheck) now runs on every
+  # push/PR - shell, core AND engine TUs against the Win32 stub + vendored MuPDF
+  # headers. Minutes-cheap next to the Windows pipeline; check.sh exits non-zero
+  # on any failed TU, duplicate symbol, or unexpected unresolved reference.
+  hostcheck:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Host syntax/type check
+        run: bash tools/hostcheck/check.sh

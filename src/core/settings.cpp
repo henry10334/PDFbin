@@ -54,6 +54,14 @@ std::wstring utf8ToWide(const std::string& s)
             if ((cc & 0xC0) != 0x80) { bad = true; break; }
             cp = (cp << 6) | (cc & 0x3F);
         }
+        if (extra == 1 && cp < 0x80)
+            bad = true;   // overlong encoding
+        else if (extra == 2 && cp < 0x800)
+            bad = true;
+        else if (extra == 3 && (cp < 0x10000 || cp > 0x10FFFF))
+            bad = true;
+        if (cp >= 0xD800 && cp <= 0xDFFF)
+            bad = true;   // surrogate half encoded directly
         if (bad) { out.push_back(L'?'); ++i; continue; }
         i += static_cast<size_t>(extra) + 1;
         if (cp < 0x10000) {

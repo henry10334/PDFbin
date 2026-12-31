@@ -7,11 +7,14 @@ namespace pdfbin::core {
 
 struct AppSettings {
     // Appearance
-    int theme = 0;                // ThemeChoice: 0 = system, 1 = light, 2 = dark
+    int theme = 0;                // ThemeChoice: 0 = system, 1 = light, 2 = dark, 3 = black (OLED)
+    int accent = 0;               // AccentChoice index (ui::kAccentCount values)
     bool railOnRight = true;      // side of the view rail (zoom / view buttons) next to the page
 
     // General
     bool openInNewTab = true;     // File > Open adds a tab; off: the file replaces the current tab
+    bool crashRecovery = true;    // keep recovery snapshots of unsaved work in the temp folder
+    bool diagnosticLogging = true;  // write %APPDATA%\PDFbin\logs\pdfbin.log + crash reports (build 61)
     bool rememberWindow = true;   // restore size, position and maximised state at start-up
     bool defaultPdfHandler = false;  // register PDFbin as this user's .pdf handler (registry)
 
@@ -33,10 +36,14 @@ struct AppSettings {
     bool colourManagement = true; // ICC colour management
     int renderScale = 100;        // page bitmap resolution: 100 / 150 / 200 %
     bool nightMode = false;       // light text on dark pages
+    bool pageTransitions = true;  // play /Trans + /Dur in full screen (the presenter)
     int cacheMiB = 256;           // MuPDF store: 128 / 256 / 512 / 1024
 
     // Workspace
     bool toolsPane = true;        // the All tools pane on the left
+
+    // OCR
+    std::wstring ocrDictionary;   // OCR verify custom dictionary (';' separated words)
 
     // Window placement, written by the shell when it closes (only used if rememberWindow)
     int windowX = -1, windowY = -1, windowWidth = 0, windowHeight = 0;

@@ -151,8 +151,165 @@ void Shell::noteClick()
     m_lastClickY = m_input.y;
 }
 
+DocumentTab* Shell::splitTab()
+{
+    if (!m_splitView || !m_splitDoc) return nullptr;
+    for (DocumentTab& t : m_tabs)
+        if (t.document.get() == m_splitDoc) return &t;
+    return nullptr;
+}
+
+void Shell::ensureSplitTab()
+{
+    if (!m_splitView) return;
+    DocumentTab* main = activeTab();
+    if (!main) {
+        m_splitView = false;
+        m_splitDoc = nullptr;
+        return;
+    }
+    if (DocumentTab* other = splitTab())
+        if (other != main) return;
+    // The next document tab after the main one, cyclically: while split lasts,
+    // the second pane stays filled whenever another document is open.
+    for (size_t k = 1; k <= m_tabs.size(); ++k) {
+        DocumentTab& cand = m_tabs[(static_cast<size_t>(m_active) + k) % m_tabs.size()];
+        if (&cand != main && cand.document && cand.document->isOpen()) {
+            m_splitDoc = cand.document.get();
+            return;
+        }
+    }
+    m_splitView = false;              // nothing second to show
+    m_splitDoc = nullptr;
+}
+
+void Shell::ensureTransitions(DocumentTab& tab)
+{
+    if (tab.transitionsDoc == tab.document.get()) return;
+    tab.transitionsDoc = tab.document.get();
+    tab.transitions.clear();
+    if (tab.document) {
+        try {
+            tab.transitions = tab.document->transitions();
+        } catch (...) {
+            tab.transitions.clear();
+        }
+    }
+}
+
+void Shell::presenterStep()
+{
+    if (!m_fullScreen || !m_settings.pageTransitions || m_splitView) return;
+    DocumentTab* tab = activeTab();
+    if (!tab || !tab->document || !tab->document->isOpen()) return;
+    const ULONGLONG now = GetTickCount64();
+    // A click's deferred turn (300 ms, the double-click time), fired by the timer.
+    if (m_presentPendingAtMs) {
+        if (now < m_presentPendingAtMs) return;
+        const bool forward = m_presentPendingForward;
+        m_presentPendingAtMs = 0;
+        if (m_presentPage >= 0) {
+            const int target = m_presentPage + (forward ? 1 : -1);
+            if (target >= 0 && target < tab->document->pageCount()) {
+                turnRow(*tab, forward, false);
+                invalidate();
+            }
+        }
+        return;
+    }
+    // /Dur auto-advance, counted from the end of the transition (or settling):
+    // single page, unrotated, not continuous, like the transitions themselves.
+    if (m_presentPage < 0 || m_turnFromPage >= 0) return;
+    if (tab->continuous || tab->rotation != 0 || tab->display != layout::Display::Single) return;
+    ensureTransitions(*tab);
+    for (const auto& e : tab->transitions) {
+        if (e.page == m_presentPage && e.hasDisplay && e.display > 0.0f) {
+            if (m_presentPage + 1 < tab->document->pageCount()
+                && now - m_presentAdvancedAtMs >= static_cast<ULONGLONG>(e.display * 1000.0f)) {
+                turnRow(*tab, true, false);
+                invalidate();
+            }
+            break;
+        }
+    }
+}
+
+bool Shell::presenterTurnInfo(PageTransitionInfo& info, float& progress)
+{
+    progress = -1.0f;
+    if (!m_fullScreen || !m_settings.pageTransitions || m_splitView) return false;
+    DocumentTab* tab = activeTab();
+    if (!tab || !tab->document || !tab->document->isOpen()) return false;
+    ensureTransitions(*tab);
+    const int shown = tab->page;
+    const ULONGLONG now = GetTickCount64();
+    if (m_presentPage < 0) {
+        m_presentPage = shown;
+        m_presentShownAtMs = now;
+        m_presentAdvancedAtMs = now;
+        return false;
+    }
+    if (shown == m_presentPage) {
+        if (m_turnFromPage < 0) return false;
+        const ULONGLONG total = static_cast<ULONGLONG>(m_turnDuration * 1000.0f);
+        const ULONGLONG elapsed = now - m_turnStartMs;
+        if (total == 0 || elapsed >= total) {
+            m_turnFromPage = -1;
+            m_turnFrame = {};
+            m_turnBitmap.Reset();
+            m_turnBitmapPage = -1;
+            m_presentAdvancedAtMs = m_turnStartMs + total;   // /Dur counts from here
+            return false;
+        }
+        progress = static_cast<float>(elapsed) / static_cast<float>(total);
+        info = m_turnInfo;
+        invalidate();   // keep the turn animating frame to frame
+        return true;
+    }
+    // The shown page changed (by any turn source): settle on it, and start a
+    // turn when its /Trans names one - single page, unrotated, not continuous
+    // (pdfcraft's gate). Rasters past the 4096px tile threshold hard-cut.
+    const int prev = m_presentPage;
+    m_presentPage = shown;
+    m_presentShownAtMs = now;
+    m_presentAdvancedAtMs = now;
+    m_presentPendingAtMs = 0;
+    m_turnFromPage = -1;
+    m_turnFrame = {};
+    m_turnBitmap.Reset();
+    m_turnBitmapPage = -1;
+    if (tab->continuous || tab->rotation != 0 || tab->display != layout::Display::Single) return false;
+    const PageTransitionInfo* entry = nullptr;
+    for (const auto& e : tab->transitions)
+        if (e.page == shown) { entry = &e; break; }
+    if (!entry || entry->style.empty()) return false;
+    const float dur = std::min(entry->duration, 10.0f);   // pdfcraft bounds: MAX_TRANSITION
+    if (!(dur > 0.0f)) return false;
+    const float ppp = tab->zoom * 96.0f / 72.0f * m_scale * (static_cast<float>(m_settings.renderScale) / 100.0f);
+    const geom::PageRect inB = tab->document->pageBounds(shown);
+    const geom::PageRect outB = tab->document->pageBounds(prev);
+    const double rasterMax = std::max(std::max(inB.width() * ppp, inB.height() * ppp),
+                                      std::max(outB.width() * ppp, outB.height() * ppp));
+    if (rasterMax > 4096.0) return false;
+    try {
+        m_turnFrame = tab->document->renderPage(prev, ppp);
+    } catch (...) {
+        m_turnFrame = {};
+    }
+    if (m_turnFrame.empty()) return false;
+    m_turnFromPage = prev;
+    m_turnInfo = *entry;
+    m_turnDuration = dur;
+    m_turnStartMs = now;
+    progress = 0.0f;
+    info = m_turnInfo;
+    invalidate();
+    return true;
+}
+
 void Shell::selectPress(DocumentTab& tab, int page, const PageMap& map, bool column, bool shift, int clicks)
 {
+    clearAnnotSelection();   // a text-selection press deselects any annotation
     // craft-libs `TextSelectTool::press`. Off every page, or a page without text: nothing selected.
     if (page < 0) {
         clearSelection(tab);
@@ -709,7 +866,37 @@ void Shell::markupSelection(Document::AnnotKind kind)
 }
 
 // Web / AI search over the selection: the query is "<selected text>" means, sent to Google's AI
-// mode (google.com/ai); a popup shows the query and opens the prepared URL in the browser.
+// mode (search?udm=50); a popup shows the query and opens the prepared URL in the browser.
+namespace {
+
+// The web/AI search URLs (title-bar toggle picks the side): Google AI mode or classic
+// web search, with the selected text URL-encoded as the query.
+std::wstring aiSearchUrl(const std::string& text, bool aiMode)
+{
+    std::string enc;
+    static const char kHex[] = "0123456789ABCDEF";
+    for (const unsigned char c : text) {
+        // Explicit ASCII ranges (build 55): std::isalnum is locale-dependent
+        // and must not let UTF-8 bytes through unencoded.
+        if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+            || c == '-' || c == '_' || c == '.' || c == '~')
+            enc += static_cast<char>(c);
+        else {
+            enc += '%';
+            enc += kHex[c >> 4];
+            enc += kHex[c & 15];
+        }
+    }
+    // Build 65 diagnostic swap: both modes now query DuckDuckGo (the Google
+    // search URLs - search?udm=50&q= for AI mode, search?q= for web - never
+    // completed a load in the field; see CHANGELOG build 65). The AI/Search
+    // toggle is inert until the URLs are separated again after the diagnosis.
+    (void)aiMode;
+    return util::fromUtf8(std::string("https://start.duckduckgo.com/?q=") + enc);
+}
+
+} // namespace
+
 void Shell::webSearchSelection()
 {
     DocumentTab* tab = activeTab();
@@ -721,20 +908,9 @@ void Shell::webSearchSelection()
     t.erase(std::find_if(t.rbegin(), t.rend(), notSpace).base(), t.end());
     if (t.empty())
         return;
-    m_aiQuery = L"\"" + util::fromUtf8(t) + L"\" means";
-    const std::string q = "\"" + t + "\" means";
-    std::string enc;
-    static const char kHex[] = "0123456789ABCDEF";
-    for (const unsigned char c : q) {
-        if (std::isalnum(c) || c == '-' || c == '_' || c == '.' || c == '~')
-            enc += static_cast<char>(c);
-        else {
-            enc += '%';
-            enc += kHex[c >> 4];
-            enc += kHex[c & 0xF];
-        }
-    }
-    m_aiUrl = L"https://www.google.com/search?udm=50&q=" + util::fromUtf8(enc);   // AI Mode
+    m_aiText = t;
+    m_aiQuery = util::fromUtf8(t);
+    m_aiUrl = aiSearchUrl(t, m_aiMode);
     // Prefer the answer inside PDFbin: an embedded Chromium (WebView2) as a CHILD overlay window
     // floating near the selection (like the mini-menu, but bigger), clamped into the page area,
     // so the rest of the view stays visible and usable.
@@ -747,18 +923,41 @@ void Shell::webSearchSelection()
     if (px < m_pageArea.left + 8.0f)
         px = m_pageArea.left + 8.0f;
     const float py = m_pageArea.top + 32.0f;
+    // A live overlay is reused: navigate it to the new query instead of tearing it down and
+    // creating a second WebView2 environment (same user-data folder) while the first is still
+    // starting up - that race left blank views and could crash the app.
+    if (m_webViewPopup && IsWindow(m_webViewPopup)) {
+        m_webEmbedRect = Ui::rect(px, py, w, h);
+        m_aiPopup = false;
+        wv::navigate(m_webViewPopup, m_aiUrl);
+        m_webOpenedAt = GetTickCount64();   // watchdog restarts per navigation (build 56)
+        layoutWebEmbed();
+        invalidate();
+        return;
+    }
+    m_webViewPopup = nullptr;   // stale handle (the view died): drop it before recreating
     if (wv::available()) {
-        if (m_webViewPopup)
-            wv::close(m_webViewPopup);
         m_webEmbedRect = Ui::rect(px, py, w, h);
         // Child-window coordinates are physical pixels; the shell's rects are logical (scale-divided).
         // The top strip stays with the parent (a real child window would cover a D2D-drawn button),
         // so the overlay's own title bar + close button remain clickable.
         constexpr float kEmbedBar = 30.0f;
+        // Build 65 diagnostic ladder (remove after the diagnosis): successive
+        // panel opens first load example.com, then google.com/, then the real
+        // search URL - so one field run shows whether the stall is WebView2-wide
+        // on this machine, Google-specific, or search-endpoint-specific. The
+        // webview2 log lines name each target. Only new views consume a step.
+        static int s_ladderStep = 0;
+        static const wchar_t* kLadder[] = { L"https://example.com/", L"https://www.google.com/" };
+        std::wstring navUrl = m_aiUrl;
+        if (s_ladderStep < 2)
+            navUrl = kLadder[s_ladderStep++];
         if (HWND view = wv::showEmbedded(m_instance, m_hwnd,
                                         static_cast<int>(px * m_scale), static_cast<int>((py + kEmbedBar) * m_scale),
-                                        static_cast<int>(w * m_scale), static_cast<int>((h - kEmbedBar) * m_scale), m_aiUrl)) {
+                                        static_cast<int>(w * m_scale), static_cast<int>((h - kEmbedBar) * m_scale), navUrl)) {
             m_webViewPopup = view;
+            m_webOpenedAt = GetTickCount64();
+            m_aiPopup = false;
             invalidate();
             return;
         }
@@ -773,6 +972,11 @@ void Shell::layoutWebEmbed()
 {
     if (!m_webViewPopup)
         return;
+    if (!IsWindow(m_webViewPopup)) {   // the view died (runtime failed to start): drawAiPopup shows the fallback
+        m_webViewPopup = nullptr;
+        m_aiPopup = true;
+        return;
+    }
     float w = std::min(Ui::width(m_webEmbedRect), Ui::width(m_pageArea) - 16.0f);
     float h = std::min(Ui::height(m_webEmbedRect), Ui::height(m_pageArea) - 16.0f);
     float px = std::clamp(m_webEmbedRect.left, m_pageArea.left + 8.0f, m_pageArea.right - w - 8.0f);
@@ -786,19 +990,73 @@ void Shell::layoutWebEmbed()
 void Shell::drawAiPopup()
 {
     Ui& ui = *m_ui;
+    // If the WebView2 view destroyed itself (environment/controller creation failed), drop the
+    // stale handle and fall through to the "open in browser" panel below instead of drawing
+    // the overlay title bar over a dead window.
+    if (m_webViewPopup && !IsWindow(m_webViewPopup)) {
+        m_webViewPopup = nullptr;
+        m_aiPopup = true;
+    }
+    // The AI/Search toggle on the overlay's title bar: left = search?udm=50&q=...,
+    // right = google.com/search?q=... Flipping rebuilds the URL from the same selected
+    // text and navigates the embedded view (or retargets the fallback's Open button).
+    auto drawModeToggle = [&](const D2D_RECT_F& pill) {
+        const float half = Ui::width(pill) * 0.5f;
+        const D2D_RECT_F aiHalf = Ui::rect(pill.left, pill.top, half, Ui::height(pill));
+        const D2D_RECT_F webHalf = Ui::rect(pill.left + half, pill.top, half, Ui::height(pill));
+        ui.fill(pill, m_theme.panelBg, 11.0f);
+        ui.stroke(pill, m_theme.border, 1.0f, 11.0f);
+        ui.fill(m_aiMode ? aiHalf : webHalf, m_theme.accent, 11.0f);
+        ui.text(L"AI", aiHalf, 12.0f, m_aiMode ? ui::rgb(0xFFFFFF) : m_theme.textSecondary, true, DWRITE_TEXT_ALIGNMENT_CENTER);
+        ui.text(L"Search", webHalf, 12.0f, !m_aiMode ? ui::rgb(0xFFFFFF) : m_theme.textSecondary, true, DWRITE_TEXT_ALIGNMENT_CENTER);
+        bool flip = false;
+        if (ui.clicked("aimode:ai", aiHalf) && !m_aiMode) {
+            m_aiMode = true;
+            flip = true;
+        }
+        if (ui.clicked("aimode:web", webHalf) && m_aiMode) {
+            m_aiMode = false;
+            flip = true;
+        }
+        if (flip) {
+            m_aiUrl = aiSearchUrl(m_aiText, m_aiMode);
+            if (m_webViewPopup && IsWindow(m_webViewPopup)) {
+                wv::navigate(m_webViewPopup, m_aiUrl);
+                layoutWebEmbed();
+            }
+            invalidate();
+        }
+    };
     // The in-app web/AI overlay (a child WebView2 window docked at the page area's right edge):
     // its top strip belongs to the parent, so draw the title and a close button there.
+    // Startup watchdog (build 52, 45 s from build 55 for slow first starts):
+    // a view that never becomes ready drops to the browser panel instead
+    // of sitting blank white forever. closeDeferred is paint-safe by design.
+    // BUILD 65 DIAGNOSTIC: 45 s -> 75 s so it stays behind the 60 s navigation
+    // timeout (kNavTimeoutMs in webview2.cpp); restore both after the diagnosis.
+    if (m_webViewPopup && !wv::ready(m_webViewPopup) && m_webOpenedAt != 0
+        && GetTickCount64() - m_webOpenedAt > 75000) {
+        wv::closeDeferred(m_webViewPopup);
+        m_webViewPopup = nullptr;
+        m_aiPopup = true;
+    }
     if (m_webViewPopup) {
         const D2D_RECT_F bar = Ui::rect(m_webEmbedRect.left, m_webEmbedRect.top,
                                         Ui::width(m_webEmbedRect), 30.0f);
         ui.fill(bar, m_theme.panelBg, 4.0f);
         ui.stroke(bar, m_theme.border, 1.0f, 4.0f);
-        ui.text(L"Web / AI search", Ui::rect(bar.left + 10, bar.top + 5, Ui::width(bar) - 44, 20),
+        const D2D_RECT_F toggle = Ui::rect(bar.right - 28 - 158, bar.top + 4, 150, 22);
+        ui.text(wv::ready(m_webViewPopup) ? L"Web / AI search" : L"Web / AI search \u2014 loading\u2026",
+                Ui::rect(bar.left + 10, bar.top + 5, toggle.left - bar.left - 18, 20),
                 12.0f, m_theme.textSecondary);
+        drawModeToggle(toggle);
         const D2D_RECT_F cb = Ui::rect(bar.right - 28, bar.top + 3, 24, 24);
         if (ui.iconButton("webembed:close", "x", cb, m_theme.textSecondary, false, 14.0f, 4.0f)) {
-            wv::close(m_webViewPopup);
+            // Deferred: this runs inside WM_PAINT rendering, where destroying the child
+            // window (and closing its Chromium controller) synchronously is unsafe.
+            wv::closeDeferred(m_webViewPopup);
             m_webViewPopup = nullptr;
+            m_aiPopup = false;
         }
         return;
     }
@@ -817,15 +1075,20 @@ void Shell::drawAiPopup()
     ui.shadow(r, 12.0f);
     ui.fill(r, m_theme.panelBg, 12.0f);
     ui.stroke(r, m_theme.border, 1.0f, 12.0f);
-    ui.text(L"Search the web / AI", Ui::rect(r.left + 24, r.top + 20, Ui::width(r) - 48, 26), 16.0f, m_theme.text, true);
-    ui.text(m_aiQuery.c_str(), Ui::rect(r.left + 24, r.top + 56, Ui::width(r) - 48, 60), 13.0f, m_theme.textSecondary, false,
+    ui.text(L"Search the web / AI", Ui::rect(r.left + 24, r.top + 18, Ui::width(r) - 48, 26), 16.0f, m_theme.text, true);
+    drawModeToggle(Ui::rect(r.left + 24, r.top + 50, 170, 26));
+    ui.text(m_aiQuery.c_str(), Ui::rect(r.left + 24, r.top + 86, Ui::width(r) - 48, 54), 13.0f, m_theme.textSecondary, false,
             DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, true);
-    ui.text(L"The answer opens in Google AI Mode. PDFbin normally bundles the WebView2 runtime in its WebView2 folder; reinstall PDFbin (or install the Microsoft Edge WebView2 runtime) to see results inside the app.",
-            Ui::rect(r.left + 24, r.top + 124, Ui::width(r) - 48, 90), 12.0f, m_theme.textTertiary, false,
+    // The %%APPDATA%% below is escaped on purpose (build 64): this text goes through
+    // util::format, so a bare %A / %\ would be parsed as printf specifiers and abort
+    // in the CRT's _s validation - the build-63 field crash.
+    ui.text(util::format(L"The answer opens in %s. PDFbin normally shows it right here through the Microsoft Edge WebView2 runtime; if the in-app view stayed blank, that page could not load in the app (missing runtime, or your network blocked it) \u2014 the button below opens it in your browser instead. Diagnostics are written to %%APPDATA%%\\PDFbin\\logs\\pdfbin.log (crash reports go to the crashinfo folder) - please send those files if this keeps happening.",
+                         L"DuckDuckGo (build 65 diagnostic URL)").c_str(),
+            Ui::rect(r.left + 24, r.top + 146, Ui::width(r) - 48, 90), 12.0f, m_theme.textTertiary, false,
             DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, true);
     const D2D_RECT_F open = Ui::rect(r.left + 24, r.bottom - 60, Ui::width(r) - 48 - 88, 36);
     ui.fill(open, m_theme.accent, 6.0f);
-    ui.text(L"Open in Google AI", open, 13.0f, ui::rgb(0xFFFFFF), true, DWRITE_TEXT_ALIGNMENT_CENTER);
+    ui.text(L"Open in DuckDuckGo", open, 13.0f, ui::rgb(0xFFFFFF), true, DWRITE_TEXT_ALIGNMENT_CENTER);
     if (ui.clicked("aipopup:open", open)) {
         ShellExecuteW(m_hwnd, L"open", m_aiUrl.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
         m_aiPopup = false;
@@ -898,6 +1161,282 @@ void Shell::openAddTextDialog(int page, float vx, float vy)
 
 // The Edit-text tool's image picking: the topmost image whose displayed rect contains the point.
 // Returns true when one was selected (a drag may follow); clears the selection otherwise.
+
+// ---- annotation move/resize (Select/Hand tools) -------------------------------------------
+// A press on an annotation selects it; dragging its body moves it, dragging a handle
+// resizes it. The engine maps the stored geometry (pdfcraft move_annotation / set_rect);
+// here we only track the rectangle and commit on release as one undo step.
+
+void Shell::clearAnnotSelection()
+{
+    m_selAnnot = Document::AnnotRef{};
+    m_selAnnotTab = -1;
+    m_annotDrag = false;
+    m_overAnnotHandle = -1;
+}
+
+bool Shell::annotSelectionValid(const DocumentTab& tab) const
+{
+    return m_selAnnotTab >= 0 && m_selAnnotTab < static_cast<int>(m_tabs.size()) &&
+           &m_tabs[m_selAnnotTab] == &tab && m_selAnnot.page >= 0 && tab.document != nullptr;
+}
+
+void Shell::ensureAnnotCache(DocumentTab& tab, int page)
+{
+    if (!tab.document || tab.annotsPage == page)
+        return;
+    tab.annotsPage = page;
+    tab.annots.clear();
+    try {
+        for (const auto& d : tab.document->annotationDetails())
+            if (d.ref.page == page)
+                tab.annots.push_back(d);
+    } catch (const std::exception&) {
+        tab.annots.clear();
+    }
+}
+
+// What is under the pointer: the selected annotation's handles first, then its body, then
+// (Select tool only) any other annotation, topmost first. Locked and hidden annotations
+// cannot be grabbed.
+bool Shell::annotHitTest(const DocumentTab& tab, int page, const PageMap& map, float sx, float sy,
+                         Document::AnnotRef& ref, int& handle) const
+{
+    handle = 0;
+    if (annotSelectionValid(tab) && m_selAnnot.page == page) {
+        const D2D_RECT_F r = viewRectToScreen(map, m_selAnnotX0, m_selAnnotY0, m_selAnnotX1, m_selAnnotY1);
+        const float hs = 6.0f;
+        const float cx[9] = { 0, r.left, (r.left + r.right) * 0.5f, r.right, r.right, r.right,
+                              (r.left + r.right) * 0.5f, r.left, r.left };
+        const float cy[9] = { 0, r.top, r.top, r.top, (r.top + r.bottom) * 0.5f, r.bottom, r.bottom,
+                              r.bottom, (r.top + r.bottom) * 0.5f };
+        for (int h = 1; h <= 8; ++h) {
+            if (std::fabs(sx - cx[h]) <= hs && std::fabs(sy - cy[h]) <= hs) {
+                ref = m_selAnnot;
+                handle = h;
+                return true;
+            }
+        }
+        if (sx >= r.left && sx <= r.right && sy >= r.top && sy <= r.bottom) {
+            ref = m_selAnnot;
+            return true;
+        }
+        if (m_tool != Tool::Select)
+            return false;   // Hand tool: only the selected annotation is grabbable
+    }
+    if (m_tool != Tool::Select)
+        return false;
+    for (size_t i = tab.annots.size(); i-- > 0;) {
+        const Document::AnnotDetail& d = tab.annots[i];
+        if (d.hidden || d.locked)
+            continue;
+        const D2D_RECT_F r = viewRectToScreen(map, d.x0, d.y0, d.x1, d.y1);
+        if (sx >= r.left && sx <= r.right && sy >= r.top && sy <= r.bottom) {
+            ref = d.ref;
+            return true;
+        }
+    }
+    return false;
+}
+
+void Shell::annotPress(DocumentTab& tab, int page, const D2D_RECT_F& pageRect, float sx, float sy)
+{
+    ensureAnnotCache(tab, page);
+    const PageMap map = pageMapFor(tab, page, pageRect);
+    Document::AnnotRef ref;
+    int handle = 0;
+    if (!annotHitTest(tab, page, map, sx, sy, ref, handle))
+        return;
+    const Document::AnnotDetail* found = nullptr;
+    for (const auto& d : tab.annots) {
+        if (d.ref.page == ref.page && d.ref.index == ref.index) {
+            found = &d;
+            break;
+        }
+    }
+    if (!found)
+        return;
+    clearSelection(tab);
+    m_selAnnot = ref;
+    m_selAnnotTab = m_active;
+    m_selAnnotX0 = found->x0; m_selAnnotY0 = found->y0; m_selAnnotX1 = found->x1; m_selAnnotY1 = found->y1;
+    m_annotLiveX0 = m_selAnnotX0; m_annotLiveY0 = m_selAnnotY0; m_annotLiveX1 = m_selAnnotX1; m_annotLiveY1 = m_selAnnotY1;
+    float vx = 0, vy = 0;
+    screenToView(map, sx, sy, vx, vy);
+    m_annotPressX = vx; m_annotPressY = vy;
+    m_annotHandle = handle;
+    m_annotDrag = true;
+}
+
+void Shell::annotDragTo(float vx, float vy)
+{
+    const float dx = vx - m_annotPressX, dy = vy - m_annotPressY;
+    float x0 = m_selAnnotX0, y0 = m_selAnnotY0, x1 = m_selAnnotX1, y1 = m_selAnnotY1;
+    switch (m_annotHandle) {
+    case 0: x0 += dx; x1 += dx; y0 += dy; y1 += dy; break;
+    case 1: x0 += dx; y0 += dy; break;
+    case 2: y0 += dy; break;
+    case 3: x1 += dx; y0 += dy; break;
+    case 4: x1 += dx; break;
+    case 5: x1 += dx; y1 += dy; break;
+    case 6: y1 += dy; break;
+    case 7: x0 += dx; y1 += dy; break;
+    default: x0 += dx; break;
+    }
+    if (x0 > x1) std::swap(x0, x1);
+    if (y0 > y1) std::swap(y0, y1);
+    if (x1 - x0 < 2.0f) x1 = x0 + 2.0f;
+    if (y1 - y0 < 2.0f) y1 = y0 + 2.0f;
+    m_annotLiveX0 = x0; m_annotLiveY0 = y0; m_annotLiveX1 = x1; m_annotLiveY1 = y1;
+}
+
+void Shell::commitAnnotDrag(DocumentTab& tab)
+{
+    if (!annotSelectionValid(tab))
+        return;
+    auto nearEq = [](float a, float b) { return std::fabs(a - b) < 0.25f; };
+    if (nearEq(m_annotLiveX0, m_selAnnotX0) && nearEq(m_annotLiveY0, m_selAnnotY0) &&
+        nearEq(m_annotLiveX1, m_selAnnotX1) && nearEq(m_annotLiveY1, m_selAnnotY1))
+        return;   // a click: selection only, nothing moved
+    const Document::AnnotRef ref = m_selAnnot;
+    const float x0 = m_annotLiveX0, y0 = m_annotLiveY0, x1 = m_annotLiveX1, y1 = m_annotLiveY1;
+    m_keepAnnotSel = true;
+    const bool ok = applyPageEdit(tab, m_annotHandle == 0 ? "Move annotation" : "Resize annotation",
+                                  Document::Right::Annotate,
+                                  [ref, x0, y0, x1, y1](Document& doc) { doc.setAnnotationRect(ref, x0, y0, x1, y1); });
+    m_keepAnnotSel = false;
+    if (ok) {
+        m_selAnnotX0 = x0; m_selAnnotY0 = y0; m_selAnnotX1 = x1; m_selAnnotY1 = y1;
+        tab.annotsPage = -1;   // reload lazily on the next hover
+    }
+}
+
+// The selected annotation's outline + resize handles (while dragging, at the live rect).
+void Shell::drawSelectedAnnot(Ui& ui, const DocumentTab& tab, int page, const PageMap& map)
+{
+    if (!annotSelectionValid(tab) || m_selAnnot.page != page)
+        return;
+    const D2D_RECT_F r = viewRectToScreen(map,
+                                          m_annotDrag ? m_annotLiveX0 : m_selAnnotX0,
+                                          m_annotDrag ? m_annotLiveY0 : m_selAnnotY0,
+                                          m_annotDrag ? m_annotLiveX1 : m_selAnnotX1,
+                                          m_annotDrag ? m_annotLiveY1 : m_selAnnotY1);
+    ui.stroke(r, m_theme.accent, 1.5f, 0.0f);
+    const float hs = 4.0f;
+    const float cx[8] = { r.left, (r.left + r.right) * 0.5f, r.right, r.right, r.right,
+                          (r.left + r.right) * 0.5f, r.left, r.left };
+    const float cy[8] = { r.top, r.top, r.top, (r.top + r.bottom) * 0.5f, r.bottom, r.bottom,
+                          r.bottom, (r.top + r.bottom) * 0.5f };
+    for (int i = 0; i < 8; ++i) {
+        const D2D_RECT_F h = Ui::rect(cx[i] - hs, cy[i] - hs, hs * 2, hs * 2);
+        ui.fill(h, m_theme.fieldBg, 1.0f);
+        ui.stroke(h, m_theme.accent, 1.0f, 1.0f);
+    }
+}
+
+// The in-progress shape while a draw tool drags (build 51): the rectangle /
+// oval / line / arrow / cloud outline, the freehand polyline or the free-text
+// box at the drag points, in the current markup colour - what lands on release.
+void Shell::drawLiveDrawing(Ui& ui, const DocumentTab& tab, int page, const PageMap& map)
+{
+    if (!m_drawing || page != m_drawPage)
+        return;
+    const ui::Colour col{ m_markupColor[0], m_markupColor[1], m_markupColor[2], 1.0f };
+    const float x0 = std::min(m_drawSX, m_drawCX), y0 = std::min(m_drawSY, m_drawCY);
+    const float x1 = std::max(m_drawSX, m_drawCX), y1 = std::max(m_drawSY, m_drawCY);
+    switch (m_tool) {
+    case Tool::DrawOval: {
+        const D2D_RECT_F r = viewRectToScreen(map, x0, y0, x1, y1);
+        const D2D1_ELLIPSE e{ { (r.left + r.right) * 0.5f, (r.top + r.bottom) * 0.5f },
+                              std::max(0.5f, (r.right - r.left) * 0.5f), std::max(0.5f, (r.bottom - r.top) * 0.5f) };
+        m_graphics.dc()->DrawEllipse(&e, m_graphics.brush(col), 1.5f);
+        break;
+    }
+    case Tool::DrawLine:
+    case Tool::DrawArrow: {
+        float sx0 = 0, sy0 = 0, sx1 = 0, sy1 = 0;
+        viewToScreen(map, m_drawSX, m_drawSY, sx0, sy0);
+        viewToScreen(map, m_drawCX, m_drawCY, sx1, sy1);
+        ID2D1SolidColorBrush* br = m_graphics.brush(col);
+        m_graphics.dc()->DrawLine(D2D1::Point2F(sx0, sy0), D2D1::Point2F(sx1, sy1), br, 1.5f);
+        if (m_tool == Tool::DrawArrow) {
+            const float dx = sx1 - sx0, dy = sy1 - sy0;
+            const float len = std::sqrt(dx * dx + dy * dy);
+            if (len > 4.0f) {
+                const float ux = dx / len, uy = dy / len, head = 9.0f, spread = 0.5f;
+                const float px = -uy * head * spread, py = ux * head * spread;
+                const float bx = sx1 - ux * head, by = sy1 - uy * head;
+                m_graphics.dc()->DrawLine(D2D1::Point2F(sx1, sy1), D2D1::Point2F(bx + px, by + py), br, 1.5f);
+                m_graphics.dc()->DrawLine(D2D1::Point2F(sx1, sy1), D2D1::Point2F(bx - px, by - py), br, 1.5f);
+            }
+        }
+        break;
+    }
+    case Tool::DrawInk: {
+        ID2D1SolidColorBrush* br = m_graphics.brush(col);
+        float px = 0, py = 0;
+        for (size_t i = 0; i < m_inkPts.size(); ++i) {
+            float sx = 0, sy = 0;
+            viewToScreen(map, m_inkPts[i][0], m_inkPts[i][1], sx, sy);
+            if (i > 0)
+                m_graphics.dc()->DrawLine(D2D1::Point2F(px, py), D2D1::Point2F(sx, sy), br, 1.5f);
+            px = sx; py = sy;
+        }
+        break;
+    }
+    case Tool::Stamp: {
+        // The real stamp rect: 120x40 centred on the drag, clamped to the page
+        // (mirrors drawToolRelease).
+        if (tab.document) {
+            const geom::PageRect pb = tab.document->pageBounds(page);
+            const float wdt = 120.0f, hgt = 40.0f;
+            const float cx = (x0 + x1) * 0.5f, cy = (y0 + y1) * 0.5f;
+            const float maxX = std::max(static_cast<float>(pb.x0), static_cast<float>(pb.x1) - wdt);
+            const float maxY = std::max(static_cast<float>(pb.y0), static_cast<float>(pb.y1) - hgt);
+            const float sx0 = std::clamp(cx - wdt * 0.5f, static_cast<float>(pb.x0), maxX);
+            const float sy0 = std::clamp(cy - hgt * 0.5f, static_cast<float>(pb.y0), maxY);
+            ui.stroke(viewRectToScreen(map, sx0, sy0, sx0 + wdt, sy0 + hgt), col, 1.5f, 0.0f);
+        }
+        break;
+    }
+    default:   // Square, Cloud, FreeText, Marquee: the drag rectangle
+        ui.stroke(viewRectToScreen(map, x0, y0, x1, y1), col, 1.5f, 0.0f);
+        break;
+    }
+}
+
+// Comment properties (build 51): prefill from the annotation itself, then open
+// the dialog - the fields were never filled before, so applying after only
+// changing the colour used to wipe author and subject. Used by the Comments
+// panel and by double-clicking the selected annotation on the canvas.
+void Shell::openAnnotProps(const Document::AnnotRef& ref)
+{
+    m_propAnnot = ref;
+    m_apAuthor.clear();
+    m_apSubject.clear();
+    m_apOpacity = L"1";
+    m_apColor.clear();
+    m_apHidden = false;
+    if (DocumentTab* tab = activeTab(); tab && tab->document) {
+        for (const auto& d : tab->document->annotationDetails()) {
+            if (d.ref.page != ref.page || d.ref.index != ref.index)
+                continue;
+            m_apAuthor = util::fromUtf8(d.author);
+            m_apSubject = util::fromUtf8(d.subject);
+            m_apOpacity = util::format(L"%.2f", static_cast<double>(d.opacity));
+            if (d.hasColor) {
+                m_apColor = util::format(L"%02X%02X%02X",
+                                         static_cast<unsigned>(d.color[0] * 255.0f + 0.5f),
+                                         static_cast<unsigned>(d.color[1] * 255.0f + 0.5f),
+                                         static_cast<unsigned>(d.color[2] * 255.0f + 0.5f));
+            }
+            m_apHidden = d.hidden;
+            break;
+        }
+    }
+    openDialog(DialogKind::AnnotProps);
+}
+
 bool Shell::pickImageAt(DocumentTab& tab, int page, float vx, float vy)
 {
     m_selImagePage = -1;

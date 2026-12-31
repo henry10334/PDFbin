@@ -7,8 +7,7 @@ Visual Studio 2026. The PDF engine is [MuPDF](https://github.com/ArtifexSoftware
 `docs/PORTING_LEDGER.md` for what has been ported so far and `docs/FEATURE_MATRIX.md` for every
 pdfcraft feature and the milestone PDFbin gives it.
 
-**Current version: 1.0.0, build 2.** Status: *M1 - the pdfcraft shell, first compile.* The
-whole interface is now the pdfcraft layout (`docs/UI_SPEC.md` is the contract): custom
+**Current version: 1.0.0, build 65.** The whole interface is the pdfcraft layout (`docs/UI_SPEC.md` is the contract): custom
 title bar with tab strip and caption buttons, menu bar (File / Edit / Pages / View / Sign /
 Window / Help), the All-tools pane with the 48x400 tool palette and 52 pt rail, the Home
 view, the right panel set (Comments, Bookmarks, Page thumbnails, Form fields, Layers,
@@ -17,17 +16,17 @@ page/zoom/display controls, the find bar, the command palette (Ctrl+K), toasts, 
 and Preferences dialogs, light and dark themes. It opens PDFs through MuPDF, renders pages
 into a Direct2D canvas with continuous and two-up display modes, bookmarks, thumbnails,
 layers, attachments, form fields, annotations and text search, and it is drawn on a single
-immediate-mode Direct2D canvas. **This build has not been compiled with MSVC yet** - it was
-only syntax-checked on Linux with a Win32 header stub; the first Visual Studio build is the
-next step and its error list will drive build 3. The editing tools themselves (organize,
-annotate, fill forms, redact, sign, edit text) open their pdfcraft panels but are not
-implemented yet; the ledger says what comes next.
+immediate-mode Direct2D canvas. The editing tools (organize, annotate, fill forms, redact,
+sign, edit text) are implemented; `docs/PORTING_LEDGER.md` records what came from pdfcraft.
+Every push is built and tested by GitHub Actions (MSVC build, core tests, and a Linux host
+syntax check) - see `docs/BUILDING_VS2026.md` to build locally, and `CHANGELOG.md` for what
+changed in each build.
 
 ## Requirements
 
 - Windows 11, Visual Studio 2026 with the **Desktop development with C++** workload
   (MSVC, Windows 11 SDK, C++20).
-- Git (to fetch MuPDF's sources with its submodules).
+- Git (only to clone the repository; the MuPDF 1.29.0 sources are vendored in `third_party\mupdf`).
 - Nothing else: no CMake, no vcpkg, no package manager.
 
 ## Getting MuPDF (once)
@@ -61,6 +60,30 @@ for the ported crates on every build.
 You can also pass a PDF on the command line, drop one on the window, or use File > Open.
 The Release build also copies the Visual C++ runtime DLLs next to the exe (app-local
 deployment), so the `build\\x64\\Release` folder is a complete, self-contained program folder.
+
+**OCR language data:** recognizing scanned text (Edit > Scan & OCR) runs MuPDF's
+Tesseract engine, which needs a `<language>.traineddata` file. Shipped builds carry
+`eng.traineddata` from the tesseract-ocr [tessdata_best](https://github.com/tesseract-ocr/tessdata_best)
+project (the full-size best-accuracy LSTM model, ~15 MB; build 56+, was tessdata_fast) in
+`tessdata\` beside the exe - CI fetches it with `tools\fetch_tessdata.ps1` into
+`build\tessdata\` (the installer ships it as `tessdata\`). Run the script yourself with
+`-Language <code>` for other languages, and the OCR dialog can also browse to any tessdata
+folder. Without data, OCR says where to put it instead of failing.
+
+**WebView2 (in-app web/AI search):** the overlay uses the machine's Evergreen WebView2
+runtime (Windows ships and updates it). Since build 57 the loader is compiled straight
+into `PDFbin.exe` from source (`src\webview2_loader.cpp`, the SumatraPDF/wry technique;
+only the SDK headers are vendored, from the Microsoft.Web.WebView2 1.0.4443.33 package) - no
+`WebView2Loader.dll` beside the exe any more (builds <= 55 shipped the ~160 KB dynamic
+loader). The installer still ships Microsoft's ~2 MB Evergreen bootstrapper (run at install
+time only on PCs that have no runtime yet); run `tools\fetch_webview2_evergreen.ps1` once
+to fetch it into `build\webview2\` before building the installer - no 250 MB runtime
+folder is bundled any more.
+
+**Crash recovery:** unsaved work is snapshotted into `%TEMP%\\PDFbin\\recovery\\` as you edit.
+A clean quit clears it; if PDFbin crashes, the next launch reopens the recovered tabs
+(unsaved changes included, marked modified until saved). Turn it off in
+Edit > Preferences > General ("Recover documents after a crash").
 
 ## Settings
 

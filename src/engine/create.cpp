@@ -129,7 +129,8 @@ void finishPage(fz_context* ctx, pdf_document* doc, const PageBuild& build, fz_r
     });
 }
 
-void buildImagePage(fz_context* ctx, pdf_document* doc, const std::vector<uint8_t>& bytes)
+void buildImagePage(fz_context* ctx, pdf_document* doc, const std::vector<uint8_t>& bytes,
+                    const Document::ImageOptions& options)
 {
     fz_buffer* buf = nullptr;
     guarded(ctx, [&](fz_context* c) { buf = fz_new_buffer_from_copied_data(c, bytes.data(), bytes.size()); });
@@ -149,13 +150,32 @@ void buildImagePage(fz_context* ctx, pdf_document* doc, const std::vector<uint8_
     if (w <= 0 || h <= 0)
         fail("the image has no size");
     const bool swapped = (orientation >= 2 && orientation <= 4) || orientation >= 6;
-    const float pw = static_cast<float>(swapped ? h : w);
-    const float ph = static_cast<float>(swapped ? w : h);
-    const fz_rect mediabox = fz_make_rect(0, 0, pw, ph);
+    const float iw = static_cast<float>(swapped ? h : w);
+    const float ih = static_cast<float>(swapped ? w : h);
+    // Page size from the resolution: an explicit dpi wins; otherwise the image's own
+    // embedded resolution (0 = unknown -> 72 dpi, one point per pixel).
+    int embeddedDpi = 0;
+    guarded(ctx, [&](fz_context* c) { embeddedDpi = img->xres; });
+    const double dpi = options.dpi > 0.0 ? options.dpi
+                                       : (options.embeddedResolution && embeddedDpi > 0 ? embeddedDpi : 72.0);
+    const float pw = static_cast<float>(iw * 72.0 / dpi);
+    const float ph = static_cast<float>(ih * 72.0 / dpi);
+    float mediaboxW = pw, mediaboxH = ph;
+    float dw = pw, dh = ph, dx = 0.0f, dy = 0.0f;
+    if (options.pageMode == Document::ImagePageMode::Fixed) {
+        mediaboxW = std::max(1.0f, options.fixedWidth);
+        mediaboxH = std::max(1.0f, options.fixedHeight);
+        const float fit = std::min(mediaboxW / pw, mediaboxH / ph);
+        dw = pw * fit;
+        dh = ph * fit;
+        dx = (mediaboxW - dw) * 0.5f;
+        dy = (mediaboxH - dh) * 0.5f;
+    }
+    const fz_rect mediabox = fz_make_rect(0, 0, mediaboxW, mediaboxH);
     PageBuild build;
     beginPage(ctx, doc, mediabox, build);
     guarded(ctx, [&](fz_context* c) {
-        fz_matrix m = fz_post_scale(immat, pw, ph);
+        fz_matrix m = fz_concat(fz_post_scale(immat, dw, dh), fz_translate(dx, dy));
         fz_fill_image(c, build.dev, img, m, 1.0f, fz_default_color_params);
     });
     finishPage(ctx, doc, build, mediabox);
@@ -216,7 +236,9 @@ std::unique_ptr<Document> Document::fromImageBytes(const std::vector<uint8_t>& b
     fz_context* c = ctx.get();
     fz_document* handle = organize::newDocumentHandle(c);
     try {
-        buildImagePage(c, pdfOf(handle), bytes);
+        ImageOptions opts;
+        opts.embeddedResolution = false;   // single-image inserts stay one point per pixel
+        buildImagePage(c, pdfOf(handle), bytes, opts);
     } catch (...) {
         organize::dropHandle(c, handle);
         throw;
@@ -226,8 +248,15 @@ std::unique_ptr<Document> Document::fromImageBytes(const std::vector<uint8_t>& b
 
 std::unique_ptr<Document> Document::fromImages(const std::vector<std::wstring>& paths)
 {
+    return fromImages(paths, ImageOptions{});
+}
+
+std::unique_ptr<Document> Document::fromImages(const std::vector<std::wstring>& paths, const ImageOptions& options)
+{
     if (paths.empty())
         fail("no images were given");
+    if (options.dpi != 0.0 && (options.dpi < 1.0 || options.dpi > 1200.0))
+        fail("the image resolution must be between 1 and 1200 dpi");
     Context& ctx = sharedContext();
     fz_context* c = ctx.get();
     fz_document* handle = organize::newDocumentHandle(c);
@@ -240,7 +269,7 @@ std::unique_ptr<Document> Document::fromImages(const std::vector<std::wstring>& 
             if (!buf)
                 fail("an image could not be read");
             std::vector<uint8_t> bytes(buf->data, buf->data + buf->len);
-            buildImagePage(c, doc, bytes);
+            buildImagePage(c, doc, bytes, options);
         }
     } catch (...) {
         organize::dropHandle(c, handle);
