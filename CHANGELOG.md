@@ -3,6 +3,33 @@
 All notable changes to PDFbin, newest first. Every change to the source tree bumps the build
 number in `src/version.h` and adds an entry here (see `docs/VERSIONING.md`).
 
+## 1.0.0 (build 67) - 2026-12-31
+
+### Field-diagnosis results + crash fix (from the build-66 logs)
+The build-65 diagnostic ladder ran in the field and answered the question -
+but the run crashed at the first timeout. Both findings are addressed here:
+
+- **Why no page ever shows (field-proven):** ladder step 1 (`example.com`) was
+  accepted, never started (no `NavigationStarting`), and timed out at 60 s with
+  `current source = about:blank`. So on the affected machine **no WebView2
+  navigation ever begins**, whatever the URL - it is not Google, not the search
+  endpoint, and not the profile (fresh folders behave identically). The wedge
+  is at browser/renderer startup on that machine (antivirus/filtering of the
+  WebView2 child processes and orphaned wedged browser processes are the prime
+  suspects; see the smoke checklist for the machine-side checks). Nothing in
+  app code can start a load Chromium itself never begins; the fallback panel
+  remains the graceful path there.
+- **Crash fix:** the timeout diagnostic's `SysFreeString` on an EBWebView-returned
+  BSTR corrupted the heap (0xC0000374 inside OLEAUT32, the first such free the
+  process ever executed - builds <=64 never freed EBWebView BSTRs). All
+  EBWebView BSTRs (`get_Source`, `get_Uri`) are now deliberately leaked instead
+  (bounded, a few per navigation). Do not "fix" this back to freeing.
+- **Diagnostic cleanup:** ladder and test URLs removed; navigation timeout
+  restored 60 s -> 15 s and shell watchdog 75 s -> 45 s. The navigation logging
+  (starting/redirects, duration + source, source-at-timeout) is kept - it is
+  what localized the stall. Search URLs stay on DuckDuckGo for both modes
+  (user-directed swap; revisit once in-app loads work on the field machine).
+
 ## 1.0.0 (build 66) - 2026-12-31
 
 ### CI: one Actions run per push (no app changes)

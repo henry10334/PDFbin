@@ -3,7 +3,6 @@
 #include "webview2.h"
 
 #include <objbase.h>   // `interface` macro, IID_IUnknown - before the WebView2 SDK header
-#include <oleauto.h>   // SysFreeString (build 65: BSTRs from get_Source/get_Uri)
 #include <algorithm>
 #include <cstdio>
 #include <cwchar>
@@ -200,10 +199,11 @@ constexpr ULONGLONG kEnvFailedCooldownMs = 10 * 1000;
 constexpr UINT_PTR kEnvRetryTimerId = 0x5EB1;
 constexpr UINT_PTR kNavTimerId = 0x5EB2;
 // A navigation that has not completed within this is treated as failed (build 59;
-// the shell's watchdog remains as backstop). BUILD 65 DIAGNOSTIC: raised 15 s -> 60 s
-// so the field test can distinguish "very slow" from "never" (the shell watchdog is
-// raised to 75 s to match - see drawAiPopup). Restore both after the diagnosis.
-constexpr DWORD kNavTimeoutMs = 60000;
+// the shell's 45 s watchdog remains as backstop). 15 s is far beyond a healthy
+// search load, short enough to not feel like a hang. (Build 65 temporarily raised
+// this to 60 s for diagnosis; the field test showed loads never even start on the
+// affected machine, so the original value is restored.)
+constexpr DWORD kNavTimeoutMs = 15000;
 
 // Appended browser arguments for the environment (the documented
 // ICoreWebView2EnvironmentOptions channel, replacing the old env-var hack):
@@ -453,7 +453,11 @@ public:
             OLECHAR* src = nullptr;
             if (SUCCEEDED(sender->get_Source(&src)) && src) {
                 sourceStr = src;
-                SysFreeString(src);
+                // Deliberately leaked (build 67): SysFreeString on this BSTR
+                // heap-corrupted the process in the field (build-65 timeout
+                // diagnostic, 0xC0000374 in OLEAUT32). EBWebView BSTRs are
+                // treated as process-lifetime allocations - a few per
+                // navigation, bounded by view lifetime. Do not "fix" to free.
             }
         }
         const ULONGLONG tookMs = p->navStartTick ? (GetTickCount64() - p->navStartTick) : 0;
@@ -486,9 +490,9 @@ private:
     volatile LONG m_ref = 1;
 };
 
-// Build 65 diagnostic: logs every navigation start (initial + each redirect hop
-// with IsRedirected), so a field log shows whether a load starts at all and where
-// it gets redirected. Remove after the diagnosis (or keep - it is cheap).
+// Logs every navigation start (initial + each redirect hop with IsRedirected), so
+// a field log shows whether a load starts at all and where it gets redirected.
+// (Build 65 diagnostic; proved decisive - kept, it is cheap.)
 class NavStartingHandler : public ICoreWebView2NavigationStartingEventHandler {
 public:
     explicit NavStartingHandler(HWND hwnd) : m_hwnd(hwnd) {}
@@ -527,8 +531,7 @@ public:
         if (redirected)
             line += L" (redirect)";
         debugLog(line);
-        if (uri)
-            SysFreeString(uri);
+        // uri BSTR deliberately leaked - see NavCompletedHandler (build 67).
         return S_OK;
     }
 private:
@@ -825,7 +828,7 @@ LRESULT CALLBACK popupProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
                 OLECHAR* src = nullptr;
                 if (SUCCEEDED(pp->web->get_Source(&src)) && src) {
                     debugLog(L"WebView2 timeout diagnostic: current source = " + std::wstring(src));
-                    SysFreeString(src);
+                    // src BSTR deliberately leaked - see NavCompletedHandler (build 67).
                 } else {
                     debugLog(L"WebView2 timeout diagnostic: current source unavailable");
                 }

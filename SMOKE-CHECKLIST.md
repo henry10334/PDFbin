@@ -1,4 +1,4 @@
-# PDFbin smoke checklist (builds 34–66)
+# PDFbin smoke checklist (builds 34–67)
 
 Everything here landed with green CI but has **never run on Windows** — the sandbox
 has no display, so rendering, dialogs and OS integration are unverified until run by
@@ -193,3 +193,9 @@ by the build that introduced them; the PR comments carry the same notes per buil
 ## Build 66 — CI single-run (no app changes)
 - [ ] A push to the branch triggers exactly one "Build PDFbin" Actions run (event=push), and its checks appear on PR #18. The prerelease for the build publishes from that run as before.
 - [ ] App behavior identical to build 65 (diagnostic ladder still active until the field diagnosis concludes).
+
+## Build 67 — diagnosis cleanup + BSTR crash fix
+- [ ] The old crash path: open the AI panel and let the navigation time out (15 s again). The app must NOT crash (the build-66 `SysFreeString` heap corruption is fixed), the fallback panel appears, and pdfbin.log shows the timeout + "timeout diagnostic: current source = ..." lines.
+- [ ] No ladder any more: every panel open goes straight to the DuckDuckGo search for the selection (both toggle positions); the log's first navigation line is "navigation starting: https://start.duckduckgo.com/...".
+- [ ] On a machine where WebView2 loads work: results show inside the panel (log: "navigation completed in NNN ms ... (source: ...)"). If they load now, revisit restoring the Google URLs / separating AI vs Search.
+- [ ] Field-machine checks for the "never starts" wedge (build-66 log proved even example.com stays at about:blank): kill any lingering msedgewebview2.exe processes in Task Manager and retry; confirm google.com loads in the regular browser; check antivirus/firewall exclusions for PDFbin + msedgewebview2.exe (temporarily disable real-time protection and retest once); delete %APPDATA%\PDFbin\WebView2 and retry; note any proxy/VPN in use.

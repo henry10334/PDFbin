@@ -887,10 +887,11 @@ std::wstring aiSearchUrl(const std::string& text, bool aiMode)
             enc += kHex[c & 15];
         }
     }
-    // Build 65 diagnostic swap: both modes now query DuckDuckGo (the Google
-    // search URLs - search?udm=50&q= for AI mode, search?q= for web - never
-    // completed a load in the field; see CHANGELOG build 65). The AI/Search
-    // toggle is inert until the URLs are separated again after the diagnosis.
+    // Both modes query DuckDuckGo. (Build 65 swapped the Google search URLs -
+    // search?udm=50&q= for AI mode, search?q= for web - after field loads never
+    // completed; build 67's diagnosis showed loads never even start on the
+    // affected machine, whatever the URL. DuckDuckGo stays until in-app loads
+    // work again; the AI/Search toggle is inert meanwhile.)
     (void)aiMode;
     return util::fromUtf8(std::string("https://start.duckduckgo.com/?q=") + enc);
 }
@@ -942,19 +943,9 @@ void Shell::webSearchSelection()
         // The top strip stays with the parent (a real child window would cover a D2D-drawn button),
         // so the overlay's own title bar + close button remain clickable.
         constexpr float kEmbedBar = 30.0f;
-        // Build 65 diagnostic ladder (remove after the diagnosis): successive
-        // panel opens first load example.com, then google.com/, then the real
-        // search URL - so one field run shows whether the stall is WebView2-wide
-        // on this machine, Google-specific, or search-endpoint-specific. The
-        // webview2 log lines name each target. Only new views consume a step.
-        static int s_ladderStep = 0;
-        static const wchar_t* kLadder[] = { L"https://example.com/", L"https://www.google.com/" };
-        std::wstring navUrl = m_aiUrl;
-        if (s_ladderStep < 2)
-            navUrl = kLadder[s_ladderStep++];
         if (HWND view = wv::showEmbedded(m_instance, m_hwnd,
                                         static_cast<int>(px * m_scale), static_cast<int>((py + kEmbedBar) * m_scale),
-                                        static_cast<int>(w * m_scale), static_cast<int>((h - kEmbedBar) * m_scale), navUrl)) {
+                                        static_cast<int>(w * m_scale), static_cast<int>((h - kEmbedBar) * m_scale), m_aiUrl)) {
             m_webViewPopup = view;
             m_webOpenedAt = GetTickCount64();
             m_aiPopup = false;
@@ -1032,10 +1023,8 @@ void Shell::drawAiPopup()
     // Startup watchdog (build 52, 45 s from build 55 for slow first starts):
     // a view that never becomes ready drops to the browser panel instead
     // of sitting blank white forever. closeDeferred is paint-safe by design.
-    // BUILD 65 DIAGNOSTIC: 45 s -> 75 s so it stays behind the 60 s navigation
-    // timeout (kNavTimeoutMs in webview2.cpp); restore both after the diagnosis.
     if (m_webViewPopup && !wv::ready(m_webViewPopup) && m_webOpenedAt != 0
-        && GetTickCount64() - m_webOpenedAt > 75000) {
+        && GetTickCount64() - m_webOpenedAt > 45000) {
         wv::closeDeferred(m_webViewPopup);
         m_webViewPopup = nullptr;
         m_aiPopup = true;
@@ -1083,7 +1072,7 @@ void Shell::drawAiPopup()
     // util::format, so a bare %A / %\ would be parsed as printf specifiers and abort
     // in the CRT's _s validation - the build-63 field crash.
     ui.text(util::format(L"The answer opens in %s. PDFbin normally shows it right here through the Microsoft Edge WebView2 runtime; if the in-app view stayed blank, that page could not load in the app (missing runtime, or your network blocked it) \u2014 the button below opens it in your browser instead. Diagnostics are written to %%APPDATA%%\\PDFbin\\logs\\pdfbin.log (crash reports go to the crashinfo folder) - please send those files if this keeps happening.",
-                         L"DuckDuckGo (build 65 diagnostic URL)").c_str(),
+                         L"DuckDuckGo").c_str(),
             Ui::rect(r.left + 24, r.top + 146, Ui::width(r) - 48, 90), 12.0f, m_theme.textTertiary, false,
             DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR, true);
     const D2D_RECT_F open = Ui::rect(r.left + 24, r.bottom - 60, Ui::width(r) - 48 - 88, 36);
