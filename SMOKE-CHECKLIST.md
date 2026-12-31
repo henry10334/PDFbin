@@ -1,4 +1,4 @@
-# PDFbin smoke checklist (builds 34–65)
+# PDFbin smoke checklist (builds 34–66)
 
 Everything here landed with green CI but has **never run on Windows** — the sandbox
 has no display, so rendering, dialogs and OS integration are unverified until run by
@@ -189,3 +189,7 @@ by the build that introduced them; the PR comments carry the same notes per buil
 - [ ] Close and open a 3rd time: real search runs on DuckDuckGo (start.duckduckgo.com) for the selected text, in both AI and Search toggle positions; results show inside the panel.
 - [ ] Fallback panel (if a load fails/times out): text names DuckDuckGo, and "Open in DuckDuckGo" opens the search in the default browser.
 - [ ] Send back the new pdfbin.log (and crashinfo if any) — the three ladder outcomes pinpoint whether the stall is machine-wide, Google-specific, or search-specific.
+
+## Build 66 — CI single-run (no app changes)
+- [ ] A push to the branch triggers exactly one "Build PDFbin" Actions run (event=push), and its checks appear on PR #18. The prerelease for the build publishes from that run as before.
+- [ ] App behavior identical to build 65 (diagnostic ladder still active until the field diagnosis concludes).

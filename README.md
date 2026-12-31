@@ -7,7 +7,7 @@ Visual Studio 2026. The PDF engine is [MuPDF](https://github.com/ArtifexSoftware
 `docs/PORTING_LEDGER.md` for what has been ported so far and `docs/FEATURE_MATRIX.md` for every
 pdfcraft feature and the milestone PDFbin gives it.
 
-**Current version: 1.0.0, build 65.** The whole interface is the pdfcraft layout (`docs/UI_SPEC.md` is the contract): custom
+**Current version: 1.0.0, build 66.** The whole interface is the pdfcraft layout (`docs/UI_SPEC.md` is the contract): custom
 title bar with tab strip and caption buttons, menu bar (File / Edit / Pages / View / Sign /
 Window / Help), the All-tools pane with the 48x400 tool palette and 52 pt rail, the Home
 view, the right panel set (Comments, Bookmarks, Page thumbnails, Form fields, Layers,

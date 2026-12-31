@@ -3,6 +3,16 @@
 All notable changes to PDFbin, newest first. Every change to the source tree bumps the build
 number in `src/version.h` and adds an entry here (see `docs/VERSIONING.md`).
 
+## 1.0.0 (build 66) - 2026-12-31
+
+### CI: one Actions run per push (no app changes)
+Every push to the PR branch triggered two identical workflow runs (one for the
+`push` event, one for `pull_request`); only the push run ever published the
+prerelease. Removed the `pull_request` trigger - same-repo PR branches are
+covered by the push runs, whose checks still appear on the PR. App behavior is
+identical to build 65 (diagnostic ladder still in; cleanup follows the field
+diagnosis as build 67).
+
 ## 1.0.0 (build 65) - 2026-12-31
 
 ### Diagnostic build: why WebView2 navigations never complete in the field

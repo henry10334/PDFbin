@@ -15,10 +15,12 @@
 name: Build PDFbin
 
 on:
+  # No pull_request trigger (build 66): this repo's PRs come from same-repo
+  # branches, whose pushes already run this workflow - the PR trigger only
+  # duplicated every build. Push-run checks still appear on the PR.
   push:
     branches: ['**']
     tags: ['v*']
-  pull_request:
   workflow_dispatch:
 
 permissions:
