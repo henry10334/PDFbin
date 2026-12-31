@@ -1,4 +1,4 @@
-# PDFbin smoke checklist (builds 34–64)
+# PDFbin smoke checklist (builds 34–65)
 
 Everything here landed with green CI but has **never run on Windows** — the sandbox
 has no display, so rendering, dialogs and OS integration are unverified until run by
@@ -182,3 +182,10 @@ by the build that introduced them; the PR comments carry the same notes per buil
 - [ ] The build-63 crash path: open the AI panel, let the navigation time out (15 s), and land on the fallback panel. The app must NOT crash, and the panel's text renders in full — including the line naming `%APPDATA%\PDFbin\logs\pdfbin.log` and the crashinfo folder.
 - [ ] The fallback panel's "Open in Google AI/Search" button still opens the URL in the default browser.
 - [ ] If any CRT invalid-parameter crash still occurs, crashinfo\pdfbincrash.txt now includes an "Invalid parameter: expression=... function=... file=... line=..." line naming the failed validation.
+
+## Build 65 — WebView2 diagnostic ladder (temporary)
+- [ ] Open the AI panel (1st time): it loads https://example.com/; pdfbin.log shows "navigation starting" then "navigation completed in NNN ms" with the source. (If it stalls, wait for the 60 s timeout line + "timeout diagnostic: current source = ..." — send the log either way.)
+- [ ] Close the panel and open it again (2nd time): it loads https://www.google.com/ (the homepage). Note in the log whether it completed, failed (with which error status), or timed out.
+- [ ] Close and open a 3rd time: real search runs on DuckDuckGo (start.duckduckgo.com) for the selected text, in both AI and Search toggle positions; results show inside the panel.
+- [ ] Fallback panel (if a load fails/times out): text names DuckDuckGo, and "Open in DuckDuckGo" opens the search in the default browser.
+- [ ] Send back the new pdfbin.log (and crashinfo if any) — the three ladder outcomes pinpoint whether the stall is machine-wide, Google-specific, or search-specific.

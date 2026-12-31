@@ -3,6 +3,7 @@
 #include "webview2.h"
 
 #include <objbase.h>   // `interface` macro, IID_IUnknown - before the WebView2 SDK header
+#include <oleauto.h>   // SysFreeString (build 65: BSTRs from get_Source/get_Uri)
 #include <algorithm>
 #include <cstdio>
 #include <cwchar>
@@ -113,6 +114,9 @@ struct Popup {
     bool shown = false;                              // host window + controller made visible
     EventRegistrationToken navToken{};
     bool navTokenSet = false;
+    EventRegistrationToken navStartToken{};            // build 65 diagnostic
+    bool navStartTokenSet = false;
+    ULONGLONG navStartTick = 0;                        // build 65: load duration in logs
     EventRegistrationToken failToken{};
     bool failTokenSet = false;
     int lastW = -1, lastH = -1;                      // last bounds given to the controller
@@ -196,9 +200,10 @@ constexpr ULONGLONG kEnvFailedCooldownMs = 10 * 1000;
 constexpr UINT_PTR kEnvRetryTimerId = 0x5EB1;
 constexpr UINT_PTR kNavTimerId = 0x5EB2;
 // A navigation that has not completed within this is treated as failed (build 59;
-// the shell's 45 s watchdog remains as backstop). 15 s is far beyond a healthy
-// Google search load, short enough to not feel like a hang.
-constexpr DWORD kNavTimeoutMs = 15000;
+// the shell's watchdog remains as backstop). BUILD 65 DIAGNOSTIC: raised 15 s -> 60 s
+// so the field test can distinguish "very slow" from "never" (the shell watchdog is
+// raised to 75 s to match - see drawAiPopup). Restore both after the diagnosis.
+constexpr DWORD kNavTimeoutMs = 60000;
 
 // Appended browser arguments for the environment (the documented
 // ICoreWebView2EnvironmentOptions channel, replacing the old env-var hack):
@@ -357,6 +362,7 @@ void StartNavigation(Popup* p, HWND hwnd, const std::wstring& url)
     p->queuedUrl.clear();
     p->navPending = true;
     p->ready = false;
+    p->navStartTick = GetTickCount64();   // build 65: duration in completion logs
     const HRESULT hr = p->web->Navigate(url.c_str());
     if (FAILED(hr)) {
         p->navPending = false;
@@ -435,17 +441,28 @@ public:
     }
     HRESULT STDMETHODCALLTYPE Invoke(ICoreWebView2* sender, ICoreWebView2NavigationCompletedEventArgs* args) override
     {
-        (void)sender;
         Popup* p = popupFor(m_hwnd);
         if (!p || p->dead || !args)
             return S_OK;
         KillTimer(m_hwnd, kNavTimerId);
         p->navPending = false;
+        // Build 65 diagnostic: where the load actually ended up (Source) and how
+        // long it took - distinguishes slow loads from stalls at a redirect/page.
+        std::wstring sourceStr = L"(unavailable)";
+        if (sender) {
+            OLECHAR* src = nullptr;
+            if (SUCCEEDED(sender->get_Source(&src)) && src) {
+                sourceStr = src;
+                SysFreeString(src);
+            }
+        }
+        const ULONGLONG tookMs = p->navStartTick ? (GetTickCount64() - p->navStartTick) : 0;
         BOOL ok = FALSE;
         args->get_IsSuccess(&ok);
         if (ok) {
             p->ready = true;
-            debugLog(L"WebView2 navigation completed: " + urlTargetForLog(p->navUrl));
+            debugLog(L"WebView2 navigation completed in " + std::to_wstring(tookMs) + L" ms: " +
+                     urlTargetForLog(p->navUrl) + L" (source: " + sourceStr + L")");
             // A toggle during load queued a different URL (build 59): go there
             // now instead of rejecting a second Navigate() against a busy load.
             if (!p->queuedUrl.empty() && p->queuedUrl != p->navUrl) {
@@ -455,11 +472,63 @@ public:
         } else {
             COREWEBVIEW2_WEB_ERROR_STATUS status = COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN;
             args->get_WebErrorStatus(&status);
-            debugLog(L"WebView2 navigation failed: " + std::wstring(webErrorStatusName(status))
-                     + L" (" + std::to_wstring(static_cast<int>(status)) + L"): " + urlTargetForLog(p->navUrl));
+            debugLog(L"WebView2 navigation failed in " + std::to_wstring(tookMs) + L" ms: " +
+                     std::wstring(webErrorStatusName(status))
+                     + L" (" + std::to_wstring(static_cast<int>(status)) + L"): " + urlTargetForLog(p->navUrl) +
+                     L" (source: " + sourceStr + L")");
             RotateUserDataFolder(L"navigation failed");
             FailView(m_hwnd);   // the shell falls back to its browser panel
         }
+        return S_OK;
+    }
+private:
+    HWND m_hwnd;
+    volatile LONG m_ref = 1;
+};
+
+// Build 65 diagnostic: logs every navigation start (initial + each redirect hop
+// with IsRedirected), so a field log shows whether a load starts at all and where
+// it gets redirected. Remove after the diagnosis (or keep - it is cheap).
+class NavStartingHandler : public ICoreWebView2NavigationStartingEventHandler {
+public:
+    explicit NavStartingHandler(HWND hwnd) : m_hwnd(hwnd) {}
+    ULONG STDMETHODCALLTYPE AddRef() override { return static_cast<ULONG>(InterlockedIncrement(&m_ref)); }
+    ULONG STDMETHODCALLTYPE Release() override
+    {
+        const LONG n = InterlockedDecrement(&m_ref);
+        if (n == 0)
+            delete this;
+        return static_cast<ULONG>(n);
+    }
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override
+    {
+        if (!ppv)
+            return E_POINTER;
+        *ppv = nullptr;
+        if (riid == IID_IUnknown ||
+            riid == __uuidof(ICoreWebView2NavigationStartingEventHandler)) {
+            *ppv = static_cast<ICoreWebView2NavigationStartingEventHandler*>(this);
+            AddRef();
+            return S_OK;
+        }
+        return E_NOINTERFACE;
+    }
+    HRESULT STDMETHODCALLTYPE Invoke(ICoreWebView2* sender, ICoreWebView2NavigationStartingEventArgs* args) override
+    {
+        (void)sender;
+        Popup* p = popupFor(m_hwnd);
+        if (!p || p->dead || !args)
+            return S_OK;
+        OLECHAR* uri = nullptr;
+        BOOL redirected = FALSE;
+        args->get_Uri(&uri);
+        args->get_IsRedirected(&redirected);
+        std::wstring line = L"WebView2 navigation starting: " + std::wstring(uri ? uri : L"(null)");
+        if (redirected)
+            line += L" (redirect)";
+        debugLog(line);
+        if (uri)
+            SysFreeString(uri);
         return S_OK;
     }
 private:
@@ -618,6 +687,17 @@ public:
             }
             handler->Release();
         }
+        {   // build 65 diagnostic
+            auto* handler = new NavStartingHandler(m_hwnd);
+            EventRegistrationToken token{};
+            if (SUCCEEDED(p->web->add_NavigationStarting(handler, &token))) {
+                p->navStartToken = token;
+                p->navStartTokenSet = true;
+            } else {
+                debugLog(L"WebView2 add_NavigationStarting failed");
+            }
+            handler->Release();
+        }
 
         if (!p->url.empty())
             StartNavigation(p, m_hwnd, p->url);
@@ -735,8 +815,21 @@ LRESULT CALLBACK popupProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
         // Navigation never completed (build 59): treat like a failed load -
         // rotate the profile folder for the next attempt and fail this view.
         if (Popup* pp = popupFor(hwnd); pp && !pp->dead && pp->navPending) {
-            debugLog(L"WebView2 navigation timed out after 15s: " + urlTargetForLog(pp->navUrl));
+            debugLog(L"WebView2 navigation timed out after " +
+                     std::to_wstring(kNavTimeoutMs / 1000) + L"s: " + urlTargetForLog(pp->navUrl));
             pp->navPending = false;
+            // Build 65 diagnostic: where had the load got to when the timer fired?
+            // (about:blank = never started; the target = loaded but never completed;
+            // a /sorry or consent URL = bot mitigation.)
+            if (pp->web) {
+                OLECHAR* src = nullptr;
+                if (SUCCEEDED(pp->web->get_Source(&src)) && src) {
+                    debugLog(L"WebView2 timeout diagnostic: current source = " + std::wstring(src));
+                    SysFreeString(src);
+                } else {
+                    debugLog(L"WebView2 timeout diagnostic: current source unavailable");
+                }
+            }
             RotateUserDataFolder(L"navigation timed out");
             FailView(hwnd);
         }
@@ -770,6 +863,8 @@ LRESULT CALLBACK popupProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
             KillTimer(hwnd, kNavTimerId);
             if (p->web && p->navTokenSet)
                 p->web->remove_NavigationCompleted(p->navToken);
+            if (p->web && p->navStartTokenSet)
+                p->web->remove_NavigationStarting(p->navStartToken);
             if (p->web && p->failTokenSet)
                 p->web->remove_ProcessFailed(p->failToken);
             // Close() first (SumatraPDF: releasing alone leaves the browser

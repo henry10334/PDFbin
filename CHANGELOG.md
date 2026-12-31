@@ -3,6 +3,31 @@
 All notable changes to PDFbin, newest first. Every change to the source tree bumps the build
 number in `src/version.h` and adds an entry here (see `docs/VERSIONING.md`).
 
+## 1.0.0 (build 65) - 2026-12-31
+
+### Diagnostic build: why WebView2 navigations never complete in the field
+Build 64 stopped crashing, but the in-app search view still never showed a page:
+every navigation hit the 15 s timeout, across four fresh profile folders and two
+runs. The build-64 field evidence narrows it to Chromium never completing *or*
+failing a load (`Network Persistent State` has no recorded servers; no Google
+visit in History) - our handler logs both outcomes and neither ever appeared.
+This is a diagnostic build to localize the stall; behavior changes are temporary
+and marked `BUILD 65 DIAGNOSTIC` in the source:
+
+- **Test-URL ladder:** successive AI-panel opens (new views only) load
+  `https://example.com/`, then `https://www.google.com/`, then the real search
+  URL. example.com hanging means a machine/network-wide WebView2 stall;
+  example.com + homepage loading but search hanging means Google-search-specific.
+- **Search URLs swapped to DuckDuckGo** (`https://start.duckduckgo.com/?q=...`)
+  for both AI and web modes (the Google `search?udm=50` / `search?q=` URLs are
+  retired until the diagnosis concludes; the toggle is inert meanwhile).
+- **Navigation logging:** `NavigationStarting` (incl. redirect hops), plus
+  completion/failure lines now carry duration and the final `Source`; at timeout
+  the current `Source` is logged (`about:blank` = load never started).
+- **Timeouts raised for the test:** navigation 15 s -> 60 s, shell ready-watchdog
+  45 s -> 75 s, distinguishing "very slow" from "never". Restore both (and remove
+  the ladder) once the cause is known.
+
 ## 1.0.0 (build 64) - 2026-12-31
 
 ### Fix for the crash after WebView2 teardown (from the build-63 field dump)

@@ -22,7 +22,7 @@
 #define MyName      "PDFbin"
 #define MyPublisher "PDFbin contributors"
 #define MyVersion   "1.0.0"
-#define MyBuild   "64"
+#define MyBuild   "65"
 #define MyExe       "..\build\x64\Release\PDFbin.exe"
 
 [Setup]
