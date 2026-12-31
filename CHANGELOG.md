@@ -3,6 +3,14 @@
 All notable changes to PDFbin, newest first. Every change to the source tree bumps the build
 number in `src/version.h` and adds an entry here (see `docs/VERSIONING.md`).
 
+## 1.0.0 (build 68) - 2026-12-31
+
+### Field test: bare DuckDuckGo start page, no query (user request)
+Both AI and Internet buttons now load exactly `https://start.duckduckgo.com/`
+with no `?q=` - isolating "does anything at all load in WebView2 on the field
+machine" from search-query handling entirely. No other behavior changes
+(restored 15 s/45 s timeouts and the navigation logging from build 67 stay).
+
 ## 1.0.0 (build 67) - 2026-12-31
 
 ### Field-diagnosis results + crash fix (from the build-66 logs)

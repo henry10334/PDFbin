@@ -1,4 +1,4 @@
-# PDFbin smoke checklist (builds 34–67)
+# PDFbin smoke checklist (builds 34–68)
 
 Everything here landed with green CI but has **never run on Windows** — the sandbox
 has no display, so rendering, dialogs and OS integration are unverified until run by
@@ -199,3 +199,6 @@ by the build that introduced them; the PR comments carry the same notes per buil
 - [ ] No ladder any more: every panel open goes straight to the DuckDuckGo search for the selection (both toggle positions); the log's first navigation line is "navigation starting: https://start.duckduckgo.com/...".
 - [ ] On a machine where WebView2 loads work: results show inside the panel (log: "navigation completed in NNN ms ... (source: ...)"). If they load now, revisit restoring the Google URLs / separating AI vs Search.
 - [ ] Field-machine checks for the "never starts" wedge (build-66 log proved even example.com stays at about:blank): kill any lingering msedgewebview2.exe processes in Task Manager and retry; confirm google.com loads in the regular browser; check antivirus/firewall exclusions for PDFbin + msedgewebview2.exe (temporarily disable real-time protection and retest once); delete %APPDATA%\PDFbin\WebView2 and retry; note any proxy/VPN in use.
+
+## Build 68 — bare start-page test (no query)
+- [ ] Select text, click AI (and, after closing, Internet): the panel loads exactly https://start.duckduckgo.com/ with no query (log: "navigation request accepted: https://start.duckduckgo.com/"). Note whether the DuckDuckGo start page renders inside the panel, shows the fallback after 15 s, or stays blank — and what pdfbin.log's navigation lines say ("starting" / "completed in NNN ms" / timeout + source). No crash either way.

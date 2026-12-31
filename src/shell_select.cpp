@@ -873,27 +873,13 @@ namespace {
 // web search, with the selected text URL-encoded as the query.
 std::wstring aiSearchUrl(const std::string& text, bool aiMode)
 {
-    std::string enc;
-    static const char kHex[] = "0123456789ABCDEF";
-    for (const unsigned char c : text) {
-        // Explicit ASCII ranges (build 55): std::isalnum is locale-dependent
-        // and must not let UTF-8 bytes through unencoded.
-        if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
-            || c == '-' || c == '_' || c == '.' || c == '~')
-            enc += static_cast<char>(c);
-        else {
-            enc += '%';
-            enc += kHex[c >> 4];
-            enc += kHex[c & 15];
-        }
-    }
-    // Both modes query DuckDuckGo. (Build 65 swapped the Google search URLs -
-    // search?udm=50&q= for AI mode, search?q= for web - after field loads never
-    // completed; build 67's diagnosis showed loads never even start on the
-    // affected machine, whatever the URL. DuckDuckGo stays until in-app loads
-    // work again; the AI/Search toggle is inert meanwhile.)
+    // Build 68 test: load the bare DuckDuckGo start page with NO query, in both
+    // modes - isolates "does anything load in WebView2 at all" from query/URL
+    // handling (builds <=67 appended ?q=<selection>; the field diagnosis showed
+    // loads never even start on the affected machine, whatever the URL).
+    (void)text;
     (void)aiMode;
-    return util::fromUtf8(std::string("https://start.duckduckgo.com/?q=") + enc);
+    return util::fromUtf8(std::string("https://start.duckduckgo.com/"));
 }
 
 } // namespace
